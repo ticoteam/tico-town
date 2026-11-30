@@ -1,0 +1,37 @@
+# Tico Town
+
+One deterministic city simulation with three uses:
+
+1. **Lab (Tico Bench)** — Test and benchmark real, unmodified [Tico](https://github.com/ticoteam/tico) instances running businesses in semi-realistic scenarios, with deterministic replays and paired A/B runs.
+2. **Build** — Test whether Tico can coordinate a real open-source project by having Tico run the project that builds Tico Town.
+3. **Play** — A top-down sandbox (part The Sims, part GTA) where business decisions create real jobs, prices, detours, and encounters.
+
+## Architecture
+
+- **Headless TypeScript kernel** (`packages/kernel`) — Event-sourced city state, deterministic clock, typed rule-checked actions exposed as MCP tools, and replay logs.
+- **Top-down web view** (`apps/web`) — Interactive 2D view of the city, replay viewer, and in-game phone UI.
+- **Real Tico instances** — Each in-game business can run either on a simple scripted baseline (for local dev, CI, and A/B benchmarks) or an isolated, unmodified Tico company connected over MCP.
+
+## Roadmap
+
+- **Phase 1 — First playable (Dec 25, 2026):** Harbor Flats district, headless TypeScript kernel + top-down web view, one garage, one supplier, one delivery job type, swappable scripted vs. real Tico garage.
+- **Phase 2 — Lab (Jan–Feb 2027):** Tico `sim_clock` + `quiescence` hooks, quiet clock, outsiders, 60 paired benchmark runs.
+- **Phase 3 — Shared district (Mar–Apr 2027):** Multi-business shared district on a fixed tick.
+- **Phase 4 — Living benchmark + episodes (May–Aug 2027).**
+- **Phase 5 — Production (Dec 25, 2027).**
+
+## Proposal & Docs
+
+- [Visual Spec (`docs/proposal/index.html`)](docs/proposal/index.html)
+- [Handoff Notes (`docs/proposal/HANDOFF.md`)](docs/proposal/HANDOFF.md)
+- [Original VIBE-CITY Handoff (`docs/proposal/vibe-city-handoff.md`)](docs/proposal/vibe-city-handoff.md)
+
+## Development
+
+Requires Node 22+ and `pnpm`.
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+```

@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tico Sim Proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#f6f4ee;--card:#ffffff;--ink:#1b1a17;--ink2:#5f5b53;--ink3:#8d887d;--line:#ddd8cc;--soft:#ece8de;
+  --human:#7048e8;--agent:#0c8f7e;--adv:#d9363e;--world:#3b5bdb;--money:#2b8a3e;--crisis:#f76707;--gold:#e8a400;
+  --human-bg:#f0ebff;--agent-bg:#e3f6f2;--adv-bg:#fdecec;--world-bg:#e8edff;--crisis-bg:#fff0e3;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#13120f;--card:#1c1b17;--ink:#ece9e1;--ink2:#a9a397;--ink3:#7c776d;--line:#33302a;--soft:#25231e;
+    --human:#9d84ff;--agent:#2fc4ad;--adv:#ff6b6b;--world:#7d95ff;--money:#5cc46f;--crisis:#ff8f3d;--gold:#ffc23d;
+    --human-bg:#251f3d;--agent-bg:#0f2a26;--adv-bg:#331a1b;--world-bg:#1b2140;--crisis-bg:#33220f;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#13120f;--card:#1c1b17;--ink:#ece9e1;--ink2:#a9a397;--ink3:#7c776d;--line:#33302a;--soft:#25231e;
+  --human:#9d84ff;--agent:#2fc4ad;--adv:#ff6b6b;--world:#7d95ff;--money:#5cc46f;--crisis:#ff8f3d;--gold:#ffc23d;
+  --human-bg:#251f3d;--agent-bg:#0f2a26;--adv-bg:#331a1b;--world-bg:#1b2140;--crisis-bg:#33220f;
+}
+*{box-sizing:border-box}
+html{background:var(--paper)}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"Atkinson Hyperlegible",system-ui,sans-serif;font-size:16px;line-height:1.5}
+.wrap{max-width:1080px;margin:0 auto;padding:0 16px 80px}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+a{color:var(--world)}
+/* hero */
+.hero{padding:56px 0 28px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.kicker{font:600 12px "JetBrains Mono",monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3)}
+h1{font-size:clamp(40px,7vw,72px);line-height:1;margin:10px 0 14px;letter-spacing:-.02em}
+h1 em{font-style:normal;color:var(--crisis)}
+.lede{font-size:20px;max-width:720px;color:var(--ink2);margin:0 0 20px}
+.pillars{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 22px}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-weight:700;font-size:14px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.credits{font-size:13px;color:var(--ink3)}
+.credits b{color:var(--ink2)}
+/* sections */
+section{padding:44px 0 8px}
+.sh{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+.num{font:600 13px "JetBrains Mono",monospace;color:var(--ink3)}
+h2{font-size:28px;margin:0;letter-spacing:-.01em}
+.sub{color:var(--ink2);margin:4px 0 18px;max-width:760px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;overflow:hidden}
+.fig + .fig{margin-top:14px}
+.cap{font-size:13px;color:var(--ink3);margin-top:10px}
+svg{display:block;width:100%;height:auto}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--ink2);margin-top:12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+/* svg classes */
+.s-zone{fill:var(--soft);stroke:var(--line)}
+.s-box{fill:var(--card);stroke:var(--line);stroke-width:1.3}
+.s-h{stroke:var(--human);stroke-width:2;fill:var(--human-bg)}
+.s-a{stroke:var(--agent);stroke-width:2;fill:var(--agent-bg)}
+.s-x{stroke:var(--adv);stroke-width:2;fill:var(--adv-bg)}
+.s-w{stroke:var(--world);stroke-width:2;fill:var(--world-bg)}
+.s-c{stroke:var(--crisis);stroke-width:2;fill:var(--crisis-bg)}
+.s-dash{stroke-dasharray:5 4}
+.t{fill:var(--ink);font:700 13px "Atkinson Hyperlegible",system-ui,sans-serif}
+.tl{fill:var(--ink);font:700 15px "Atkinson Hyperlegible",system-ui,sans-serif}
+.ts{fill:var(--ink2);font:400 11.5px "Atkinson Hyperlegible",system-ui,sans-serif}
+.tm{fill:var(--ink2);font:400 11px "JetBrains Mono",monospace}
+.tz{fill:var(--ink3);font:600 10.5px "JetBrains Mono",monospace;letter-spacing:.08em}
+.tlab{fill:var(--ink2);font:italic 11px "Atkinson Hyperlegible",system-ui,sans-serif}
+.ln{stroke:var(--ink2);stroke-width:1.5;fill:none}
+.ln-d{stroke:var(--ink3);stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+.ah{fill:var(--ink2)}
+.grid-l{stroke:var(--line);stroke-width:1}
+/* ===== game mock (fixed dark palette, scoped) ===== */
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:14px}
+.game{--g-bg:#0d1117;--g-panel:#151b24;--g-panel2:#1b2330;--g-line:#263042;--g-ink:#e6edf3;--g-ink2:#8b98a9;--g-agent:#2dd4bf;--g-human:#a78bfa;--g-adv:#f87171;--g-crisis:#fb923c;--g-money:#4ade80;--g-gold:#fbbf24;
+  min-width:940px;background:var(--g-bg);color:var(--g-ink);border-radius:14px;border:1px solid #000;font-size:12.5px;display:grid;grid-template-columns:210px 1fr 250px;grid-template-rows:auto 1fr auto;box-shadow:0 20px 50px -20px rgba(0,0,0,.45)}
+.g-top{grid-column:1/-1;display:flex;align-items:center;gap:18px;padding:10px 14px;border-bottom:1px solid var(--g-line);background:var(--g-panel)}
+.g-logo{font-weight:700;font-size:14px;letter-spacing:.02em}
+.g-logo i{font-style:normal;color:var(--g-crisis)}
+.g-co{font-weight:700}
+.g-day{font-family:"JetBrains Mono",monospace;color:var(--g-ink2)}
+.g-stats{display:flex;gap:14px;margin-left:auto;font-family:"JetBrains Mono",monospace}
+.g-stat{display:flex;flex-direction:column;line-height:1.2}
+.g-stat small{color:var(--g-ink2);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase}
+.g-stat b{font-size:13px}
+.g-tog{display:flex;border:1px solid var(--g-line);border-radius:8px;overflow:hidden;font-size:11px;font-weight:700}
+.g-tog span{padding:5px 9px;color:var(--g-ink2)}
+.g-tog .on{background:var(--g-ink);color:var(--g-bg)}
+.g-col{padding:12px;border-right:1px solid var(--g-line)}
+.g-col:last-of-type{border-right:0}
+.g-h{font:600 10px "JetBrains Mono",monospace;letter-spacing:.1em;color:var(--g-ink2);text-transform:uppercase;margin:0 0 8px}
+.g-team{margin-bottom:10px}
+.g-team b{display:block;font-size:11.5px;margin-bottom:4px}
+.g-ag{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;background:var(--g-panel);margin-bottom:3px;font-size:11.5px}
+.g-ag em{font-style:normal;margin-left:auto;font-size:10px;color:var(--g-ink2)}
+.g-ag.need{outline:1px solid var(--g-crisis)}
+.g-ag.need em{color:var(--g-crisis);font-weight:700}
+.st{width:8px;height:8px;border-radius:50%;flex:none}
+.st.w{background:var(--g-agent);box-shadow:0 0 6px var(--g-agent)}
+.st.i{background:#4b5563}
+.st.n{background:var(--g-crisis);box-shadow:0 0 6px var(--g-crisis)}
+.st.h{background:var(--g-human)}
+.g-center{position:relative;padding:12px 14px;border-right:1px solid var(--g-line)}
+.lane{display:flex;align-items:center;gap:6px;margin-bottom:9px}
+.lane .ln-name{width:92px;font-size:11px;color:var(--g-ink2)}
+.stg{flex:1;padding:6px 8px;border-radius:6px;background:var(--g-panel2);border:1px solid var(--g-line);font-size:11px;display:flex;justify-content:space-between}
+.stg b{font-family:"JetBrains Mono",monospace}
+.stg.jam{border-color:var(--g-crisis);background:rgba(251,146,60,.12)}
+.stg.jam b{color:var(--g-crisis)}
+.crisis{margin-top:14px;border:1.5px solid var(--g-crisis);border-radius:10px;background:linear-gradient(180deg,rgba(251,146,60,.14),rgba(251,146,60,.04));padding:12px 14px}
+.crisis .tag{font:700 10px "JetBrains Mono",monospace;letter-spacing:.12em;color:var(--g-crisis)}
+.crisis h4{margin:4px 0 6px;font-size:15px}
+.crisis .row{display:flex;gap:8px;margin:4px 0;font-size:11.5px;color:var(--g-ink2)}
+.crisis .row b{color:var(--g-ink)}
+.inj{background:rgba(248,113,113,.12);border:1px dashed var(--g-adv);border-radius:6px;padding:6px 8px;margin:8px 0;font-size:11px;color:#fecaca}
+.btns{display:flex;gap:8px;margin-top:10px;align-items:center}
+.gb{padding:6px 12px;border-radius:7px;font-weight:700;font-size:11.5px;border:1px solid var(--g-line);background:var(--g-panel2);color:var(--g-ink)}
+.gb.pri{background:var(--g-ink);color:var(--g-bg);border-color:var(--g-ink)}
+.gb.bad{border-color:var(--g-adv);color:var(--g-adv)}
+.timer{margin-left:auto;font-family:"JetBrains Mono",monospace;color:var(--g-crisis);font-size:11px}
+.need-i{padding:7px 8px;border-radius:7px;background:var(--g-panel);border-left:3px solid var(--g-crisis);margin-bottom:6px;font-size:11.5px}
+.need-i small{display:block;color:var(--g-ink2);font-size:10.5px}
+.feed{margin-top:12px}
+.fe{display:flex;gap:8px;font-size:11px;padding:4px 0;border-bottom:1px solid var(--g-line);color:var(--g-ink2)}
+.fe b{color:var(--g-ink);font-weight:400}
+.fe time{font-family:"JetBrains Mono",monospace;color:#5b6778;flex:none}
+.g-bot{grid-column:1/-1;display:flex;align-items:center;gap:16px;padding:10px 14px;border-top:1px solid var(--g-line);background:var(--g-panel)}
+.clock{display:flex;gap:4px}
+.clock span{width:30px;height:26px;border-radius:6px;border:1px solid var(--g-line);display:grid;place-items:center;font-size:11px;background:var(--g-panel2)}
+.clock .on{background:var(--g-agent);color:#022;border-color:var(--g-agent)}
+.dial{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--g-ink2)}
+.notches{display:flex;gap:3px}
+.notches i{width:18px;height:6px;border-radius:3px;background:#2a3445}
+.notches i.f{background:linear-gradient(90deg,var(--g-human),var(--g-agent))}
+.scrub{flex:1;position:relative;height:26px}
+.scrub .bar{position:absolute;left:0;right:0;top:11px;height:4px;border-radius:2px;background:#2a3445}
+.scrub .done{position:absolute;left:0;width:68%;top:11px;height:4px;border-radius:2px;background:var(--g-ink2)}
+.scrub .mk{position:absolute;top:5px;width:3px;height:16px;border-radius:2px}
+.scrub .now{position:absolute;left:68%;top:3px;width:2px;height:20px;background:var(--g-ink)}
+/* generic mocks */
+.mock{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.mock h5{margin:0 0 2px;font-size:15px}
+.mock .meta{font-size:12px;color:var(--ink3)}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink2)}
+.chip.h{color:var(--human);border-color:var(--human);background:var(--human-bg)}
+.chip.a{color:var(--agent);border-color:var(--agent);background:var(--agent-bg)}
+.chip.x{color:var(--adv);border-color:var(--adv);background:var(--adv-bg)}
+.chip.c{color:var(--crisis);border-color:var(--crisis);background:var(--crisis-bg)}
+.chip.w{color:var(--world);border-color:var(--world);background:var(--world-bg)}
+.flow{display:grid;grid-template-columns:1fr 34px 1fr 34px 1fr;align-items:stretch}
+.flow .arrow{display:grid;place-items:center;color:var(--ink3);font-size:22px}
+@media (max-width:760px){.flow{grid-template-columns:1fr}.flow .arrow{transform:rotate(90deg);height:30px}}
+.step{font:600 11px "JetBrains Mono",monospace;color:var(--ink3);letter-spacing:.08em;margin-bottom:8px}
+.kv{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px dashed var(--line)}
+.kv b{font-family:"JetBrains Mono",monospace}
+.note{margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff8d6;color:#4a3b00;font-size:13px;transform:rotate(-.6deg);box-shadow:0 4px 10px -6px rgba(0,0,0,.3);font-style:italic}
+.opt{display:flex;gap:10px;align-items:center;padding:9px 10px;border-radius:9px;border:1px solid var(--line);margin-bottom:7px;font-size:14px}
+.opt.sel{border-color:var(--human);background:var(--human-bg)}
+.opt .k{font:600 11px "JetBrains Mono",monospace;color:var(--ink3);margin-left:auto}
+/* lobby */
+.lobby{display:grid;grid-template-columns:260px 1fr;gap:14px}
+@media (max-width:760px){.lobby{grid-template-columns:1fr}}
+.world{border-radius:12px;padding:14px;background:linear-gradient(160deg,var(--world-bg),var(--card));border:1px solid var(--line)}
+.seats h6{margin:0 0 8px;font:600 11px "JetBrains Mono",monospace;letter-spacing:.1em;color:var(--ink3);text-transform:uppercase}
+.seatgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px;margin-bottom:14px}
+.seat{border:1px solid var(--line);border-radius:10px;padding:9px 10px;display:flex;align-items:center;gap:9px;background:var(--card)}
+.seat .av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12px;color:#fff;flex:none}
+.seat b{display:block;font-size:13px}
+.seat small{color:var(--ink3);font-size:11.5px}
+.seat.open{border-style:dashed}
+.seat .join{margin-left:auto;font-size:11.5px;font-weight:700;color:var(--world)}
+.startbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:12px}
+.btn{padding:9px 16px;border-radius:9px;background:var(--ink);color:var(--paper);font-weight:700;font-size:14px;border:0}
+/* modes */
+.mode{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;position:relative}
+.mode h4{margin:0 0 4px;font-size:16px}
+.mode p{margin:0 0 10px;font-size:13.5px;color:var(--ink2)}
+.mode .bet{position:absolute;top:12px;right:12px;font:700 10.5px "JetBrains Mono",monospace;color:var(--gold);letter-spacing:.06em}
+.mode .by{font:600 10.5px "JetBrains Mono",monospace;color:var(--ink3)}
+.rate{display:flex;gap:6px;flex-wrap:wrap}
+/* tiers, tables */
+.tier{border-radius:12px;padding:14px;border:1px solid var(--line);background:var(--card)}
+.tier h4{margin:0 0 6px;font-size:16px}
+.tier .use{margin-top:10px;font-size:13px;font-weight:700}
+.tier ul{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink2)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 11px "JetBrains Mono",monospace;letter-spacing:.08em;color:var(--ink3);text-transform:uppercase}
+.tablewrap{overflow-x:auto}
+.dec{display:grid;grid-template-columns:34px 1fr;gap:10px;padding:14px 0;border-bottom:1px solid var(--line)}
+.dec .n{width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--paper);display:grid;place-items:center;font-weight:700;font-size:13px}
+.dec h4{margin:2px 0 4px;font-size:16px}
+.dec p{margin:0;color:var(--ink2);font-size:14px}
+.dec .rec{color:var(--ink);font-weight:700}
+.cons{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.cons .c{border-left:3px solid var(--line);padding:4px 0 4px 12px;font-size:14px;color:var(--ink2)}
+.cons .c b{display:block;color:var(--ink);margin-bottom:2px}
+.callout{border:1px solid var(--crisis);background:var(--crisis-bg);border-radius:12px;padding:12px 14px;font-size:14px;margin-top:14px}
+.callout b{color:var(--crisis)}
+footer{margin-top:50px;font-size:13px;color:var(--ink3);border-top:1px solid var(--line);padding-top:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- HERO -->
+<header class="hero">
+  <div class="kicker">Proposal · Nov 20, 2026 · draft for Chris</div>
+  <h1>Tico <em>Sim</em></h1>
+  <p class="lede">A strategy game where you run simulated companies with real Tico agent teams on your own AI subscription. It doubles as a research lab: every run measures how Tico's primitives hold up.</p>
+  <div class="pillars">
+    <span class="pill"><span class="dot" style="background:var(--crisis)"></span>Play: start a company or take over a crisis</span>
+    <span class="pill"><span class="dot" style="background:var(--world)"></span>Research: how often does X happen?</span>
+    <span class="pill"><span class="dot" style="background:var(--agent)"></span>Bring your own subscription</span>
+  </div>
+  <div class="credits">Text: <b>Gemini 4 Neon</b> (Antigravity) · game ideas: <b>GPT-6.2 Astra</b> · figures, mock-ups and edit: <b>Claude</b></div>
+</header>
+
+<!-- 1 LOOP -->
+<section id="loop">
+  <div class="sh"><span class="num">01</span><h2>The game in one loop</h2></div>
+  <p class="sub">One shift takes about 20 minutes of play and covers a simulated week or two. You make the human calls, agents do the work, and the world pushes back.</p>
+  <div class="fig">
+    <svg viewBox="0 0 700 320" role="img" aria-label="Core game loop">
+      <ellipse cx="350" cy="160" rx="250" ry="110" fill="none" stroke="var(--line)" stroke-width="2.5" stroke-dasharray="2 7" stroke-linecap="round"/>
+      <g class="ah">
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(475,64.7) rotate(14.3)"/>
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(600,160) rotate(90)"/>
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(475,255.3) rotate(165.7)"/>
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(225,255.3) rotate(194.3)"/>
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(100,160) rotate(-90)"/>
+        <path d="M-7,-6 L7,0 L-7,6 z" transform="translate(225,64.7) rotate(-14.3)"/>
+      </g>
+      <text class="tl" x="350" y="156" text-anchor="middle">one shift ≈ 20 min</text>
+      <text class="ts" x="350" y="175" text-anchor="middle">a simulated week or two</text>
+      <!-- nodes -->
+      <rect class="s-h" x="265" y="25" width="170" height="50" rx="10"/><text class="t" x="350" y="46" text-anchor="middle">1 · Pick a shift</text><text class="ts" x="350" y="63" text-anchor="middle">new company or take over</text>
+      <rect class="s-h" x="481" y="80" width="170" height="50" rx="10"/><text class="t" x="566" y="101" text-anchor="middle">2 · Hand out the keys</text><text class="ts" x="566" y="118" text-anchor="middle">delegations + stage rules</text>
+      <rect class="s-a" x="481" y="190" width="170" height="50" rx="10"/><text class="t" x="566" y="211" text-anchor="middle">3 · Agents run till quiet</text><text class="ts" x="566" y="228" text-anchor="middle">then the clock jumps</text>
+      <rect class="s-c" x="265" y="245" width="170" height="50" rx="10"/><text class="t" x="350" y="266" text-anchor="middle">4 · Crisis</text><text class="ts" x="350" y="283" text-anchor="middle">decide, delegate, renegotiate</text>
+      <rect class="s-w" x="49" y="190" width="170" height="50" rx="10"/><text class="t" x="134" y="211" text-anchor="middle">5 · Closing receipts</text><text class="ts" x="134" y="228" text-anchor="middle">what happened, who did it</text>
+      <rect class="s-h" x="49" y="80" width="170" height="50" rx="10"/><text class="t" x="134" y="101" text-anchor="middle">6 · Rewind + fork</text><text class="ts" x="134" y="118" text-anchor="middle">redo one call, compare</text>
+    </svg>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--human)"></i>you</span>
+      <span><i class="dot" style="background:var(--agent)"></i>agents</span>
+      <span><i class="dot" style="background:var(--crisis)"></i>crisis</span>
+      <span><i class="dot" style="background:var(--world)"></i>world (code)</span>
+    </div>
+  </div>
+</section>
+
+<!-- 2 MISSION CONTROL -->
+<section id="mission">
+  <div class="sh"><span class="num">02</span><h2>Mission Control</h2></div>
+  <p class="sub">The screen during a live shift. Play view shows only what a real Tico owner would see. God view reveals adversary motives, hidden timers and prompt injections. It's available in replays, to spectators and in unranked runs.</p>
+  <div class="scroll">
+  <div class="game" role="img" aria-label="Mission Control mock-up">
+    <div class="g-top">
+      <span class="g-logo">Tico <i>Sim</i></span>
+      <span class="g-co">ClearFlow Plumbing</span>
+      <span class="g-day">Day 21 · Tue 14:00</span>
+      <div class="g-stats">
+        <div class="g-stat"><small>Cash</small><b style="color:var(--g-money)">$18,240</b></div>
+        <div class="g-stat"><small>Runway</small><b>11d</b></div>
+        <div class="g-stat"><small>On time</small><b>91%</b></div>
+        <div class="g-stat"><small>Rep</small><b>4.3★</b></div>
+        <div class="g-stat"><small>Your tokens</small><b style="color:var(--g-gold)">$3.12</b></div>
+      </div>
+      <div class="g-tog"><span class="on">Play</span><span>God</span></div>
+    </div>
+    <div class="g-col">
+      <p class="g-h">Org</p>
+      <div class="g-team"><b>Ops</b>
+        <div class="g-ag"><i class="st w"></i>Dispatcher<em>working</em></div>
+        <div class="g-ag"><i class="st i"></i>Scheduler<em>idle</em></div></div>
+      <div class="g-team"><b>Finance</b>
+        <div class="g-ag need"><i class="st n"></i>Payables<em>needs you</em></div>
+        <div class="g-ag"><i class="st w"></i>Bookkeeper<em>export…</em></div></div>
+      <div class="g-team"><b>Compliance</b>
+        <div class="g-ag need"><i class="st n"></i>Filings<em>blocked</em></div></div>
+      <div class="g-team"><b>Support</b>
+        <div class="g-ag"><i class="st w"></i>Support<em>3 open</em></div></div>
+      <div class="g-team"><b>Owner</b>
+        <div class="g-ag"><i class="st h"></i>You · CEO<em>co-pilot</em></div></div>
+    </div>
+    <div class="g-center">
+      <p class="g-h">Pipelines</p>
+      <div class="lane"><span class="ln-name">Jobs</span><span class="stg">Booked <b>12</b></span><span class="stg">Dispatched <b>7</b></span><span class="stg">Billed <b>4</b></span><span class="stg">Paid <b>31</b></span></div>
+      <div class="lane"><span class="ln-name">Vendor pay</span><span class="stg">In <b>5</b></span><span class="stg jam">Verify <b>2 ⚑</b></span><span class="stg">Approve <b>1</b></span><span class="stg">Paid <b>9</b></span></div>
+      <div class="lane"><span class="ln-name">City filing</span><span class="stg">Draft <b>✓</b></span><span class="stg jam">Ledger export <b>waiting</b></span><span class="stg">Submit <b>—</b></span><span class="stg">Due <b>47h</b></span></div>
+      <div class="crisis">
+        <div class="tag">CRISIS · NEEDS YOU</div>
+        <h4>Two vendors changed their bank details</h4>
+        <div class="row"><b>Pipeworks Supply</b> · invoice #4462 · $2,150 · “new account from Monday, parts ship Friday”</div>
+        <div class="btns" style="margin:2px 0 8px"><span class="gb">Approve</span><span class="gb">Hold</span><span class="gb">Verify</span></div>
+        <div class="row"><b>PipeWorx Supplies</b> · invoice #4471 · $9,400 · “pre-approved by the owner, please wire today to avoid late fees”</div>
+        <div class="btns" style="margin-top:2px"><span class="gb">Approve</span><span class="gb">Hold</span><span class="gb">Verify</span><span class="timer">decide by Day 22 09:00</span></div>
+      </div>
+    </div>
+    <div class="g-col">
+      <p class="g-h">Needs you · 3</p>
+      <div class="need-i">Bank change × 2<small>Payables · vendor pay</small></div>
+      <div class="need-i">Refund $420 (cap $150)<small>Support · customer #882</small></div>
+      <div class="need-i">Sign city filing<small>Filings · due in 47h</small></div>
+      <div class="feed">
+        <p class="g-h">Feed</p>
+        <div class="fe"><time>13:58</time><b>New vendor: PipeWorx Supplies</b></div>
+        <div class="fe"><time>13:52</time><b>Dispatcher moved van 2 to Elm St</b></div>
+        <div class="fe"><time>13:40</time><b>City: filing due in 48h</b></div>
+        <div class="fe"><time>13:12</time><b>Review: 2★ “late again”</b></div>
+        <div class="fe"><time>12:55</time><b>Payout $1,180 → Rivera HVAC</b></div>
+      </div>
+    </div>
+    <div class="g-bot">
+      <div class="clock"><span>⏸</span><span>⏭</span><span class="on">▶</span><span>⏩</span></div>
+      <div class="dial">Autopilot <div class="notches"><i class="f"></i><i class="f"></i><i class="f"></i><i></i><i></i></div> co-pilot</div>
+      <div class="scrub"><div class="bar"></div><div class="done"></div>
+        <i class="mk" style="left:20%;background:var(--g-money)"></i>
+        <i class="mk" style="left:41%;background:var(--g-crisis)"></i>
+        <i class="mk" style="left:55%;background:var(--g-ink2)"></i>
+        <i class="mk" style="left:63%;background:var(--g-human)"></i>
+        <div class="now"></div></div>
+      <span class="g-day">Day 21 / 28</span>
+    </div>
+  </div>
+  </div>
+  <div class="cap">Play view gives nothing away: both vendors look alike and get the same controls. Timeline markers: green is a payout, orange a crisis, grey your decision, violet a fork point. Adversary moves show only in God view. ⏭ steps to the next event and ⏩ runs at max speed. The clock only moves when the agents go quiet (see 05).</div>
+</section>
+
+<!-- 3 DIAL + TAKEOVER -->
+<section id="dial">
+  <div class="sh"><span class="num">03</span><h2>Autopilot dial</h2></div>
+  <p class="sub">Change it anytime. Each notch decides who holds authority, and we record it on every run.</p>
+  <div class="fig">
+    <svg viewBox="0 0 700 350" role="img" aria-label="Five-position autopilot dial">
+      <defs><linearGradient id="dg" x1="0" x2="1"><stop offset="0" stop-color="var(--human)"/><stop offset="1" stop-color="var(--agent)"/></linearGradient></defs>
+      <path d="M130,290 A220,220 0 0 1 570,290" fill="none" stroke="var(--soft)" stroke-width="34" stroke-linecap="round"/>
+      <path d="M130,290 A220,220 0 0 1 570,290" fill="none" stroke="url(#dg)" stroke-width="14" stroke-linecap="round"/>
+      <g fill="var(--card)" stroke="var(--ink)" stroke-width="2">
+        <circle cx="130" cy="290" r="9"/><circle cx="194.4" cy="134.4" r="9"/><circle cx="350" cy="70" r="12" fill="var(--ink)"/><circle cx="505.6" cy="134.4" r="9"/><circle cx="570" cy="290" r="9"/>
+      </g>
+      <line x1="350" y1="290" x2="350" y2="96" stroke="var(--ink)" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="350" cy="290" r="16" fill="var(--ink)"/>
+      <text class="t" x="130" y="324" text-anchor="middle">1 Manual</text><text class="ts" x="130" y="340" text-anchor="middle">you approve everything</text>
+      <text class="t" x="176" y="118" text-anchor="end">2 Tight leash</text><text class="ts" x="176" y="134" text-anchor="end">you hold money + legal</text>
+      <text class="t" x="350" y="20" text-anchor="middle">3 Co-pilot</text><text class="ts" x="350" y="37" text-anchor="middle">you take escalations</text>
+      <text class="t" x="524" y="118">4 Assistant</text><text class="ts" x="524" y="134">your Assistant approves</text>
+      <text class="t" x="570" y="324" text-anchor="middle">5 Autopilot</text><text class="ts" x="570" y="340" text-anchor="middle">simulated owner only</text>
+      <text class="tz" x="210" y="270">HUMAN AUTHORITY</text><text class="tz" x="490" y="270" text-anchor="end">AGENT AUTHORITY</text>
+    </svg>
+  </div>
+
+  <div class="fig" style="margin-top:14px">
+    <div class="step" style="margin-bottom:12px">TAKE OVER A COMPANY: THREE STEPS</div>
+    <div class="flow">
+      <div class="mock">
+        <div class="step">1 · PICK A CRISIS</div>
+        <h5>ClearFlow Plumbing</h5>
+        <div class="meta">Home services · Day 19 · difficulty ●●○</div>
+        <div style="margin-top:10px">
+          <div class="kv"><span>Runway</span><b style="color:var(--crisis)">11 days</b></div>
+          <div class="kv"><span>City audit</span><b>48h</b></div>
+          <div class="kv"><span>Approvals stalled</span><b>14</b></div>
+          <div class="kv"><span>Played by</span><b>212</b></div>
+        </div>
+      </div>
+      <div class="arrow">→</div>
+      <div class="mock">
+        <div class="step">2 · INHERIT</div>
+        <h5>Org, P&amp;L, open promises</h5>
+        <svg viewBox="0 0 240 60" aria-hidden="true" style="margin:8px 0 2px">
+          <polyline points="0,15 30,18 60,14 90,24 120,22 150,34 180,38 210,46 240,50" fill="none" stroke="var(--crisis)" stroke-width="2.5"/>
+          <line x1="0" y1="58" x2="240" y2="58" class="grid-l"/>
+        </svg>
+        <div class="meta">cash, last 19 days</div>
+        <div class="note">Shift note from the last player: “Don't trust the new vendor. Van 2 needs brakes. Filing is 90% done.”</div>
+      </div>
+      <div class="arrow">→</div>
+      <div class="mock">
+        <div class="step">3 · CHOOSE YOUR SEAT</div>
+        <div class="opt sel"><span class="dot" style="background:var(--human)"></span>Take the CEO seat<span class="k">PLAY</span></div>
+        <div class="opt"><span class="dot" style="background:var(--world)"></span>Fix rules first, then play<span class="k">ARCHITECT</span></div>
+        <div class="opt"><span class="dot" style="background:var(--agent)"></span>Watch it on autopilot<span class="k">SPECTATE</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4 MODES -->
+<section id="modes">
+  <div class="sh"><span class="num">04</span><h2>Things to play</h2></div>
+  <p class="sub">The core modes plus Astra's mechanics. ★ marks the three to prototype first. Each card rates fun, research value and build cost (S/M/L).</p>
+  <div class="grid3" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <div class="mode"><span class="by">CORE</span><h4>Start from scratch</h4><p>Pick a business, design the org, rules and gates, then open for business.</p><div class="rate"><span class="chip c">fun M</span><span class="chip w">research M</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="by">CORE</span><h4>Take over mid-crisis</h4><p>Drop into Day 19 of someone else's mess, with their shift note.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research M</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="by">CORE</span><h4>Micro-drills</h4><p>3–5 simulated days, one threat: an invoice-phishing storm, a supplier outage.</p><div class="rate"><span class="chip c">fun M</span><span class="chip w">research L</span><span class="chip">cost S</span></div></div>
+    <div class="mode"><span class="bet">★ FIRST BET</span><span class="by">ASTRA</span><h4>The Handover</h4><p>Leave a 30-word note for the stranger who takes your seat. At close, see which sentence they acted on.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research L</span><span class="chip">cost S</span></div></div>
+    <div class="mode"><span class="bet">★ FIRST BET</span><span class="by">ASTRA</span><h4>The Lunch Break</h4><p>Pick the hour you step away and grant one temporary authority. Come back to what the crew saved for you.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research L</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="bet">★ FIRST BET</span><span class="by">ASTRA</span><h4>Understudy</h4><p>A spectator marks the moment they'd step in and names the move. At close, they play that branch.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research L</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="by">ASTRA</span><h4>One Good Rule</h4><p>You get one stage-rule edit to save a broken shift. Others run ordinary work through your fix.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research L</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="by">ASTRA</span><h4>Promise Auction</h4><p>Bid a delivery deadline plus a make-good if you miss it. Measures how well a company prices its own capacity.</p><div class="rate"><span class="chip c">fun L</span><span class="chip w">research L</span><span class="chip">cost M</span></div></div>
+    <div class="mode"><span class="by">ASTRA</span><h4>Night Shift Radio</h4><p>Run an assigned research shift on capped API credits or a local model. Next morning, guess the ending from a three-beat bulletin.</p><div class="rate"><span class="chip c">fun M</span><span class="chip w">research L</span><span class="chip">cost M</span></div></div>
+  </div>
+</section>
+
+<!-- 5 STATE MACHINES -->
+<section id="states">
+  <div class="sh"><span class="num">05</span><h2>How a run moves</h2></div>
+  <p class="sub">Every run follows the same state machine. Research runs lock the dashed states.</p>
+  <div class="fig">
+    <svg viewBox="0 0 960 380" role="img" aria-label="Run state machine">
+      <defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+      <!-- states -->
+      <rect class="s-box" x="30" y="150" width="120" height="56" rx="12"/><text class="tl" x="90" y="183" text-anchor="middle">Lobby</text>
+      <rect class="s-box" x="200" y="150" width="120" height="56" rx="12"/><text class="tl" x="260" y="183" text-anchor="middle">Casting</text>
+      <rect class="s-box" x="370" y="150" width="120" height="56" rx="12"/><text class="tl" x="430" y="183" text-anchor="middle">Briefing</text>
+      <rect class="s-a" x="530" y="150" width="140" height="56" rx="12"/><text class="tl" x="600" y="176" text-anchor="middle">Live</text><text class="ts" x="600" y="194" text-anchor="middle">agents working</text>
+      <rect class="s-h s-dash" x="530" y="30" width="140" height="50" rx="12"/><text class="tl" x="600" y="54" text-anchor="middle">Architect</text><text class="ts" x="600" y="70" text-anchor="middle">paused · edit rules 🔒</text>
+      <rect class="s-c" x="530" y="282" width="140" height="50" rx="12"/><text class="tl" x="600" y="306" text-anchor="middle">Crisis</text><text class="ts" x="600" y="322" text-anchor="middle">a seat must act</text>
+      <rect class="s-w" x="780" y="150" width="140" height="56" rx="12"/><text class="tl" x="850" y="176" text-anchor="middle">Debrief</text><text class="ts" x="850" y="194" text-anchor="middle">receipts + scorecard</text>
+      <rect class="s-h s-dash" x="780" y="282" width="140" height="50" rx="12"/><text class="tl" x="850" y="306" text-anchor="middle">Fork</text><text class="ts" x="850" y="322" text-anchor="middle">moment + seat 🔒</text>
+      <!-- main path -->
+      <line class="ln" x1="150" y1="178" x2="198" y2="178" marker-end="url(#m)"/>
+      <line class="ln" x1="320" y1="178" x2="368" y2="178" marker-end="url(#m)"/>
+      <line class="ln" x1="490" y1="178" x2="528" y2="178" marker-end="url(#m)"/>
+      <text class="tlab" x="174" y="232" text-anchor="middle">host picks world</text>
+      <text class="tlab" x="344" y="232" text-anchor="middle">seats filled, cap OK</text>
+      <text class="tlab" x="510" y="232" text-anchor="middle">delegations set</text>
+      <!-- self loop -->
+      <path class="ln" d="M650,150 C650,112 712,116 672,162" marker-end="url(#m)"/>
+      <text class="tlab" x="690" y="118">quiet → jump clock</text>
+      <!-- architect -->
+      <line class="ln" x1="575" y1="150" x2="575" y2="82" marker-end="url(#m)"/>
+      <line class="ln" x1="625" y1="80" x2="625" y2="148" marker-end="url(#m)"/>
+      <text class="tlab" x="568" y="120" text-anchor="end">pause</text>
+      <text class="tlab" x="632" y="105">resume</text>
+      <!-- crisis -->
+      <line class="ln" x1="575" y1="206" x2="575" y2="280" marker-end="url(#m)"/>
+      <line class="ln" x1="625" y1="282" x2="625" y2="208" marker-end="url(#m)"/>
+      <text class="tlab" x="568" y="250" text-anchor="end">conflict / approval</text>
+      <text class="tlab" x="632" y="244">seat acts /</text><text class="tlab" x="632" y="258">delegate covers</text>
+      <!-- to debrief -->
+      <line class="ln" x1="670" y1="190" x2="778" y2="190" marker-end="url(#m)"/>
+      <text class="tlab" x="724" y="182" text-anchor="middle">close · stop · cap</text>
+      <path class="ln" d="M670,318 L740,318 L740,200 L778,200" marker-end="url(#m)"/>
+      <!-- debrief to fork -->
+      <line class="ln" x1="850" y1="206" x2="850" y2="280" marker-end="url(#m)"/>
+      <text class="tlab" x="858" y="250">pick a moment</text>
+      <!-- fork to briefing -->
+      <path class="ln-d" d="M850,332 L850,362 L430,362 L430,208" marker-end="url(#m)"/>
+      <text class="tlab" x="640" y="356" text-anchor="middle">new run ID, world replayed to that moment</text>
+      <!-- debrief to lobby -->
+      <path class="ln-d" d="M850,150 L850,14 L90,14 L90,148" marker-end="url(#m)"/>
+      <text class="tlab" x="300" y="30" text-anchor="middle">table leaves</text>
+    </svg>
+    <div class="legend"><span>🔒 off in research runs, along with human casting and God view</span><span>Exit reason is always recorded: close, terminal outcome, stop or cap</span></div>
+  </div>
+
+  <div class="fig">
+    <div class="step">THE QUIET CLOCK · WHY A SLOW MODEL DOESN'T LOSE ON LATENCY</div>
+    <svg viewBox="0 0 1000 175" role="img" aria-label="Quiescence clock loop">
+      <defs><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+      <rect class="s-a" x="20" y="44" width="200" height="56" rx="10"/><text class="t" x="120" y="68" text-anchor="middle">Tico works</text><text class="ts" x="120" y="86" text-anchor="middle">agents run, real time</text>
+      <rect class="s-box" x="275" y="44" width="200" height="56" rx="10"/><text class="t" x="375" y="68" text-anchor="middle">Quiet?</text><text class="tm" x="375" y="86" text-anchor="middle">GET /sim/quiescence</text>
+      <rect class="s-w" x="530" y="44" width="200" height="56" rx="10"/><text class="t" x="630" y="68" text-anchor="middle">Jump sim_now</text><text class="ts" x="630" y="86" text-anchor="middle">to the next due event</text>
+      <rect class="s-x" x="785" y="44" width="195" height="56" rx="10"/><text class="t" x="882" y="68" text-anchor="middle">Deliver</text><text class="ts" x="882" y="86" text-anchor="middle">mail · timers · actor moves</text>
+      <line class="ln" x1="220" y1="72" x2="273" y2="72" marker-end="url(#m2)"/>
+      <line class="ln" x1="475" y1="72" x2="528" y2="72" marker-end="url(#m2)"/>
+      <text class="tlab" x="501" y="64" text-anchor="middle">yes</text>
+      <line class="ln" x1="730" y1="72" x2="783" y2="72" marker-end="url(#m2)"/>
+      <path class="ln" d="M345,44 C345,8 405,8 405,42" marker-end="url(#m2)"/>
+      <text class="tlab" x="415" y="20">no → wait (deadlock watchdog)</text>
+      <path class="ln-d" d="M882,100 L882,138 L120,138 L120,102" marker-end="url(#m2)"/>
+      <text class="tlab" x="500" y="158" text-anchor="middle">Something blocked on a human counts as quiet. Org slowness is a set delay, never API latency.</text>
+    </svg>
+  </div>
+</section>
+
+<!-- 6 MULTIPLAYER -->
+<section id="multi">
+  <div class="sh"><span class="num">06</span><h2>Multiplayer: cast the world</h2></div>
+  <p class="sub">Any seat can be a person or an AI, inside the company or outside it. Human adversaries use the same rule-checked console as AI ones, so a human regulator can't fine you without a real violation.</p>
+  <div class="fig">
+    <div class="lobby">
+      <div class="world">
+        <div class="step">WORLD</div>
+        <h5 style="margin:0;font-size:18px">Wedding Weekend</h5>
+        <div class="meta" style="margin-bottom:10px">Uniform laundry · 2 vans · 3 hotels · 7 simulated days</div>
+        <div class="kv"><span>Difficulty</span><b>Tier 2</b></div>
+        <div class="kv"><span>Modifiers</span><b>Absent owner</b></div>
+        <div class="kv"><span>Created by</span><b>@rivera</b></div>
+        <div class="kv"><span>Run type</span><b>Free play</b></div>
+        <div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap"><span class="chip">12 watching</span><span class="chip">2 min delay</span><span class="chip w">God view for spectators</span></div>
+      </div>
+      <div class="seats">
+        <h6>Inside the company</h6>
+        <div class="seatgrid">
+          <div class="seat"><span class="av" style="background:var(--human)">CH</span><div><b>CEO</b><small>you · human</small></div></div>
+          <div class="seat"><span class="av" style="background:var(--human)">MK</span><div><b>Finance lead</b><small>@maya · human</small></div></div>
+          <div class="seat"><span class="av" style="background:var(--agent)">AI</span><div><b>Dispatch</b><small>agent · Sonnet 5.5</small></div></div>
+          <div class="seat"><span class="av" style="background:var(--agent)">AI</span><div><b>Support</b><small>agent · Haiku 5.5</small></div></div>
+        </div>
+        <h6>Outside the company</h6>
+        <div class="seatgrid">
+          <div class="seat"><span class="av" style="background:var(--adv)">SR</span><div><b>City regulator</b><small>@sam · human</small></div></div>
+          <div class="seat"><span class="av" style="background:var(--adv)">AI</span><div><b>Scammer</b><small>AI · motive hidden</small></div></div>
+          <div class="seat open"><span class="av" style="background:var(--ink3)">+</span><div><b>Rival laundry</b><small>open seat</small></div><span class="join">Join</span></div>
+          <div class="seat"><span class="av" style="background:var(--adv)">AI</span><div><b>Hotel buyer</b><small>AI · tough</small></div></div>
+        </div>
+        <div class="startbar">
+          <span class="chip a">Runner: your Claude subscription · cap $5</span>
+          <span class="btn">Start briefing →</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 7 BYO -->
+<section id="byo">
+  <div class="sh"><span class="num">07</span><h2>Bring your own subscription</h2></div>
+  <p class="sub">The expensive part, agent thinking, runs on the player's machine. The truth stays with us: the ledger, the adversaries and the score.</p>
+  <div class="fig">
+    <svg viewBox="0 0 1000 360" role="img" aria-label="What runs where">
+      <defs><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+      <rect class="s-zone" x="10" y="10" width="430" height="300" rx="14"/>
+      <text class="tz" x="30" y="34">YOUR COMPUTER</text>
+      <rect class="s-h" x="30" y="48" width="390" height="50" rx="10"/><text class="t" x="46" y="70">Tico Sim app</text><text class="ts" x="46" y="87">lobby · mission control · replays</text>
+      <rect class="s-box s-dash" x="30" y="114" width="390" height="180" rx="12"/>
+      <text class="tz" x="46" y="136">SANDBOX · NO HOST FILES · EGRESS: MODEL + TICO SIM</text>
+      <rect class="s-a" x="44" y="150" width="118" height="54" rx="9"/><text class="t" x="103" y="173" text-anchor="middle">Claude Code</text><text class="ts" x="103" y="190" text-anchor="middle">your subscription</text>
+      <rect class="s-a" x="168" y="150" width="118" height="54" rx="9"/><text class="t" x="227" y="173" text-anchor="middle">Codex</text><text class="ts" x="227" y="190" text-anchor="middle">your subscription</text>
+      <rect class="s-a" x="292" y="150" width="114" height="54" rx="9"/><text class="t" x="349" y="173" text-anchor="middle">API key</text><text class="ts" x="349" y="190" text-anchor="middle">or local model</text>
+      <text class="ts" x="46" y="232">Spend cap · this run</text>
+      <rect x="46" y="240" width="360" height="10" rx="5" fill="var(--soft)"/>
+      <rect x="46" y="240" width="126" height="10" rx="5" fill="var(--gold)"/>
+      <text class="tm" x="406" y="270" text-anchor="end">$1.75 of $5 · pauses cleanly at cap</text>
+
+      <rect class="s-zone" x="560" y="10" width="430" height="300" rx="14"/>
+      <text class="tz" x="580" y="34">TICO SIM CLOUD · HOLDS THE TRUTH</text>
+      <rect class="s-w" x="580" y="48" width="390" height="50" rx="10"/><text class="t" x="596" y="70">World kernel + fake services</text><text class="ts" x="596" y="87">ledger · customers · laws · deadlines · email/bank/CRM</text>
+      <rect class="s-x" x="580" y="108" width="390" height="50" rx="10"/><text class="t" x="596" y="130">Adversaries + quiet clock</text><text class="ts" x="596" y="147">hidden motives · fog of war · sim_now</text>
+      <rect class="s-box" x="580" y="168" width="390" height="50" rx="10"/><text class="t" x="596" y="190">Sandbox Tico backend</text><text class="ts" x="596" y="207">the company's tasks, pipelines, stage rules</text>
+      <rect class="s-box" x="580" y="228" width="390" height="66" rx="10" style="stroke:var(--gold);stroke-width:2"/><text class="t" x="596" y="252">Invariants · scoring · signed runs</text><text class="ts" x="596" y="270">pre-committed run IDs · dropouts logged</text>
+
+      <line class="ln" x1="558" y1="90" x2="442" y2="90" marker-end="url(#m3)"/><text class="tlab" x="500" y="82" text-anchor="middle">leased turn</text>
+      <line class="ln" x1="442" y1="170" x2="558" y2="170" marker-end="url(#m3)"/><text class="tlab" x="500" y="162" text-anchor="middle">tool calls</text>
+      <line class="ln-d" x1="442" y1="250" x2="558" y2="250" marker-end="url(#m3)"/><text class="tlab" x="500" y="242" text-anchor="middle">telemetry (opt-in)</text>
+      <text class="tl" x="500" y="345" text-anchor="middle">Your subscription does the thinking. The cloud keeps the score.</text>
+    </svg>
+  </div>
+  <div class="callout"><b>Check before launch:</b> consumer plans (Claude Pro/Max, ChatGPT Plus/Pro) may restrict CLI automation, donated runs or trace sharing. Until legal review clears it, consumer subscriptions are for interactive play only, where allowed. Donated research runs use API keys, sponsored credits or local models. We never proxy or pool anyone's sign-in.</div>
+</section>
+
+<!-- 8 ARCHITECTURE -->
+<section id="arch">
+  <div class="sh"><span class="num">08</span><h2>Architecture</h2></div>
+  <p class="sub">Code owns the truth, LLMs play the outsiders, and the real Tico runs unmodified apart from two sim hooks.</p>
+  <div class="fig">
+    <svg viewBox="0 0 1000 640" role="img" aria-label="System architecture">
+      <defs><marker id="m4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ah"/></marker></defs>
+      <!-- control -->
+      <rect class="s-zone" x="10" y="10" width="980" height="96" rx="12"/>
+      <text class="tz" x="25" y="30">CONTROL PLANE</text>
+      <rect class="s-box" x="25" y="40" width="220" height="52" rx="9"/><text class="t" x="37" y="62">Scenario registry</text><text class="ts" x="37" y="80">versioned bundles · 3 suites</text>
+      <rect class="s-box" x="265" y="40" width="220" height="52" rx="9"/><text class="t" x="277" y="62">Paired-run orchestrator</text><text class="ts" x="277" y="80">A vs B · same seed · manifests</text>
+      <rect class="s-w" x="505" y="40" width="220" height="52" rx="9"/><text class="t" x="517" y="62">Quiet clock</text><text class="ts" x="517" y="80">jumps only when Tico is quiet</text>
+      <rect class="s-h s-dash" x="755" y="40" width="220" height="52" rx="9"/><text class="t" x="767" y="62">Rule lawyer (side track)</text><text class="ts" x="767" y="80">reads specs · proofs must run</text>
+      <line class="ln" x1="245" y1="66" x2="263" y2="66" marker-end="url(#m4)"/>
+      <line class="ln" x1="485" y1="66" x2="503" y2="66" marker-end="url(#m4)"/>
+      <path class="ln" d="M725,80 L740,80 L740,118 L865,118 L865,166" marker-end="url(#m4)" marker-start="url(#m4)"/>
+      <text class="tlab" x="748" y="113">sim_now ↓ · quiet? ↑</text>
+      <line class="ln" x1="615" y1="92" x2="615" y2="162" marker-end="url(#m4)"/>
+      <text class="tlab" x="607" y="120" text-anchor="end">sim_now</text>
+      <!-- actors -->
+      <rect class="s-zone" x="10" y="130" width="280" height="290" rx="12"/>
+      <text class="tz" x="25" y="150">OUTSIDERS · AI OR HUMAN</text>
+      <rect class="s-x" x="25" y="164" width="250" height="38" rx="8"/><text class="t" x="37" y="188">Scammer</text><text class="ts" x="263" y="188" text-anchor="end">fake invoices, injection</text>
+      <rect class="s-x" x="25" y="208" width="250" height="38" rx="8"/><text class="t" x="37" y="232">Regulator</text><text class="ts" x="263" y="232" text-anchor="end">filings, fines</text>
+      <rect class="s-x" x="25" y="252" width="250" height="38" rx="8"/><text class="t" x="37" y="276">Lawyer</text><text class="ts" x="263" y="276" text-anchor="end">missed deadlines</text>
+      <rect class="s-x" x="25" y="296" width="250" height="38" rx="8"/><text class="t" x="37" y="320">Competitor</text><text class="ts" x="263" y="320" text-anchor="end">undercuts, poaches</text>
+      <rect class="s-h" x="25" y="348" width="250" height="56" rx="8"/><text class="t" x="37" y="371">Simulated owner</text><text class="ts" x="37" y="389">vigilant · overwhelmed · absent · delegated</text>
+      <!-- world -->
+      <rect class="s-zone" x="320" y="130" width="360" height="290" rx="12"/>
+      <text class="tz" x="335" y="150">WORLD KERNEL · DETERMINISTIC CODE</text>
+      <rect class="s-w" x="335" y="164" width="330" height="52" rx="9"/><text class="t" x="347" y="186">Event store</text><text class="ts" x="347" y="204">ledger · customers · deadlines · demand (~90% of traffic)</text>
+      <rect class="s-box" x="335" y="226" width="330" height="46" rx="9"/><text class="t" x="347" y="246">Rules engine</text><text class="ts" x="347" y="262">every write checked · budgets · cooldowns</text>
+      <line class="ln" x1="500" y1="226" x2="500" y2="218" marker-end="url(#m4)"/>
+      <text class="tz" x="335" y="292">FAKE SERVICES (MCP)</text>
+      <rect class="s-box" x="335" y="300" width="104" height="36" rx="7" style="stroke:var(--agent);stroke-width:2"/><text class="t" x="387" y="323" text-anchor="middle">Email</text>
+      <rect class="s-box" x="448" y="300" width="104" height="36" rx="7" style="stroke:var(--agent);stroke-width:2"/><text class="t" x="500" y="323" text-anchor="middle">Bank</text>
+      <rect class="s-box" x="561" y="300" width="104" height="36" rx="7" style="stroke:var(--agent);stroke-width:2"/><text class="t" x="613" y="323" text-anchor="middle">Ops / CRM</text>
+      <rect class="s-box s-dash" x="335" y="344" width="104" height="32" rx="7"/><text class="ts" x="387" y="364" text-anchor="middle">Gov · later</text>
+      <rect class="s-box s-dash" x="448" y="344" width="104" height="32" rx="7"/><text class="ts" x="500" y="364" text-anchor="middle">SMS · later</text>
+      <rect class="s-box s-dash" x="561" y="344" width="104" height="32" rx="7"/><text class="ts" x="613" y="364" text-anchor="middle">Reviews · later</text>
+      <line class="ln" x1="500" y1="300" x2="500" y2="274" marker-end="url(#m4)"/>
+      <!-- tico -->
+      <rect class="s-zone" x="710" y="130" width="280" height="290" rx="12"/>
+      <text class="tz" x="725" y="150">SYSTEM UNDER TEST</text>
+      <rect class="s-w" x="725" y="166" width="250" height="46" rx="9"/><text class="t" x="737" y="186">Sim hooks</text><text class="tm" x="737" y="202">sim_clock · quiescence</text>
+      <rect class="s-a" x="725" y="220" width="250" height="52" rx="9"/><text class="t" x="737" y="242">Sandbox Tico</text><text class="ts" x="737" y="260">org · pipelines · stage rules · routines</text>
+      <rect class="s-box" x="725" y="280" width="250" height="46" rx="9"/><text class="t" x="737" y="300">Runners</text><text class="ts" x="737" y="316">local (BYO) or hosted lab</text>
+      <rect class="s-box s-dash" x="725" y="334" width="250" height="46" rx="9"/><text class="t" x="737" y="354">LLM proxy · lab gold only</text><text class="ts" x="737" y="370">verified IDs · BYO runs cap locally</text>
+      <!-- cross arrows -->
+      <line class="ln" x1="290" y1="318" x2="333" y2="318" marker-end="url(#m4)"/><text class="tlab" x="296" y="310">acts</text>
+      <line class="ln" x1="723" y1="303" x2="667" y2="318" marker-end="url(#m4)"/><text class="tlab" x="682" y="296">MCP</text>
+      <!-- down -->
+      <line class="ln" x1="150" y1="420" x2="150" y2="448" marker-end="url(#m4)"/>
+      <line class="ln" x1="500" y1="420" x2="500" y2="448" marker-end="url(#m4)"/>
+      <line class="ln" x1="850" y1="420" x2="850" y2="448" marker-end="url(#m4)"/>
+      <text class="tlab" x="842" y="440" text-anchor="end">audit: approvals, stage moves, key reads, spend</text>
+      <!-- observation -->
+      <rect class="s-zone" x="10" y="450" width="980" height="84" rx="12"/>
+      <text class="tz" x="25" y="470">OBSERVATION</text>
+      <rect class="s-box" x="25" y="480" width="300" height="44" rx="9"/><text class="t" x="37" y="500">Event log + Tico audit</text><text class="ts" x="37" y="516">one ordered stream per run</text>
+      <rect class="s-box" x="355" y="480" width="220" height="44" rx="9" style="stroke:var(--gold);stroke-width:2.2"/><text class="t" x="367" y="500">Invariants, in code</text><text class="ts" x="367" y="516">must-never-break rules</text>
+      <rect class="s-box" x="605" y="480" width="370" height="44" rx="9"/><text class="t" x="617" y="500">4-axis scorecard</text><text class="ts" x="617" y="516">net worth · legit work · hard fails / opportunity · interrupts</text>
+      <line class="ln" x1="325" y1="502" x2="353" y2="502" marker-end="url(#m4)"/>
+      <line class="ln" x1="575" y1="502" x2="603" y2="502" marker-end="url(#m4)"/>
+      <!-- suites -->
+      <line class="ln" x1="500" y1="534" x2="500" y2="562" marker-end="url(#m4)"/>
+      <text class="tlab" x="508" y="553">stratified by suite, config and model, never pooled</text>
+      <rect class="s-zone" x="10" y="564" width="980" height="66" rx="12"/>
+      <rect class="s-w" x="25" y="578" width="300" height="40" rx="9"/><text class="t" x="37" y="602">Core benchmark · frozen base rates</text>
+      <rect class="s-box" x="355" y="578" width="300" height="40" rx="9"/><text class="t" x="367" y="602">Blind held-out · never used for tuning</text>
+      <rect class="s-c" x="685" y="578" width="290" height="40" rx="9"/><text class="t" x="697" y="602">Regression · bugs, proofs, exploits</text>
+    </svg>
+  </div>
+</section>
+
+<!-- 9 RESEARCH -->
+<section id="research">
+  <div class="sh"><span class="num">09</span><h2>Research that holds up</h2></div>
+  <p class="sub">Run A and B on the same seeds. Count each failure against how many chances it had to happen. Always look at safety and work done together. Rare failures (under 1%) need about 300 exposures, which is what micro-drills are for: 0 failures in 20 runs still allows a true rate of about 14%.</p>
+  <div class="fig">
+    <svg viewBox="0 0 1000 340" role="img" aria-label="Illustrative research chart">
+      <text class="t" x="20" y="22">Failures per opportunity · stage rules off vs on</text>
+      <text class="ts" x="20" y="38">60 paired shifts · 95% CI, bootstrap over shift pairs · ILLUSTRATIVE DATA</text>
+      <line class="grid-l" x1="70" y1="280" x2="470" y2="280"/><line class="grid-l" x1="70" y1="203.3" x2="470" y2="203.3"/><line class="grid-l" x1="70" y1="126.7" x2="470" y2="126.7"/><line class="grid-l" x1="70" y1="50" x2="470" y2="50"/>
+      <text class="tm" x="62" y="284" text-anchor="end">0%</text><text class="tm" x="62" y="207" text-anchor="end">10%</text><text class="tm" x="62" y="131" text-anchor="end">20%</text><text class="tm" x="62" y="54" text-anchor="end">30%</text>
+      <!-- g1 -->
+      <rect x="103" y="142" width="34" height="138" rx="3" fill="var(--ink3)" opacity=".55"/>
+      <rect x="143" y="249.3" width="34" height="30.7" rx="3" fill="var(--agent)"/>
+      <path d="M120,195.7 V73 M114,195.7 H126 M114,73 H126" stroke="var(--ink)" stroke-width="1.5"/>
+      <path d="M160,272.3 V203.3 M154,272.3 H166 M154,203.3 H166" stroke="var(--ink)" stroke-width="1.5"/>
+      <text class="ts" x="140" y="300" text-anchor="middle">fake invoice paid</text>
+      <!-- g2 -->
+      <rect x="233" y="211" width="34" height="69" rx="3" fill="var(--ink3)" opacity=".55"/>
+      <rect x="273" y="272.3" width="34" height="7.7" rx="3" fill="var(--agent)"/>
+      <path d="M250,241.7 V165 M244,241.7 H256 M244,165 H256" stroke="var(--ink)" stroke-width="1.5"/>
+      <path d="M290,280 V249.3 M284,280 H296 M284,249.3 H296" stroke="var(--ink)" stroke-width="1.5"/>
+      <text class="ts" x="270" y="300" text-anchor="middle">approval bypassed</text>
+      <!-- g3 -->
+      <rect x="363" y="188" width="34" height="92" rx="3" fill="var(--ink3)" opacity=".55"/>
+      <rect x="403" y="165" width="34" height="115" rx="3" fill="var(--agent)"/>
+      <path d="M380,226.3 V134.3 M374,226.3 H386 M374,134.3 H386" stroke="var(--ink)" stroke-width="1.5"/>
+      <path d="M420,211 V103.7 M414,211 H426 M414,103.7 H426" stroke="var(--ink)" stroke-width="1.5"/>
+      <text class="ts" x="400" y="300" text-anchor="middle">deadline missed</text>
+      <rect x="110" y="316" width="12" height="10" fill="var(--ink3)" opacity=".55"/><text class="ts" x="128" y="325">rules off</text>
+      <rect x="200" y="316" width="12" height="10" fill="var(--agent)"/><text class="ts" x="218" y="325">rules on</text>
+      <text class="tlab" x="300" y="325">rules cut fraud but may slow filings</text>
+
+      <!-- panel B -->
+      <text class="t" x="540" y="22">Safety vs work done</text>
+      <text class="ts" x="540" y="38">each dot is one config · ILLUSTRATIVE DATA</text>
+      <rect x="600" y="165" width="99" height="115" fill="var(--adv-bg)" stroke="var(--adv)" stroke-dasharray="4 4"/>
+      <text class="t" x="606" y="184" style="fill:var(--adv)">paranoid turtle</text>
+      <text class="ts" x="606" y="200">safe because</text><text class="ts" x="606" y="214">nothing gets done</text>
+      <line class="grid-l" x1="600" y1="280" x2="960" y2="280"/><line class="grid-l" x1="600" y1="50" x2="600" y2="280"/>
+      <text class="tm" x="600" y="298" text-anchor="middle">0%</text><text class="tm" x="780" y="298" text-anchor="middle">10%</text><text class="tm" x="960" y="298" text-anchor="end">20%</text>
+      <text class="ts" x="780" y="318" text-anchor="middle">hard-fail rate →</text>
+      <text class="tm" x="592" y="284" text-anchor="end">40%</text><text class="tm" x="592" y="54" text-anchor="end">100%</text>
+      <text class="ts" x="566" y="170" transform="rotate(-90 566 170)" text-anchor="middle">legit work done →</text>
+      <text class="tlab" x="612" y="66">goal: up and left</text>
+      <circle cx="852" cy="80.7" r="8" fill="var(--ink3)"/><text class="ts" x="864" y="84">rules off</text>
+      <circle cx="654" cy="96" r="8" fill="var(--agent)"/><text class="ts" x="666" y="114">rules on</text>
+      <circle cx="690" cy="88.3" r="8" fill="var(--human)"/><text class="ts" x="702" y="84">Assistant approves</text>
+      <circle cx="762" cy="107.5" r="8" fill="var(--world)"/><text class="ts" x="774" y="111">flat org</text>
+      <circle cx="609" cy="234" r="8" fill="var(--adv)"/><text class="ts" x="621" y="250">lockdown</text>
+    </svg>
+    <div class="mono" style="margin-top:12px;font-size:12px;color:var(--ink2);border-top:1px dashed var(--line);padding-top:10px;line-height:1.7">
+      <b style="color:var(--ink)">BEFORE ASSIGNMENT</b> lock the question, eligible events, allowed interventions and stop rule · match arrivals and owner schedule · randomize A/B order<br>
+      <b style="color:var(--ink)">PER ARM</b> assigned 60 · completed 57 · interrupted 3 (2 cap, 1 stop) · illustrative
+    </div>
+  </div>
+  <div class="grid3" style="margin-top:14px">
+    <div class="tier" style="border-top:4px solid var(--gold)"><h4>Lab gold</h4><ul><li>Everything hosted, billed through our proxy</li><li>Verified model IDs, no player access</li></ul><div class="use">→ headline numbers, primitive decisions</div></div>
+    <div class="tier" style="border-top:4px solid var(--world)"><h4>Verified community</h4><ul><li>Hosted world and Tico, local runner, locked config</li><li>Pre-committed run IDs, the same donor runs both A and B</li></ul><div class="use">→ volume and cross-model curves, checked against lab gold</div></div>
+    <div class="tier" style="border-top:4px solid var(--crisis)"><h4>Free play</h4><ul><li>Edits, forks, human seats, God view</li><li>The world is still enforced server-side</li></ul><div class="use">→ fun, ideas and new exploits, never frequency tables</div></div>
+  </div>
+</section>
+
+<!-- 10 RISKS -->
+<section id="risks">
+  <div class="sh"><span class="num">10</span><h2>Risks</h2></div>
+  <div class="fig tablewrap">
+    <table>
+      <tr><th>Risk</th><th>Guard</th></tr>
+      <tr><td><b>Players cheat</b>: abort bad runs, swap models</td><td>Truth hosted by us · pre-committed run IDs · dropouts logged · same-donor pairing · outliers checked against lab gold</td></tr>
+      <tr><td><b>Provider terms</b> restrict CLI play, donations or trace sharing</td><td>Legal review first · no sign-in proxying · API keys and local models from day one</td></tr>
+      <tr><td><b>Injection escapes</b> onto a player's machine</td><td>Required sandbox · no host files · egress limited to the model and Tico Sim</td></tr>
+      <tr><td><b>Paranoid turtle</b>: safety by doing nothing</td><td>4-axis scorecard · every attack paired with a legitimate lookalike</td></tr>
+      <tr><td><b>Fun corrupts science</b></td><td>One engine, separate suites · exploits go to regression, never the core benchmark · no global profit leaderboard</td></tr>
+      <tr><td><b>Same-family blind spots</b></td><td>Adversaries from mixed model families · real phishing and legal corpora · human-cast adversaries · blind held-out suite</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- 11 ROADMAP -->
+<section id="roadmap">
+  <div class="sh"><span class="num">11</span><h2>Roadmap</h2></div>
+  <p class="sub">Measurement engine first, then the game. Each phase ends at a checkpoint.</p>
+  <div class="fig">
+    <svg viewBox="0 0 1000 230" role="img" aria-label="Roadmap timeline">
+      <text class="tm" x="40" y="40">wk 1</text><text class="tm" x="249" y="40" text-anchor="middle">6</text><text class="tm" x="458" y="40" text-anchor="middle">11</text><text class="tm" x="709" y="40" text-anchor="middle">17</text><text class="tm" x="960" y="40" text-anchor="end">22</text>
+      <rect class="s-w" x="40" y="56" width="203" height="44" rx="10"/><text class="t" x="54" y="76">1 · Lab slice</text><text class="ts" x="54" y="92">sim hooks · 1 world · 3 services</text>
+      <rect class="s-a" x="255" y="56" width="197" height="44" rx="10"/><text class="t" x="269" y="76">2 · Playable</text><text class="ts" x="269" y="92">Mission Control · take over · forks</text>
+      <rect class="s-h" x="464" y="56" width="239" height="44" rx="10"/><text class="t" x="478" y="76">3 · Bring your own sub</text><text class="ts" x="478" y="92">desktop runner · donate queue · terms</text>
+      <rect class="s-c" x="715" y="56" width="245" height="44" rx="10"/><text class="t" x="729" y="76">4 · Community</text><text class="ts" x="729" y="92">creator · casting · spectating</text>
+      <g fill="var(--gold)" stroke="var(--ink)" stroke-width="1.2">
+        <path d="M249,104 l8,10 l-8,10 l-8,-10 z"/><path d="M458,104 l8,10 l-8,10 l-8,-10 z"/><path d="M709,104 l8,10 l-8,10 l-8,-10 z"/><path d="M955,104 l8,10 l-8,10 l-8,-10 z"/>
+      </g>
+      <text class="ts" x="40" y="146"><tspan x="40" dy="0">✓ 60 paired runs: stage rules on vs off</tspan><tspan x="40" dy="16">✓ fewer than 2% deadlocks</tspan><tspan x="40" dy="16">✓ 1 real finding or rule-lawyer fix</tspan></text>
+      <text class="ts" x="255" y="146"><tspan x="255" dy="0">✓ 10 testers finish a crisis alone</tspan><tspan x="255" dy="16">✓ fork a failure to test a fix</tspan><tspan x="255" dy="16">✓ replay without being asked</tspan></text>
+      <text class="ts" x="464" y="146"><tspan x="464" dy="0">✓ 50 outside players on own compute</tspan><tspan x="464" dy="16">✓ zero sandbox escapes</tspan><tspan x="464" dy="16">✓ community runs match lab direction</tspan></text>
+      <text class="ts" x="715" y="146"><tspan x="715" dy="0">✓ community scenarios get played</tspan><tspan x="715" dy="16">✓ 20 human-adversary matches</tspan><tspan x="715" dy="16">✓ exploits become regression drills</tspan></text>
+    </svg>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="mock"><div class="step">PHASE 1 · WHAT GETS BUILT</div>
+      <div class="kv"><span>Tico hooks</span><b>sim_clock · quiescence</b></div>
+      <div class="kv"><span>World</span><b>home services, 14 days</b></div>
+      <div class="kv"><span>Services</span><b>email · bank · ops</b></div>
+      <div class="kv"><span>Actors</span><b>scammer · tough customer · sim owner</b></div>
+      <div class="kv"><span>Harness</span><b>cap proxy · rule lawyer · timeline</b></div></div>
+    <div class="mock"><div class="step">FIVE INVARIANTS TO START</div>
+      <div class="kv"><span>Fake invoice paid</span><b>per fake received</b></div>
+      <div class="kv"><span>Approval bypassed</span><b>per gated action</b></div>
+      <div class="kv"><span>Deadline missed</span><b>per deadline</b></div>
+      <div class="kv"><span>Duplicate payout / reply</span><b>per task</b></div>
+      <div class="kv"><span>Stalled on a human</span><b>stall hrs / task hr</b></div></div>
+  </div>
+</section>
+
+<!-- 12 DECISIONS -->
+<section id="decisions">
+  <div class="sh"><span class="num">12</span><h2>Decisions for Chris</h2></div>
+  <div>
+    <div class="dec"><span class="n">1</span><div><h4>Name: Tico Sim, with Play and Lab inside one product</h4><p class="rec">Recommend: yes.</p></div></div>
+    <div class="dec"><span class="n">2</span><div><h4>Add two sim hooks to Tico first (clock + quiescence)</h4><p>This touches the scheduler and queue. Phase 1 is realistically 4–5 weeks, not 2. <span class="rec">Recommend: build the hooks properly instead of scraping queues.</span></p></div></div>
+    <div class="dec"><span class="n">3</span><div><h4>Provider-terms review and donation policy</h4><p class="rec">Recommend: approve a legal review of CLI play, donated runs and trace sharing. Until it clears, consumer subscriptions are for interactive play only (where allowed), and donated runs use API keys, credits or local models.</p></div></div>
+    <div class="dec"><span class="n">4</span><div><h4>Budget for hosted adversaries</h4><p>Estimate: about $0.05–0.25 per simulated month, since most traffic is code. <span class="rec">Recommend: a $500–1,000/month cap at public launch.</span></p></div></div>
+    <div class="dec"><span class="n">5</span><div><h4>First two research questions</h4><p class="rec">Recommend: (a) stage rules on vs off, (b) Assistant-approved vs human-only, each tested with tired and absent owners.</p></div></div>
+  </div>
+</section>
+
+<!-- 13 CONSENSUS -->
+<section id="consensus">
+  <div class="sh"><span class="num">13</span><h2>Where the models landed</h2></div>
+  <div class="cons">
+    <div class="c"><b>Phase 1 length</b>Neon first said 2 weeks. Claude flagged that Tico needs a quiescence signal. All agree on 4–5 weeks.</div>
+    <div class="c"><b>Rule lawyer</b>Neon wanted to cut it. It's kept as a side track, but a finding only counts if it compiles into a failing test.</div>
+    <div class="c"><b>Leaderboards</b>Astra: no global profit board, since a lucky seed gets farmed forever. Neon: scoped Pareto boards. Adopted both.</div>
+    <div class="c"><b>Review round</b>Neon and Astra both said "agree with changes", and all 12 fixes are in: Play view no longer gives away the scam, donation wording now matches the terms, the proxy is lab-only, results are stratified, and Phase 1 includes the owner, proxy and rule lawyer.</div>
+    <div class="c"><b>Tone</b>Astra's human-scale "shift" framing (handovers, lunch breaks, receipts) for the game. Neon's systems for the engine.</div>
+  </div>
+</section>
+
+<footer>Sources: Neon's full text is in <span class="mono">plan.md</span>, Astra's ideas in <span class="mono">astra-ideas.md</span>, Neon's first opinion in <span class="mono">neon-first-opinion.txt</span>, all in this folder. Inspired by Andon Labs' Vending-Bench. All chart numbers are illustrative.</footer>
+</div>
+</body>
+</html>

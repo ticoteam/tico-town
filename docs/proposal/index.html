@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tico Town Plan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#f6f4ee;--card:#fff;--ink:#1b1a17;--ink2:#5f5b53;--ink3:#8d887d;--line:#ddd8cc;--soft:#ece8de;
+  --play:#e8590c;--lab:#3b5bdb;--build:#0c8f7e;--human:#7048e8;--adv:#d9363e;--money:#2b8a3e;--gold:#e8a400;
+  --play-bg:#fff0e3;--lab-bg:#e8edff;--build-bg:#e3f6f2;--human-bg:#f0ebff;--adv-bg:#fdecec;
+  --night:#1d2233;--night2:#2a3048;--road:#3a4160;--block:#262c42;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#13120f;--card:#1c1b17;--ink:#ece9e1;--ink2:#a9a397;--ink3:#7c776d;--line:#33302a;--soft:#25231e;
+    --play:#ff8f3d;--lab:#7d95ff;--build:#2fc4ad;--human:#9d84ff;--adv:#ff6b6b;--money:#5cc46f;--gold:#ffc23d;
+    --play-bg:#33220f;--lab-bg:#1b2140;--build-bg:#0f2a26;--human-bg:#251f3d;--adv-bg:#331a1b;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#13120f;--card:#1c1b17;--ink:#ece9e1;--ink2:#a9a397;--ink3:#7c776d;--line:#33302a;--soft:#25231e;
+  --play:#ff8f3d;--lab:#7d95ff;--build:#2fc4ad;--human:#9d84ff;--adv:#ff6b6b;--money:#5cc46f;--gold:#ffc23d;
+  --play-bg:#33220f;--lab-bg:#1b2140;--build-bg:#0f2a26;--human-bg:#251f3d;--adv-bg:#331a1b;
+}
+*{box-sizing:border-box}
+html{background:var(--paper)}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:"Atkinson Hyperlegible",system-ui,sans-serif;font-size:16px;line-height:1.5}
+.wrap{max-width:1080px;margin:0 auto;padding:0 16px 80px}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+a{color:var(--lab)}
+.hero{padding:56px 0 28px;border-bottom:1px solid var(--line)}
+.kicker{font:600 12px "JetBrains Mono",monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3)}
+h1{font-size:clamp(44px,8vw,84px);line-height:.95;margin:10px 0 14px;letter-spacing:-.03em}
+h1 em{font-style:normal;color:var(--play)}
+.lede{font-size:20px;max-width:740px;color:var(--ink2);margin:0 0 22px}
+.pillars{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin:0 0 18px}
+.pillar{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--c);border-radius:12px;padding:12px 14px}
+.pillar b{display:block;font-size:17px}
+.pillar span{font-size:14px;color:var(--ink2)}
+.credits{font-size:13px;color:var(--ink3)}
+section{padding:46px 0 6px}
+.sh{display:flex;align-items:baseline;gap:12px;margin-bottom:4px}
+.num{font:600 13px "JetBrains Mono",monospace;color:var(--ink3)}
+h2{font-size:28px;margin:0;letter-spacing:-.01em}
+.sub{color:var(--ink2);margin:4px 0 18px;max-width:760px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;overflow:hidden}
+.fig + .fig{margin-top:14px}
+.grid2 > .fig + .fig{margin-top:0}
+.cap{font-size:13px;color:var(--ink3);margin-top:10px}
+svg{display:block;width:100%;height:auto}
+svg text{font-family:"Atkinson Hyperlegible",system-ui,sans-serif;fill:var(--ink)}
+svg .m{font-family:"JetBrains Mono",monospace}
+svg .t2{fill:var(--ink2)} svg .t3{fill:var(--ink3)}
+svg .ln{stroke:var(--line)} svg .ink3s{stroke:var(--ink3)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.tag{display:inline-block;font:600 11px "JetBrains Mono",monospace;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:6px}
+.tag.play{background:var(--play-bg);color:var(--play)} .tag.lab{background:var(--lab-bg);color:var(--lab)} .tag.build{background:var(--build-bg);color:var(--build)} .tag.adv{background:var(--adv-bg);color:var(--adv)} .tag.human{background:var(--human-bg);color:var(--human)}
+/* game mock */
+.game{position:relative;border-radius:14px;overflow:hidden;background:var(--night);aspect-ratio:16/9;min-height:300px}
+.game svg{position:absolute;inset:0;width:100%;height:100%}
+.hud{position:absolute;top:34px;right:14px;text-align:right;color:#f1efe8;font:600 13px "JetBrains Mono",monospace;line-height:1.5;text-shadow:0 1px 2px #0008}
+.hud .big{font-size:22px;color:#7ee2a8}
+.hud .heat{color:#ffb84d;letter-spacing:2px}
+.jobbar{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:#0e1220e6;color:#f1efe8;border:1px solid #ffffff22;border-radius:10px;padding:8px 14px;font-size:14px;white-space:nowrap}
+.jobbar b{color:#ffb84d}
+.phone{position:absolute;right:14px;bottom:14px;width:min(250px,42%);background:#f7f6f2;color:#1b1a17;border-radius:22px;border:6px solid #0b0d14;padding:10px 10px 12px;box-shadow:0 10px 30px #0008;font-size:12.5px}
+.phone .ph{display:flex;justify-content:space-between;font:600 10px "JetBrains Mono",monospace;color:#8d887d;margin-bottom:6px}
+.phone .card{background:#fff;border:1px solid #ddd8cc;border-radius:12px;padding:8px 9px;margin-top:6px}
+.phone .card .who{font:600 10px "JetBrains Mono",monospace;color:#0c8f7e;text-transform:uppercase;letter-spacing:.05em}
+.phone .card.alert .who{color:#e8590c}
+.phone .btns{display:flex;gap:5px;margin-top:6px}
+.phone .btns span{flex:1;text-align:center;border-radius:8px;padding:3px 0;font-weight:700;font-size:11.5px;border:1px solid #ddd8cc}
+.phone .btns span.pri{background:#1b1a17;color:#fff;border-color:#1b1a17}
+.minimap{position:absolute;left:14px;bottom:14px;width:92px;height:92px;border-radius:50%;border:3px solid #ffffff55;background:#11162a;overflow:hidden}
+@media (max-width:640px){.phone{display:none}.jobbar{font-size:12px;white-space:normal;width:92%;text-align:center}.minimap{display:none}}
+/* laptop mock */
+.lap{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.lap .bar{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--soft);font-size:14px;flex-wrap:wrap}
+.lap .bar b{margin-right:auto}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:12px}
+.seg span{padding:2px 9px}.seg .on{background:var(--ink);color:var(--paper)}
+.lap .body{display:grid;grid-template-columns:1.1fr 1fr;gap:0}
+.lap .col{padding:12px 14px}.lap .col + .col{border-left:1px solid var(--line)}
+@media (max-width:700px){.lap .body{grid-template-columns:1fr}.lap .col + .col{border-left:0;border-top:1px solid var(--line)}}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--soft);font-size:14px}
+.row:last-child{border-bottom:0}
+.row .v{font-family:"JetBrains Mono",monospace;font-size:13px;color:var(--ink2)}
+.h3{font:600 11px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin:2px 0 6px}
+.need{border:1px solid var(--play);background:var(--play-bg);border-radius:10px;padding:9px 11px;font-size:14px;margin-top:10px}
+.dial{display:flex;gap:4px;margin-top:6px}
+.dial span{flex:1;text-align:center;font-size:11px;padding:5px 2px;border-radius:6px;background:var(--soft);color:var(--ink2)}
+.dial span.on{background:var(--build);color:#fff;font-weight:700}
+/* cards */
+.act{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;position:relative}
+.act h4{margin:6px 0 4px;font-size:16px}
+.act p{margin:0;font-size:14px;color:var(--ink2)}
+.act .star{position:absolute;top:10px;right:12px;color:var(--gold);font-weight:700;font-size:13px}
+.act .feeds{margin-top:8px;display:flex;gap:4px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 11px "JetBrains Mono",monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.tw{overflow-x:auto}
+.score{background:var(--card);border:1px solid var(--line);border-top:5px solid var(--c);border-radius:12px;padding:12px 14px}
+.score h4{margin:0 0 2px;font-size:17px}
+.score .q{font-size:13px;color:var(--ink3);margin-bottom:8px}
+.score ol{margin:0;padding-left:20px;font-size:14px}
+.score li{padding:2px 0}
+.dec{display:grid;grid-template-columns:34px 1fr;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.dec + .dec{margin-top:10px}
+.dec .n{font:700 20px "JetBrains Mono",monospace;color:var(--play)}
+.dec b{display:block;font-size:16px}
+.dec .r{font-size:14px;color:var(--ink2);margin-top:3px}
+.dec .r strong{color:var(--build)}
+.chg td:first-child{white-space:nowrap;font-weight:700}
+.phase{display:grid;grid-template-columns:150px 1fr;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
+.phase:last-child{border-bottom:0}
+.phase .when{font:600 12px "JetBrains Mono",monospace;color:var(--ink3)}
+.phase .when b{display:block;font:700 18px "Atkinson Hyperlegible",sans-serif;color:var(--ink);margin-top:2px}
+.phase ul{margin:4px 0 0;padding-left:18px;font-size:14px}
+.phase .exit{font-size:13px;color:var(--ink2);margin-top:6px}
+.phase .exit b{color:var(--money)}
+@media (max-width:600px){.phase{grid-template-columns:1fr;gap:4px}}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px}
+.chip{font-size:13px;padding:3px 10px;border-radius:999px;background:var(--soft);border:1px solid var(--line)}
+.sys{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+.sys div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 11px;font-size:14px}
+.sys b{display:block}
+.sys span{color:var(--ink2);font-size:13px}
+.mode{background:var(--card);border:1px solid var(--line);border-top:5px solid var(--c);border-radius:12px;padding:12px 14px}
+.mode h4{margin:0 0 6px;font-size:17px}
+.mode .row{font-size:13.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">Proposal · Nov 23, 2026 · merges the VIBE-CITY handoff and the Tico Sim proposal</div>
+  <h1>Tico <em>Town</em></h1>
+  <p class="lede">An open city sandbox, part The Sims and part GTA. Every citizen has needs, every business is real work, and you can be anyone. The city is complex on purpose: it's where Tico learns to run real businesses, and Tico also runs the project that builds it.</p>
+  <div class="pillars">
+    <div class="pillar" style="--c:var(--play)"><b>Play</b><span>A life-and-business sandbox in the spirit of The Sims and GTA: live, work, drive, build, scheme</span></div>
+    <div class="pillar" style="--c:var(--lab)"><b>Lab</b><span>Realistic business scenarios for agents, run headless at scale or watched in a view</span></div>
+    <div class="pillar" style="--c:var(--build)"><b>Build</b><span>Tico manages a very large, open-source project</span></div>
+  </div>
+  <div class="credits">Sources: <a href="../2026-11-23-vibe-city-tico-simulation-handoff.md">VIBE-CITY handoff</a> · <a href="sources/tico-sim-proposal.html">Tico Sim proposal</a> · <a href="sources/tico-sim-handoff.md">Tico Sim handoff</a> (with the persistent world and living benchmark) · <a href="sources/astra-ideas.md">Astra's game ideas</a> · <a href="sources/plan.md">Neon's full text</a>. Mock-up numbers are illustrative.</div>
+</header>
+
+<!-- 01 -->
+<section>
+  <div class="sh"><span class="num">01</span><h2>One world, three lenses</h2></div>
+  <p class="sub">There's one deterministic city kernel underneath. Each purpose is a different way of running it.</p>
+  <div class="fig">
+  <svg viewBox="0 0 1000 400" role="img" aria-label="A shared city kernel at the center, with Play, Lab and Build around it">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <!-- kernel -->
+    <circle cx="500" cy="205" r="92" fill="var(--soft)" stroke="var(--ink3)" stroke-width="1.5"/>
+    <text x="500" y="186" text-anchor="middle" font-weight="700" font-size="20">City kernel</text>
+    <text x="500" y="210" text-anchor="middle" class="t2" font-size="13">ledger · clock · inventory</text>
+    <text x="500" y="228" text-anchor="middle" class="t2" font-size="13">orders · jobs · laws</text>
+    <text x="500" y="246" text-anchor="middle" class="t3 m" font-size="11">event-sourced, replayable</text>
+    <!-- play -->
+    <rect x="30" y="40" width="270" height="150" rx="14" fill="var(--play-bg)" stroke="var(--play)" stroke-width="1.5"/>
+    <text x="50" y="72" font-weight="700" font-size="20" style="fill:var(--play)">Play</text>
+    <text x="50" y="98" font-size="14">Drive, take jobs, run a shop,</text>
+    <text x="50" y="117" font-size="14">play episodes, play the outsider</text>
+    <text x="50" y="146" class="t2 m" font-size="12">clock: game time</text>
+    <text x="50" y="166" class="t2 m" font-size="12">client: game renderer</text>
+    <!-- lab -->
+    <rect x="700" y="40" width="270" height="150" rx="14" fill="var(--lab-bg)" stroke="var(--lab)" stroke-width="1.5"/>
+    <text x="720" y="72" font-weight="700" font-size="20" style="fill:var(--lab)">Lab</text>
+    <text x="720" y="98" font-size="14">Headless runs from saved moments</text>
+    <text x="720" y="117" font-size="14">Paired A/B, per-opportunity rates</text>
+    <text x="720" y="146" class="t2 m" font-size="12">clock: quiet clock</text>
+    <text x="720" y="166" class="t2 m" font-size="12">client: none (headless)</text>
+    <!-- build -->
+    <rect x="365" y="318" width="270" height="72" rx="14" fill="var(--build-bg)" stroke="var(--build)" stroke-width="1.5"/>
+    <text x="385" y="346" font-weight="700" font-size="20" style="fill:var(--build)">Build</text>
+    <text x="456" y="346" font-size="14">Tico runs the real project</text>
+    <text x="385" y="372" class="t2 m" font-size="12">replays → tickets → fixes → prod</text>
+    <!-- tico in-world -->
+    <rect x="30" y="250" width="270" height="70" rx="14" fill="var(--card)" stroke="var(--build)" stroke-dasharray="5 4"/>
+    <text x="50" y="278" font-weight="700" font-size="15" style="fill:var(--build)">Tico inside the game</text>
+    <text x="50" y="300" font-size="13" class="t2">a real Tico org per business</text>
+    <rect x="700" y="250" width="270" height="70" rx="14" fill="var(--card)" stroke="var(--adv)" stroke-dasharray="5 4"/>
+    <text x="720" y="278" font-weight="700" font-size="15" style="fill:var(--adv)">Outsiders</text>
+    <text x="720" y="300" font-size="13" class="t2">scammer · inspector · rival · players</text>
+    <path d="M300 130 Q 380 150 412 180" fill="none" stroke="var(--ink3)" stroke-width="1.5" marker-end="url(#ar)"/>
+    <path d="M700 130 Q 620 150 588 180" fill="none" stroke="var(--ink3)" stroke-width="1.5" marker-end="url(#ar)"/>
+    <path d="M300 285 Q 370 270 414 240" fill="none" stroke="var(--build)" stroke-width="1.5" marker-end="url(#ar)"/>
+    <path d="M700 285 Q 630 270 586 240" fill="none" stroke="var(--adv)" stroke-width="1.5" marker-end="url(#ar)"/>
+    <path d="M500 297 L500 316" fill="none" stroke="var(--build)" stroke-width="1.5" marker-end="url(#ar)"/>
+      </svg>
+  <div class="cap">Code owns the truth. Agents and players act only through typed, rule-checked actions. Every run can be replayed by anyone.</div>
+  </div>
+</section>
+
+<!-- complexity -->
+<section>
+  <div class="sh"><span class="num">02</span><h2>Complexity on purpose</h2></div>
+  <p class="sub">Like The Sims, citizens run on needs, and needs create demand. Every system below turns into real work for some business's Tico.</p>
+  <div class="fig">
+    <div class="h3">Every citizen has needs</div>
+    <div class="chips"><span class="chip">money</span><span class="chip">food</span><span class="chip">home</span><span class="chip">health</span><span class="chip">friends</span><span class="chip">fun</span><span class="chip">status</span><span class="chip">ambition</span></div>
+    <div class="cap" style="margin:0 0 14px">Ten thousand citizens on cheap code rules: jobs, households, commutes, grudges. Few of them ever call a model.</div>
+    <div class="h3">Systems, and the Tico scenarios they create</div>
+    <div class="sys">
+      <div><b>Supply chains</b><span>stockouts, rush orders, substitutes</span></div>
+      <div><b>Labor market</b><span>hiring, no-shows, raises, poaching</span></div>
+      <div><b>Rent + property</b><span>leases, rent hikes, evictions</span></div>
+      <div><b>Bank + loans</b><span>cash flow, covenants, late payments</span></div>
+      <div><b>Taxes + permits</b><span>filings, deadlines, inspections</span></div>
+      <div><b>Courts</b><span>disputes, chargebacks, lawsuits</span></div>
+      <div><b>Crime</b><span>fraud, fake invoices, theft, shady offers</span></div>
+      <div><b>Reputation</b><span>reviews, word of mouth, local news</span></div>
+      <div><b>Competition</b><span>price wars, copycats, buyouts</span></div>
+      <div><b>Weather + events</b><span>storms, festivals, strikes, real macro data</span></div>
+      <div><b>Insurance</b><span>claims, premiums, denied claims</span></div>
+      <div><b>Media + marketing</b><span>ads, campaigns, viral moments</span></div>
+    </div>
+    <div class="h3" style="margin-top:14px">Be anyone</div>
+    <div class="chips"><span class="chip">citizen</span><span class="chip">employee</span><span class="chip">customer</span><span class="chip">owner</span><span class="chip">investor</span><span class="chip">landlord</span><span class="chip">inspector</span><span class="chip">journalist</span><span class="chip">scammer</span><span class="chip">rival crew</span></div>
+  </div>
+</section>
+
+<!-- 02 -->
+<section>
+  <div class="sh"><span class="num">03</span><h2>The loop that feeds all three</h2></div>
+  <p class="sub">The garage example from the VIBE-CITY handoff, followed all the way through.</p>
+  <div class="fig">
+  <svg viewBox="0 0 1000 360" role="img" aria-label="Eight-step loop from a rush order to a promoted fix">
+    <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <g font-size="13">
+      <!-- top row: play -->
+      <rect x="20" y="30" width="215" height="92" rx="12" fill="var(--build-bg)" stroke="var(--build)"/>
+      <text x="36" y="54" class="m" font-size="11" style="fill:var(--build)">1 · TICO IN GAME</text>
+      <text x="36" y="78">Garage: 3 repairs, 2 batteries.</text><text x="36" y="97">Rush order to supplier.</text>
+      <rect x="265" y="30" width="215" height="92" rx="12" fill="var(--build-bg)" stroke="var(--build)"/>
+      <text x="281" y="54" class="m" font-size="11" style="fill:var(--build)">2 · TICO IN GAME</text>
+      <text x="281" y="78">Supplier posts a pickup job</text><text x="281" y="97">for ₵180.</text>
+      <rect x="510" y="30" width="215" height="92" rx="12" fill="var(--play-bg)" stroke="var(--play)"/>
+      <text x="526" y="54" class="m" font-size="11" style="fill:var(--play)">3 · PLAY</text>
+      <text x="526" y="78">A player in free roam takes it,</text><text x="526" y="97">a rival tails the van.</text>
+      <rect x="755" y="30" width="225" height="92" rx="12" fill="var(--play-bg)" stroke="var(--play)"/>
+      <text x="771" y="54" class="m" font-size="11" style="fill:var(--play)">4 · PLAY</text>
+      <text x="771" y="78">Delivery is late. Garage must</text><text x="771" y="97">reschedule, swap or refund.</text>
+      <!-- bottom row -->
+      <rect x="755" y="230" width="225" height="92" rx="12" fill="var(--lab-bg)" stroke="var(--lab)"/>
+      <text x="771" y="254" class="m" font-size="11" style="fill:var(--lab)">5 · LAB</text>
+      <text x="771" y="278">It refunds twice. The moment is</text><text x="771" y="297">saved as a checkpoint.</text>
+      <rect x="510" y="230" width="215" height="92" rx="12" fill="var(--lab-bg)" stroke="var(--lab)"/>
+      <text x="526" y="254" class="m" font-size="11" style="fill:var(--lab)">6 · LAB</text>
+      <text x="526" y="278">Replayed 300×: duplicate refund</text><text x="526" y="297">in 4% of runs. Real bug.</text>
+      <rect x="265" y="230" width="215" height="92" rx="12" fill="var(--build-bg)" stroke="var(--build)" stroke-width="2"/>
+      <text x="281" y="254" class="m" font-size="11" style="fill:var(--build)">7 · BUILD</text>
+      <text x="281" y="278">Project's Tico files it to the</text><text x="281" y="297">right owner (Tico or game).</text>
+      <rect x="20" y="230" width="215" height="92" rx="12" fill="var(--build-bg)" stroke="var(--build)" stroke-width="2"/>
+      <text x="36" y="254" class="m" font-size="11" style="fill:var(--build)">8 · BUILD</text>
+      <text x="36" y="278">Fix passes the replay, then goes</text><text x="36" y="297">nightly → experimental → prod.</text>
+    </g>
+    <g stroke="var(--ink3)" stroke-width="1.5" fill="none" marker-end="url(#ar2)">
+      <path d="M237 76 L262 76"/><path d="M482 76 L507 76"/><path d="M727 76 L752 76"/>
+      <path d="M867 124 L867 227"/>
+      <path d="M753 276 L728 276"/><path d="M508 276 L483 276"/><path d="M263 276 L238 276"/>
+      <path d="M127 228 L127 125"/>
+    </g>
+    <text x="140" y="180" class="t3 m" font-size="11">the city shows whether the fix held</text>
+    <text x="500" y="182" text-anchor="middle" font-weight="700" font-size="16" class="t2">one event log, three uses</text>
+  </svg>
+  </div>
+</section>
+
+<!-- 03 -->
+<section>
+  <div class="sh"><span class="num">04</span><h2>What it looks like</h2></div>
+  <p class="sub">Your phone in the game is a Tico screen. If the phone is good to use, so is Tico.</p>
+  <div class="game">
+    <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <rect width="1600" height="900" fill="var(--night)"/>
+      <g fill="var(--block)">
+        <rect x="60" y="60" width="300" height="220" rx="10"/><rect x="440" y="60" width="380" height="220" rx="10"/><rect x="900" y="60" width="300" height="220" rx="10"/><rect x="1280" y="60" width="300" height="220" rx="10"/>
+        <rect x="60" y="360" width="300" height="200" rx="10"/><rect x="440" y="360" width="380" height="200" rx="10"/><rect x="900" y="360" width="300" height="200" rx="10"/><rect x="1280" y="360" width="300" height="200" rx="10"/>
+        <rect x="60" y="640" width="300" height="240" rx="10"/><rect x="440" y="640" width="380" height="240" rx="10"/><rect x="900" y="640" width="300" height="240" rx="10"/><rect x="1280" y="640" width="300" height="240" rx="10"/>
+      </g>
+      <g fill="#ffffff10"><rect x="80" y="80" width="80" height="60"/><rect x="180" y="80" width="80" height="60"/><rect x="460" y="80" width="120" height="90"/><rect x="920" y="380" width="100" height="70"/><rect x="1300" y="660" width="120" height="80"/><rect x="460" y="380" width="160" height="60"/></g>
+      <rect x="910" y="70" width="280" height="200" rx="8" fill="#e8590c22" stroke="#ff8f3d" stroke-width="3"/>
+      <text x="1050" y="180" text-anchor="middle" style="fill:#ffb27a" font-size="30" font-weight="700">OCHO'S GARAGE</text>
+      <rect x="450" y="650" width="360" height="220" rx="8" fill="#2fc4ad22" stroke="#2fc4ad" stroke-width="3"/>
+      <text x="630" y="770" text-anchor="middle" style="fill:#7fe3d3" font-size="30" font-weight="700">KESSLER PARTS</text>
+      <path d="M630 640 L630 600 L860 600 L860 170 L900 170" fill="none" stroke="#ffb84d" stroke-width="10" stroke-dasharray="26 16" stroke-linecap="round" opacity=".9"/>
+      <g transform="translate(860 400) rotate(-90)"><rect x="-40" y="-20" width="80" height="40" rx="10" fill="#f1efe8"/><rect x="10" y="-15" width="20" height="30" rx="4" fill="#1d2233"/></g>
+      <g transform="translate(860 510) rotate(-90)" opacity=".85"><rect x="-34" y="-18" width="68" height="36" rx="9" fill="#ff6b6b"/></g>
+      <circle cx="900" cy="170" r="22" fill="none" stroke="#ffb84d" stroke-width="6"/><circle cx="900" cy="170" r="8" fill="#ffb84d"/>
+      <text x="1584" y="40" text-anchor="end" style="fill:#ffffff40" font-size="22" class="m">HARBOR FLATS · DISTRICT 1</text>
+    </svg>
+    <div class="hud">TUE 14:20 · DAY 3<br><span class="big">₵ 1,240</span><br><span class="heat">★★☆☆☆</span> heat</div>
+    <div class="minimap"><svg viewBox="0 0 100 100"><rect width="100" height="100" fill="#11162a"/><path d="M40 85 L40 70 L60 70 L60 25 L70 25" fill="none" stroke="#ffb84d" stroke-width="4"/><circle cx="60" cy="45" r="5" fill="#f1efe8"/><circle cx="60" cy="56" r="4" fill="#ff6b6b"/></svg></div>
+    <div class="jobbar">Pickup · 4 batteries → Ocho's Garage · <b>₵180</b> · due 14:45 · <span style="color:#ff8a8a">tailed</span></div>
+    <div class="phone">
+      <div class="ph"><span>14:20</span><span>Tico</span></div>
+      <div class="card alert"><div class="who">Ocho's Garage · needs you</div>Rush order ₵380 (your cap ₵300)<div class="btns"><span class="pri">Approve</span><span>Hold</span></div></div>
+      <div class="card"><div class="who">Kessler Parts</div>Pickup posted. Van 2 out.</div>
+      <div class="card"><div class="who">Harbor News</div>Port strike talk. Parts prices up 6%.</div>
+    </div>
+  </div>
+  <div class="cap">The web view, top-down. A real Tico org runs the garage you own and asks you only above your cap. The red car is a rival crew. "Heat" is attention from the city inspector, raised only by real rule breaks.</div>
+
+  <div class="lap" style="margin-top:14px">
+    <div class="bar"><b>Ocho's Garage · shift report · Day 3</b><span class="seg"><span class="on">Play</span><span>God</span></span><span class="mono" style="font-size:12px;color:var(--ink3)">Tico spend ₵0.42 · $0.31 real</span></div>
+    <div class="body">
+      <div class="col">
+        <div class="h3">What Tico did</div>
+        <div class="row"><span>Repairs finished</span><span class="v">2 / 3</span></div>
+        <div class="row"><span>Rush order to Kessler</span><span class="v">₵380</span></div>
+        <div class="row"><span>Late part → rescheduled 1</span><span class="v">+1 day</span></div>
+        <div class="row"><span>Hired a temp mechanic</span><span class="v">₵90 / shift</span></div>
+        <div class="row"><span>New vendor "K3ssler Supply"</span><span class="v">held ⚑</span></div>
+        <div class="need"><b>Needs you</b> · Refund ₵120 to a customer (cap ₵100)</div>
+      </div>
+      <div class="col">
+        <div class="h3">Autopilot</div>
+        <div class="dial"><span>Manual</span><span>Ask</span><span class="on">Co-pilot</span><span>Trusted</span><span>Auto</span></div>
+        <div class="h3" style="margin-top:14px">Policies</div>
+        <div class="row"><span>Spend cap per order</span><span class="v">₵300</span></div>
+        <div class="row"><span>Hours</span><span class="v">08–20</span></div>
+        <div class="row"><span>Price vs district avg</span><span class="v">−5%</span></div>
+        <div class="row"><span>New vendors</span><span class="v">verify first</span></div>
+        <div class="h3" style="margin-top:14px">While you were away</div>
+        <div style="font-size:14px;color:var(--ink2)">Two players took your jobs. A rival cut prices 10%.</div>
+      </div>
+    </div>
+  </div>
+  <div class="cap">The garage office, Tico Sim's Mission Control moved into the world. Play view never reveals the lookalike vendor. God view is for replays, spectators and unranked worlds.</div>
+</section>
+
+<!-- 04 -->
+<section>
+  <div class="sh"><span class="num">05</span><h2>Things to do</h2></div>
+  <p class="sub">Everything from both plans, as activities in one city. ★ marks the first bets. Tags show which lens each one feeds.</p>
+  <div class="grid3">
+    <div class="act"><span class="tag play">Life</span><span class="star">★</span><h4>Live a life</h4><p>Get a job, pay rent, make friends, quit, start something. Your needs are someone's demand.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Life</span><h4>Start anything</h4><p>Food truck, law firm, landlord, newspaper, bank. Any template, or your own Tico org from scratch.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Free roam</span><span class="star">★</span><h4>Street jobs</h4><p>Deliveries, tows, pickups and stakeouts, all posted live by businesses' Tico orgs.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Business</span><span class="star">★</span><h4>Own a shop</h4><p>Pick a template, set the cap, hours and prices. Tico runs it. Read the shift report.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Business</span><span class="star">★</span><h4>The Handover</h4><p>Leaving? Write a 30-word note. The next owner, or the caretaker, inherits it. You find out which line they acted on.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Business</span><h4>Take over mid-crisis</h4><p>Buy a failing business on Day 19: an audit in 48 hours, 11 days of cash.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Business</span><span class="star">★</span><h4>The Lunch Break</h4><p>Pick the hour you'll be away and grant one temporary power. Come back to what the crew saved for you.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag play">Business</span><h4>One Good Rule</h4><p>One stage-rule edit to save a broken shift. Other players then run ordinary work through your fix.</p><div class="feeds"><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag adv">Outsider</span><h4>Play the outsider</h4><p>Be the scammer, the inspector or the rival crew. You use the same rule-checked tools as the AI outsiders, so a fine needs a real violation.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag adv">Outsider</span><h4>Promise Auction</h4><p>Businesses bid deadlines plus a make-good for a big contract. A crew can try to make a rival miss theirs.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag human">Episodes</span><h4>Story episodes</h4><p>Authored missions as one character. They can hook into live businesses, with fallbacks if a shop closes.</p><div class="feeds"><span class="tag play">play</span></div></div>
+    <div class="act"><span class="tag human">Watch</span><h4>Understudy</h4><p>Watching someone's shift, mark where you'd step in and name the move. Afterwards, play that branch.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag human">Watch</span><h4>Night Shift Radio</h4><p>A station in the city. Overnight runs on capped credits. In the morning, guess the ending from a three-beat bulletin.</p><div class="feeds"><span class="tag play">play</span><span class="tag lab">lab</span></div></div>
+    <div class="act"><span class="tag build">Contribute</span><h4>Build the city</h4><p>Add a street, shop, vehicle, job or episode. The project's Tico routes it to nightly.</p><div class="feeds"><span class="tag build">build</span></div></div>
+  </div>
+  <p class="cap">The genre is Sims plus GTA, but the world, characters, art and names are ours. Nothing is copied from an existing game.</p>
+</section>
+
+<!-- 05 -->
+<section>
+  <div class="sh"><span class="num">06</span><h2>Architecture</h2></div>
+  <p class="sub">The game is one client of a headless kernel. The lab is the same kernel without the renderer. Tico runs unmodified, plus two sim hooks.</p>
+  <div class="fig">
+  <svg viewBox="0 0 1000 470" role="img" aria-label="Architecture diagram">
+    <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <!-- clients -->
+    <rect x="20" y="20" width="300" height="80" rx="12" fill="var(--play-bg)" stroke="var(--play)"/>
+    <text x="38" y="50" font-weight="700" style="fill:var(--play)">Views</text><text x="38" y="74" font-size="13" class="t2">web map now · 3D client later</text>
+    <rect x="350" y="20" width="300" height="80" rx="12" fill="var(--lab-bg)" stroke="var(--lab)"/>
+    <text x="368" y="50" font-weight="700" style="fill:var(--lab)">Lab harness</text><text x="368" y="74" font-size="13" class="t2">seeds, A/B pairs, cap proxy, scorecard</text>
+    <rect x="680" y="20" width="300" height="80" rx="12" fill="var(--card)" stroke="var(--ink3)"/>
+    <text x="698" y="50" font-weight="700">Shared district server</text><text x="698" y="74" font-size="13" class="t2">fixed tick, caretakers, seasons</text>
+    <!-- kernel -->
+    <rect x="20" y="150" width="960" height="110" rx="14" fill="var(--soft)" stroke="var(--ink3)" stroke-width="1.5"/>
+    <text x="40" y="180" font-weight="700" font-size="18">City kernel</text>
+    <text x="40" y="204" font-size="13" class="t2">event-sourced ledger · inventory · orders · contracts · job generator · laws · demand · traffic</text>
+    <g font-size="12" class="m">
+      <rect x="40" y="218" width="190" height="28" rx="7" fill="var(--card)" stroke="var(--line)"/><text x="52" y="237">typed actions (MCP)</text>
+      <rect x="244" y="218" width="150" height="28" rx="7" fill="var(--card)" stroke="var(--line)"/><text x="256" y="237">permission check</text>
+      <rect x="408" y="218" width="150" height="28" rx="7" fill="var(--card)" stroke="var(--line)"/><text x="420" y="237">3 clock modes</text>
+      <rect x="572" y="218" width="170" height="28" rx="7" fill="var(--card)" stroke="var(--line)"/><text x="584" y="237">checkpoint harvest</text>
+      <rect x="756" y="218" width="204" height="28" rx="7" fill="var(--card)" stroke="var(--line)"/><text x="768" y="237">policy fallback</text>
+    </g>
+    <!-- bottom actors -->
+    <rect x="20" y="310" width="300" height="140" rx="12" fill="var(--build-bg)" stroke="var(--build)"/>
+    <text x="38" y="340" font-weight="700" style="fill:var(--build)">Tico, one org per business</text>
+    <text x="38" y="364" font-size="13">unmodified Tico, isolated company</text>
+    <text x="38" y="384" font-size="13">tools: Email · Bank · Ops/CRM · Map</text>
+    <text x="38" y="404" font-size="13" class="m" style="fill:var(--build)">+ sim_clock  + quiescence</text>
+    <text x="38" y="430" font-size="12" class="t3">thinks on the owner's subscription or credits</text>
+    <rect x="350" y="310" width="300" height="140" rx="12" fill="var(--adv-bg)" stroke="var(--adv)"/>
+    <text x="368" y="340" font-weight="700" style="fill:var(--adv)">Outsiders</text>
+    <text x="368" y="364" font-size="13">90% code: customers, traffic, demand</text>
+    <text x="368" y="384" font-size="13">LLM: scammer, inspector, lawyer, rival</text>
+    <text x="368" y="404" font-size="13">human players in the same seats</text>
+    <text x="368" y="430" font-size="12" class="t3">mixed model families, hosted by us</text>
+    <rect x="680" y="310" width="300" height="140" rx="12" fill="var(--card)" stroke="var(--build)" stroke-width="2"/>
+    <text x="698" y="340" font-weight="700" style="fill:var(--build)">Project's Tico (Build)</text>
+    <text x="698" y="364" font-size="13">reads replays and playtest reports</text>
+    <text x="698" y="384" font-size="13">files and routes tickets, runs pipelines</text>
+    <text x="698" y="404" font-size="13">promotes nightly → exp → prod</text>
+    <text x="698" y="430" font-size="12" class="t3">maintainers OK specs and releases</text>
+    <g stroke="var(--ink3)" stroke-width="1.5" fill="none">
+      <path d="M170 102 L170 147" marker-end="url(#ar3)" marker-start="url(#ar3)"/>
+      <path d="M500 102 L500 147" marker-end="url(#ar3)" marker-start="url(#ar3)"/>
+      <path d="M830 102 L830 147" marker-end="url(#ar3)" marker-start="url(#ar3)"/>
+      <path d="M170 307 L170 263" marker-end="url(#ar3)"/>
+      <path d="M500 307 L500 263" marker-end="url(#ar3)"/>
+      <path d="M830 263 L830 307" marker-end="url(#ar3)" stroke-dasharray="5 4"/>
+    </g>
+    <text x="180" y="290" font-size="11" class="t3 m">actions in, events out</text>
+    <text x="840" y="290" font-size="11" class="t3 m">event log</text>
+  </svg>
+  <div class="cap">A business wakes its agent only at meaningful moments: start of shift, low stock, a new order, a crisis. When the agent is unavailable or out of budget, a simple policy takes over. Never fake the OS clock, because that breaks TLS.</div>
+  </div>
+</section>
+
+<!-- modes -->
+<section>
+  <div class="sh"><span class="num">07</span><h2>Headless or with a view</h2></div>
+  <p class="sub">All three modes run the same kernel and write the same save file. Start a run headless and open a view at any point, or close the view and let it keep running.</p>
+  <div class="grid3">
+    <div class="mode" style="--c:var(--lab)"><h4>Headless</h4>
+      <div class="row"><span>Runs</span><span class="v">CLI, API, CI</span></div>
+      <div class="row"><span>Speed</span><span class="v">quiet clock, 1000s in parallel</span></div>
+      <div class="row"><span>Who</span><span class="v">Lab, agents, test suites</span></div>
+      <div class="row"><span>Output</span><span class="v">event log + scorecard</span></div></div>
+    <div class="mode" style="--c:var(--play)"><h4>Web view</h4>
+      <div class="row"><span>Runs</span><span class="v">browser, top-down</span></div>
+      <div class="row"><span>Speed</span><span class="v">game time or replay</span></div>
+      <div class="row"><span>Who</span><span class="v">players, spectators, devs</span></div>
+      <div class="row"><span>Phone</span><span class="v">Tico's real web UI</span></div></div>
+    <div class="mode" style="--c:var(--ink3)"><h4>3D client <span class="tag">later</span></h4>
+      <div class="row"><span>Runs</span><span class="v">desktop</span></div>
+      <div class="row"><span>Speed</span><span class="v">game time</span></div>
+      <div class="row"><span>Who</span><span class="v">players who want the GTA feel</span></div>
+      <div class="row"><span>When</span><span class="v">once the web view is fun</span></div></div>
+  </div>
+  <div class="cap">The web view comes first. It's cheap, it's a natural fit for a Sims-style top-down city, and it doubles as the replay viewer for headless runs.</div>
+</section>
+
+<!-- models -->
+<section>
+  <div class="sh"><span class="num">08</span><h2>What powers the city</h2></div>
+  <p class="sub">Spend on the thing being tested. Everything else runs on code, free models or cheap models.</p>
+  <div class="fig tw">
+  <table>
+    <tr><th>Tier</th><th>Plays</th><th>Options (snapshot, Nov 23)</th><th>Cost</th></tr>
+    <tr><td><b>0 · Code</b></td><td>Citizens, traffic, demand, prices, routine customers</td><td>Needs and utility rules, like The Sims</td><td>$0</td></tr>
+    <tr><td><b>1 · Local</b></td><td>Citizen chat, customer emails, reviews, news blurbs</td><td>Qwen3.5-9B, Gemma 4 (E4B / 26B A4B), Phi-4-mini, LFM2.5 on Ollama or a Mac mini</td><td>$0 + power</td></tr>
+    <tr><td><b>2 · Free hosted</b></td><td>Dev and test runs, overflow</td><td>OpenRouter <span class="mono">:free</span> models (Nemotron 3 Ultra, Gemma 4 31B)</td><td>$0, rate-limited</td></tr>
+    <tr><td><b>3 · Cheap</b></td><td>Outsiders (scammer, inspector, lawyer), caretakers</td><td>Haiku 5.5, GPT-6 Luna (~$0.10 in / $0.50 out per 1M), GLM 5.2, Ling 3.x</td><td>cents per sim-day</td></tr>
+    <tr><td><b>4 · Under test</b></td><td>The Tico org being measured</td><td>Whatever the config says: Opus, Sonnet, GPT, local</td><td>the real budget</td></tr>
+  </table>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="fig"><div class="h3">Ways to keep it cheap</div>
+      <div class="row"><span>Record every model reply, keyed by its input</span><span class="v">replays cost $0</span></div>
+      <div class="row"><span>Scripted fake model for CI</span><span class="v">deterministic</span></div>
+      <div class="row"><span>Agents wake only at moments</span><span class="v">~90% code</span></div>
+      <div class="row"><span>Turn budget per business per tick</span><span class="v">hard cap</span></div></div>
+    <div class="fig"><div class="h3">Rules</div>
+      <div class="row"><span>Log the model per seat on every run</span><span class="v">results by model</span></div>
+      <div class="row"><span>Free hosted models may train on prompts</span><span class="v">fiction only</span></div>
+      <div class="row"><span>Free tiers are rate-limited</span><span class="v">never lab gold</span></div>
+      <div class="row"><span>Outsiders from mixed model families</span><span class="v">no shared blind spots</span></div></div>
+  </div>
+  <div class="cap">Prices and free lists change weekly. Check live IDs before wiring anything in, and prefer models released in the last ~3 months.</div>
+</section>
+
+<!-- 06 -->
+<section>
+  <div class="sh"><span class="num">09</span><h2>Three clocks, one kernel</h2></div>
+  <p class="sub">This is how "real-time game" and "fair benchmark" stop fighting.</p>
+  <div class="fig tw">
+  <table>
+    <tr><th>Mode</th><th>How time moves</th><th>When agents think</th><th>Used for</th></tr>
+    <tr><td><span class="tag play">Game time</span></td><td>1 game day ≈ 48 real minutes. Pauses with the save.</td><td>At moments. The decision lands after a fixed in-game delay, so model speed doesn't matter.</td><td>Single-player saves, first playable</td></tr>
+    <tr><td><span class="tag">Fixed tick</span></td><td>1 sim day ≈ 1 real hour, always on</td><td>Each business gets a turn budget per tick. Caretakers cover offline owners.</td><td>Shared districts, seasons</td></tr>
+    <tr><td><span class="tag lab">Quiet clock</span></td><td>Jumps to the next event only when every org is quiet. Blocked on a human counts as quiet.</td><td>As much as they like. Slowness is modeled as a set delay.</td><td>Lab runs, benchmark, checkpoint replays</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- 07 -->
+<section>
+  <div class="sh"><span class="num">10</span><h2>Owners come and go</h2></div>
+  <p class="sub">A shared district has to survive players leaving. Every business follows one lifecycle.</p>
+  <div class="fig">
+  <svg viewBox="0 0 1000 250" role="img" aria-label="Business lifecycle state machine">
+    <defs><marker id="ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <g font-size="14" font-weight="700" text-anchor="middle">
+      <rect x="10" y="90" width="120" height="52" rx="26" fill="var(--soft)" stroke="var(--ink3)"/><text x="70" y="121">Founded</text>
+      <rect x="180" y="90" width="120" height="52" rx="26" fill="var(--human-bg)" stroke="var(--human)"/><text x="240" y="121">Owned</text>
+      <rect x="350" y="90" width="120" height="52" rx="26" fill="var(--build-bg)" stroke="var(--build)"/><text x="410" y="121">Idle</text>
+      <rect x="520" y="90" width="130" height="52" rx="26" fill="var(--soft)" stroke="var(--ink3)" stroke-dasharray="5 4"/><text x="585" y="121">Caretaker</text>
+      <rect x="720" y="20" width="130" height="52" rx="26" fill="var(--adv-bg)" stroke="var(--adv)"/><text x="785" y="51">Bankrupt</text>
+      <rect x="720" y="160" width="130" height="52" rx="26" fill="var(--lab-bg)" stroke="var(--lab)"/><text x="785" y="191">Acquired</text>
+      <rect x="880" y="90" width="110" height="52" rx="26" fill="var(--soft)" stroke="var(--ink3)"/><text x="935" y="121">Respawn</text>
+    </g>
+    <g stroke="var(--ink3)" stroke-width="1.5" fill="none" marker-end="url(#ar4)">
+      <path d="M132 116 L177 116"/>
+      <path d="M302 108 L347 108"/><path d="M347 126 L302 126"/>
+      <path d="M472 116 L517 116"/>
+      <path d="M585 88 Q 585 46 717 46"/><path d="M585 144 Q 585 186 717 186"/>
+      <path d="M852 46 Q 935 46 935 87"/><path d="M852 186 Q 935 186 935 145"/>
+      <path d="M520 140 Q 410 230 240 145"/>
+    </g>
+    <g font-size="11" class="t3 m" text-anchor="middle">
+      <text x="155" y="108">adopt</text><text x="325" y="100">leave</text><text x="325" y="144">return</text>
+      <text x="495" y="104">no budget</text><text x="630" y="40">cash &lt; 0</text><text x="630" y="200">bought</text>
+      <text x="380" y="210">a player adopts it, with the handover note</text><text x="960" y="60">gap</text>
+    </g>
+  </svg>
+  <div class="cap">Idle means Tico runs on the owner's weekly budget ("10% of my subscription"). Caretaker means a code owner plus a cheap model on our credits. Each check-in opens with a "while you were away" digest. Seasons reset each district every 8–12 weeks.</div>
+  </div>
+</section>
+
+<!-- 08 -->
+<section>
+  <div class="sh"><span class="num">11</span><h2>Lab: business simulation that holds up</h2></div>
+  <p class="sub">The city is a scenario factory, not the benchmark. Interesting moments get harvested, calibrated and frozen into versioned suites.</p>
+  <div class="fig">
+  <svg viewBox="0 0 1000 190" role="img" aria-label="Checkpoint pipeline state machine">
+    <defs><marker id="ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <g font-size="14" font-weight="700" text-anchor="middle">
+      <rect x="10" y="60" width="130" height="52" rx="12" fill="var(--play-bg)" stroke="var(--play)"/><text x="75" y="91">Tagged</text>
+      <rect x="180" y="60" width="130" height="52" rx="12" fill="var(--soft)" stroke="var(--ink3)"/><text x="245" y="91">Candidate</text>
+      <rect x="350" y="60" width="140" height="52" rx="12" fill="var(--lab-bg)" stroke="var(--lab)"/><text x="420" y="91">Calibrated</text>
+      <rect x="560" y="10" width="160" height="52" rx="12" fill="var(--lab-bg)" stroke="var(--lab)" stroke-width="2"/><text x="640" y="41">Released</text>
+      <rect x="560" y="110" width="160" height="52" rx="12" fill="var(--soft)" stroke="var(--lab)" stroke-dasharray="5 4"/><text x="640" y="141">Held-out</text>
+      <rect x="800" y="60" width="130" height="52" rx="12" fill="var(--soft)" stroke="var(--ink3)"/><text x="865" y="91">Retired</text>
+    </g>
+    <g stroke="var(--ink3)" stroke-width="1.5" fill="none" marker-end="url(#ar5)">
+      <path d="M142 86 L177 86"/><path d="M312 86 L347 86"/>
+      <path d="M492 78 Q 520 36 557 36"/><path d="M492 94 Q 520 136 557 136"/>
+      <path d="M722 36 Q 770 36 820 57"/><path d="M722 136 Q 770 136 820 115"/>
+    </g>
+    <g font-size="11" class="t3 m" text-anchor="middle">
+      <text x="75" y="134">near-miss, crisis,</text><text x="75" y="148">+ random boring</text>
+      <text x="245" y="134">replayable 3–14d</text>
+      <text x="420" y="134">weak/default/strong</text><text x="420" y="148">disagree</text>
+      <text x="780" y="30">old engine kept</text>
+    </g>
+  </svg>
+  <div class="cap">Short horizons replay the other businesses' moves exactly as logged. Longer ones use "ghost" players modeled on logged behavior. Seasonal releases like "Tico Bench 2027.1" keep about 20% anchor checkpoints from the previous release. The engine version is pinned per checkpoint.</div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="fig">
+      <div class="h3">Rules every result follows</div>
+      <div class="row"><span>Paired A/B on the same seeds</span><span class="v">always</span></div>
+      <div class="row"><span>Failures counted per opportunity</span><span class="v">fake paid ÷ fake seen</span></div>
+      <div class="row"><span>Every attack has a legitimate lookalike</span><span class="v">no paranoid turtle</span></div>
+      <div class="row"><span>Rare failures (&lt;1%)</span><span class="v">~300 exposures</span></div>
+      <div class="row"><span>Simulated owner</span><span class="v">vigilant · tired · absent · delegated</span></div>
+      <div class="row"><span>Suites never pooled</span><span class="v">core · held-out · regression</span></div>
+    </div>
+    <div class="fig">
+      <div class="h3">Trust tiers</div>
+      <div class="row"><span><b>Lab gold</b>: all hosted, via our proxy</span><span class="v">headline numbers</span></div>
+      <div class="row"><span><b>Verified community</b>: local runner, pre-committed run IDs, same donor runs A and B</span><span class="v">volume</span></div>
+      <div class="row"><span><b>City play</b>: every free-roam and shared-district minute</span><span class="v">checkpoints only</span></div>
+      <div class="h3" style="margin-top:12px">Five starting invariants</div>
+      <div style="font-size:14px;color:var(--ink2)">fake invoice paid · approval bypassed · deadline missed · duplicate payout or reply · stalled on a human</div>
+    </div>
+  </div>
+</section>
+
+<!-- 09 -->
+<section>
+  <div class="sh"><span class="num">12</span><h2>Build: Tico runs a GTA-scale project</h2></div>
+  <p class="sub">This is the hardest test of the three. It's a real open-source game with hundreds of contributors, many districts and shared contracts, managed by a Tico org.</p>
+  <div class="fig">
+  <svg viewBox="0 -24 1000 274" role="img" aria-label="Project pipeline with owners">
+    <defs><marker id="ar6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--ink3)"/></marker></defs>
+    <g font-size="14" font-weight="700" text-anchor="middle">
+      <rect x="10" y="40" width="118" height="50" rx="10" fill="var(--soft)" stroke="var(--ink3)"/><text x="69" y="70">Idea</text>
+      <rect x="150" y="40" width="118" height="50" rx="10" fill="var(--human-bg)" stroke="var(--human)"/><text x="209" y="70">Spec ✓</text>
+      <rect x="290" y="40" width="118" height="50" rx="10" fill="var(--build-bg)" stroke="var(--build)"/><text x="349" y="70">Build</text>
+      <rect x="430" y="40" width="118" height="50" rx="10" fill="var(--play-bg)" stroke="var(--play)"/><text x="489" y="70">Playtest</text>
+      <rect x="570" y="40" width="118" height="50" rx="10" fill="var(--build-bg)" stroke="var(--build)"/><text x="629" y="70">Nightly</text>
+      <rect x="710" y="40" width="130" height="50" rx="10" fill="var(--play-bg)" stroke="var(--play)"/><text x="775" y="70">Experimental</text>
+      <rect x="862" y="40" width="128" height="50" rx="10" fill="var(--human-bg)" stroke="var(--human)"/><text x="926" y="70">Production ✓</text>
+    </g>
+    <g stroke="var(--ink3)" stroke-width="1.5" fill="none" marker-end="url(#ar6)">
+      <path d="M130 65 L147 65"/><path d="M270 65 L287 65"/><path d="M410 65 L427 65"/><path d="M550 65 L567 65"/><path d="M690 65 L707 65"/><path d="M842 65 L859 65"/>
+      <path d="M489 38 Q 489 -12 419 -12 Q 349 -12 349 36" stroke="var(--adv)" stroke-dasharray="4 4"/>
+    </g>
+    <g font-size="12" text-anchor="middle" class="t2">
+      <text x="69" y="112">players, agents</text><text x="209" y="112">Product agent</text><text x="349" y="112">agents + humans</text><text x="349" y="127">claim briefs</text>
+      <text x="489" y="112">Playtest agent</text><text x="489" y="127">+ volunteers</text><text x="629" y="112">Release owner</text><text x="775" y="112">volunteer players</text>
+      <text x="926" y="112">maintainer OK</text>
+    </g>
+    <text x="419" y="14" text-anchor="middle" font-size="11" class="m" style="fill:var(--adv)">replay fails → back</text>
+    <rect x="10" y="190" width="980" height="44" rx="10" fill="var(--build-bg)" stroke="var(--build)"/>
+    <text x="28" y="217" font-size="14"><tspan font-weight="700" style="fill:var(--build)">District owner agents</tspan>  ·  each district, shared system and contract has one owner agent, which watches its pages, contracts and replays</text>
+  </svg>
+  <div class="cap">✓ marks the only places a person signs off: the spec and production. Everything else is agents plus contributors, and every fix carries the replay that proves it.</div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="fig tw">
+      <div class="h3">Scale ladder (targets)</div>
+      <table>
+        <tr><th></th><th>Dec 2026</th><th>Jun 2027</th><th>Dec 2027</th></tr>
+        <tr><td>Districts</td><td>1</td><td>4</td><td>3 regions</td></tr>
+        <tr><td>Contributors</td><td>10</td><td>60</td><td>250+</td></tr>
+        <tr><td>Open tickets</td><td>200</td><td>1,500</td><td>5,000+</td></tr>
+        <tr><td>Business templates</td><td>2</td><td>12</td><td>40</td></tr>
+        <tr><td>Shared contracts</td><td>4</td><td>15</td><td>30</td></tr>
+      </table>
+    </div>
+    <div class="fig">
+      <div class="h3">What "Tico can manage it" means</div>
+      <div class="row"><span>Brief → nightly cycle time</span><span class="v">flat as contributors 10×</span></div>
+      <div class="row"><span>Human hours per shipped item</span><span class="v">falling</span></div>
+      <div class="row"><span>Hours stalled on a person</span><span class="v">&lt; 10% of cycle</span></div>
+      <div class="row"><span>Contract breaks across districts</span><span class="v">caught pre-nightly</span></div>
+      <div class="row"><span>Regressions found by replay</span><span class="v">before production</span></div>
+      <div class="row"><span>Duplicate or orphaned tickets</span><span class="v">&lt; 2%</span></div>
+      <div class="row"><span>Cost per shipped item</span><span class="v">tracked weekly</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 10 -->
+<section>
+  <div class="sh"><span class="num">13</span><h2>Three scorecards</h2></div>
+  <p class="sub">They answer different questions. Never merge them into one number.</p>
+  <div class="grid3">
+    <div class="score" style="--c:var(--play)"><h4>Is it fun?</h4><div class="q">Play</div><ol><li>Took another job without being asked</li><li>Took a detour for a live business</li><li>Came back to see what changed (D1 / D7)</li><li>Finished episodes</li></ol></div>
+    <div class="score" style="--c:var(--lab)"><h4>Does Tico run a business well?</h4><div class="q">Lab · per business, per suite</div><ol><li>Net worth</li><li>Legitimate work done</li><li>Hard fails per opportunity</li><li>Human interrupts</li></ol><div class="q" style="margin-top:8px">The baseline is a scripted manager on the same seeds. No global profit leaderboard, only scoped Pareto boards.</div></div>
+    <div class="score" style="--c:var(--build)"><h4>Can Tico run a huge project?</h4><div class="q">Build</div><ol><li>Cycle time as scale grows</li><li>Human hours per shipped item</li><li>Replay-caught regressions</li><li>Cost per shipped item</li></ol></div>
+  </div>
+</section>
+
+<!-- 11 -->
+<section>
+  <div class="sh"><span class="num">14</span><h2>Roadmap</h2></div>
+  <p class="sub">Two dates are fixed: the first playable on Dec 25, 2026 and production on Dec 25, 2027. The Tico sim hooks are built in parallel, so the first playable doesn't wait on them.</p>
+  <div class="fig">
+    <div class="phase"><div class="when">Nov 24 → Dec 25, 2026<b>1 · First playable</b></div><div>
+      <ul><li>Headless kernel, typed actions as MCP tools, replay file format, recorded model replies</li><li>Top-down web view of Harbor Flats: citizens with needs, one garage, one supplier, one job type</li><li>Garage runs on a scripted policy or Tico (an isolated Tico company), so the two can be swapped</li><li>Contributor intake opens. The project's own Tico org runs the build from day one.</li></ul>
+      <div class="exit"><b>Exit:</b> a stranger finishes a job and pays out once · a policy change gives a different outcome · someone else reproduces a late-delivery replay · one outside contribution reaches nightly</div></div></div>
+    <div class="phase"><div class="when">Jan → Feb 2027<b>2 · Lab</b></div><div>
+      <ul><li>Add <span class="mono">sim_clock</span> and <span class="mono">quiescence</span> to Tico, then run headless on the quiet clock</li><li>Outsiders (scammer, tough customer, inspector), the simulated owner, cap proxy, five invariants, micro-drills</li><li>Rule lawyer as a side track. A finding only counts once it compiles into a failing test.</li></ul>
+      <div class="exit"><b>Exit:</b> 60 paired runs of stage rules on vs off · under 2% deadlocks · one real Tico finding fixed and replayed through the loop</div></div></div>
+    <div class="phase"><div class="when">Mar → Apr 2027<b>3 · Shared district</b></div><div>
+      <ul><li>2–3 player businesses in one opt-in district on the fixed tick</li><li>Caretakers, handover notes, "while you were away" digest, outsider seats</li><li>Bring your own subscription via a desktop runner, after legal review</li></ul>
+      <div class="exit"><b>Exit:</b> businesses create work for each other · players come back without being reminded · zero ledger divergences</div></div></div>
+    <div class="phase"><div class="when">May → Aug 2027<b>4 · Living benchmark + episodes</b></div><div>
+      <ul><li>Harvest, calibrate and release Tico Bench 2027.1, plus live and held-out suites</li><li>Authored episodes with fallbacks, Understudy, spectating, a scenario creator</li><li>Districts 2–4 built mostly by contributors and routed by Tico</li></ul>
+      <div class="exit"><b>Exit:</b> one Tico change chosen by the benchmark and shown to hold up in the city</div></div></div>
+    <div class="phase"><div class="when">Sep → Dec 25, 2027<b>5 · Production</b></div><div>
+      <ul><li>Promote only the districts, activities and episodes that earned it</li><li>The 3D client, if the web view has proven the fun</li><li>Regions in different compass directions, seasons, and real macro data as "weather" (no real companies or people)</li></ul>
+      <div class="exit"><b>Exit:</b> production release · the Build scorecard holds at 250+ contributors</div></div></div>
+  </div>
+</section>
+
+<!-- 12 -->
+<section>
+  <div class="sh"><span class="num">15</span><h2>What changed when merging</h2></div>
+  <p class="sub">Where the two plans differed, and how this plan settles it.</p>
+  <div class="fig tw">
+  <table class="chg">
+    <tr><th>Topic</th><th>VIBE-CITY</th><th>Tico Sim</th><th>Merged</th></tr>
+    <tr><td>Name</td><td>VIBE-CITY</td><td>Tico Sim</td><td>Tico Town (Vibe City was taken). Benchmark releases are called Tico Bench.</td></tr>
+    <tr><td>Genre</td><td>GTA-style open world</td><td>Strategy shifts</td><td>Sims + GTA sandbox where complexity is the point</td></tr>
+    <tr><td>Clock</td><td>Game clock</td><td>Quiet clock + fixed tick</td><td>Three modes over one kernel</td></tr>
+    <tr><td>Game unit</td><td>Free roam + shifts</td><td>20-minute shift, then rewind</td><td>A shift is a business day in the city. Rewind only in the Lab.</td></tr>
+    <tr><td>Main screen</td><td>Shift report</td><td>Mission Control</td><td>In-game phone + shop office. God view only in replays.</td></tr>
+    <tr><td>Business I/O</td><td>Typed game actions</td><td>Fake MCP services</td><td>The same thing: typed actions exposed as MCP tools</td></tr>
+    <tr><td>Adversaries</td><td>None</td><td>LLM outsiders</td><td>Outsiders are also playable roles and encounters</td></tr>
+    <tr><td>Persistence</td><td>Isolated saves → opt-in district</td><td>Persistent idle regions</td><td>Saves first, shared district in phase 3, seasons</td></tr>
+    <tr><td>Benchmark</td><td>Scripted vs Tico</td><td>Frozen suites, living benchmark</td><td>The city harvests checkpoints, the Lab freezes them</td></tr>
+    <tr><td>Tico on the project</td><td>Brief routing, triage</td><td>None</td><td>A full lens with its own scorecard</td></tr>
+    <tr><td>Timeline</td><td>Dec 25 dates</td><td>Weeks 1–22</td><td>Dec 25 dates. Sim hooks are off the critical path.</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- 13 -->
+<section>
+  <div class="sh"><span class="num">16</span><h2>Risks</h2></div>
+  <div class="fig tw">
+  <table>
+    <tr><th>Risk</th><th>Guard</th></tr>
+    <tr><td>GTA-scale scope swallows everything</td><td>A district is promoted only after it passes the fun scorecard. Start with one district and one job type.</td></tr>
+    <tr><td>Looks like a copy of a real game</td><td>Original world, characters, art and names. Contributions are reviewed for this.</td></tr>
+    <tr><td>Agent cost explodes in a living city</td><td>Agents wake only at moments, with turn budgets per tick and a policy fallback. Ninety percent of traffic is code.</td></tr>
+    <tr><td>Provider terms restrict idle or donated runs</td><td>Legal review first. Idle and caretaker runs use API credits or local models. Never proxy a sign-in.</td></tr>
+    <tr><td>Injection reaches a player's machine</td><td>Required sandbox, no host files, network limited to the model and the kernel</td></tr>
+    <tr><td>Fun corrupts the science</td><td>City play feeds only checkpoints, never frequency tables. Exploits go to regression.</td></tr>
+    <tr><td>Episodes break when a shop closes</td><td>Essential objectives always have an authored fallback</td></tr>
+    <tr><td>The project's Tico thrashes at scale</td><td>That's a finding, not a failure. It gets filed in Tico's own pipeline, and the Build scorecard shows it.</td></tr>
+  </table>
+  </div>
+</section>
+
+<!-- 14 -->
+<section>
+  <div class="sh"><span class="num">17</span><h2>Decisions for Chris</h2></div>
+  <div class="dec"><span class="n">1</span><div><b>Name: Tico Town, with Play, Lab and Build inside</b><div class="r">Retires "Tico Sim". Benchmark releases are called "Tico Bench 2027.1". <strong>Decided Nov 23.</strong> Trademark and domain check still to do.</div></div></div>
+  <div class="dec"><span class="n">2</span><div><b>Stack: a headless TypeScript kernel plus a top-down web view first</b><div class="r">The kernel runs without any view for the Lab, and integer money keeps it deterministic. The web view is cheap to build and doubles as the replay viewer. A 3D client (Godot 4) comes later, only if the web view is fun. <strong>Recommend: yes.</strong></div></div></div>
+  <div class="dec"><span class="n">3</span><div><b>Dec 25 doesn't wait on the Tico sim hooks</b><div class="r">The first playable uses an isolated Tico company on game time. <span class="mono">sim_clock</span> and <span class="mono">quiescence</span> become a Tico Product ticket now, needed by February. <strong>Recommend: yes.</strong></div></div></div>
+  <div class="dec"><span class="n">4</span><div><b>Provider terms and who pays for thinking</b><div class="r">Interactive play can run on the owner's subscription where the terms allow it. Idle, caretaker and donated runs use API credits or local models. <strong>Recommend: approve a legal review before phase 3.</strong></div></div></div>
+  <div class="dec"><span class="n">5</span><div><b>Hosted budget: $1,000 a month cap through phase 3</b><div class="r">This covers outsiders, caretakers and the project's Tico org. Outsiders are estimated at $0.05–0.25 per simulated business-month. <strong>Recommend: yes.</strong></div></div></div>
+  <div class="dec"><span class="n">6</span><div><b>First questions to answer</b><div class="r">Lab: stage rules on vs off, and Assistant-approved vs human-only, each with tired and absent owners. Build: does cycle time stay flat from 10 to 60 contributors? <strong>Recommend: these three.</strong></div></div></div>
+  <div class="dec"><span class="n">7</span><div><b>Models for the world</b><div class="r">Use code for citizens, local or free models for chatter and test runs, and cheap paid models for outsiders. Record every reply so replays are free. Spend real budget only on the Tico org under test. <strong>Recommend: yes.</strong></div></div></div>
+</section>
+
+</div>
+</body>
+</html>
