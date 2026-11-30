@@ -32,6 +32,7 @@ Requires Node 22+ and `pnpm`.
 
 ```bash
 pnpm install
+pnpm build
 pnpm typecheck
 pnpm test
 ```
