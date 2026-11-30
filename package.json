@@ -10,7 +10,8 @@
     "dev": "pnpm --filter @tico-town/kernel build && pnpm --filter @tico-town/web dev",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test"
+    "test": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present test",
+    "bench": "pnpm --silent --filter @tico-town/kernel build 1>&2 && pnpm --silent --filter @tico-town/bench bench"
   },
   "devDependencies": {
     "typescript": "^5.8.0"
