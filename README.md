@@ -35,4 +35,8 @@ pnpm install
 pnpm build
 pnpm typecheck
 pnpm test
+pnpm bench -- --seeds 10   # paired A/B: reschedule vs refund vs escalate (--scenario, --json)
+pnpm -s bench -- --json    # JSON only on stdout (build output goes to stderr)
 ```
+
+External agents can drive Harbor Flats over MCP (stdio, newline-delimited JSON-RPC): `node packages/mcp-server/dist/cli.js --seed 1 --actor my-agent --replay-out replay.json`. The client runs the garage through `tools/call`; `sim/tick` (`{ minutes?, forceLateJobId?, delayMinutes? }`) advances the clock, after which a scripted supplier posts jobs and a scripted driver delivers them.
