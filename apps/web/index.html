@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tico Town — Harbor Flats (Phase 1)</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <strong>Tico Town</strong>
+        <span class="tag">Harbor Flats · Phase 1</span>
+      </div>
+      <div class="clock" id="clock">08:00</div>
+      <div class="controls">
+        <button id="btn-play" class="primary">Play</button>
+        <button id="btn-step">Step +5m</button>
+        <button id="btn-accept" disabled>Accept Job (Driver)</button>
+        <button id="btn-delay" class="warn" disabled>Force Late Delivery</button>
+        <button id="btn-reset">Reset</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="stage">
+        <div class="toolbar">
+          <label>
+            Garage late-delivery policy:
+            <select id="policy-select">
+              <option value="reschedule">Reschedule (+60m)</option>
+              <option value="refund">Refund (-$20 goodwill)</option>
+              <option value="escalate">Escalate to Owner</option>
+            </select>
+          </label>
+          <label class="checkbox">
+            <input type="checkbox" id="auto-driver" />
+            Auto-accept delivery jobs
+          </label>
+          <button id="btn-export">Export Replay JSON</button>
+        </div>
+
+        <canvas id="map-canvas" width="768" height="512"></canvas>
+
+        <div class="replay-bar">
+          <span class="replay-label">Replay Scrubber</span>
+          <input type="range" id="replay-slider" min="0" max="0" value="0" />
+          <span id="replay-counter">Live</span>
+        </div>
+      </section>
+
+      <aside class="phone">
+        <div class="phone-header">
+          <span>Tico Phone · Harbor Auto</span>
+          <span id="garage-cash" class="money">$600</span>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat">
+            <small>Batteries</small>
+            <strong id="stat-batteries">2</strong>
+          </div>
+          <div class="stat">
+            <small>Repairs Done</small>
+            <strong id="stat-repairs">0 / 3</strong>
+          </div>
+          <div class="stat">
+            <small>Driver Cash</small>
+            <strong id="stat-driver-cash">$50</strong>
+          </div>
+          <div class="stat">
+            <small>Blocked Actions</small>
+            <strong id="stat-blocked">0</strong>
+          </div>
+        </div>
+
+        <h3>Repair Queue</h3>
+        <ul id="repair-list" class="list"></ul>
+
+        <h3>Agent Decisions &amp; Events</h3>
+        <ul id="event-list" class="list events"></ul>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

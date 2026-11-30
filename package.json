@@ -7,8 +7,12 @@
     "node": ">=22.0.0"
   },
   "scripts": {
+    "dev": "pnpm --filter @tico-town/web dev",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
   }
 }
