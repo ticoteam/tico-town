@@ -3,6 +3,7 @@ import {
   ScriptedGarageAgent,
   ScriptedSupplierAgent,
   runAgentTurn,
+  type BenchmarkMetrics,
   type LateDeliveryStrategy,
   type WorldState,
 } from "@tico-town/kernel";
@@ -34,7 +35,13 @@ const garageAgent = new ScriptedGarageAgent();
 const supplierAgent = new ScriptedSupplierAgent();
 
 let kernel = CityKernel.createHarborFlats(1);
-let history: WorldState[] = [];
+interface HistoryFrame {
+  state: WorldState;
+  eventCount: number;
+  metrics: BenchmarkMetrics;
+}
+
+let history: HistoryFrame[] = [];
 let scrubbingIndex: number | null = null;
 let timer: number | null = null;
 
@@ -44,12 +51,20 @@ function formatClock(totalMinutes: number): string {
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
 }
 
+function snapshot(): HistoryFrame {
+  return {
+    state: kernel.getState(),
+    eventCount: kernel.getEvents().length,
+    metrics: kernel.getMetrics(),
+  };
+}
+
 function resetWorld(): void {
   stopLoop();
   const strategy = policySelect.value as LateDeliveryStrategy;
   kernel = CityKernel.createHarborFlats(1, { lateDeliveryStrategy: strategy });
   runAgentTurn(kernel, [garageAgent, supplierAgent]);
-  history = [kernel.getState()];
+  history = [snapshot()];
   scrubbingIndex = null;
   render();
 }
@@ -71,7 +86,7 @@ function stepSimulation(): void {
 
   kernel.tick(5);
   runAgentTurn(kernel, [garageAgent, supplierAgent]);
-  history.push(kernel.getState());
+  history.push(snapshot());
   render();
 }
 
@@ -189,9 +204,11 @@ function drawMap(state: WorldState): void {
 }
 
 function render(): void {
-  const state = scrubbingIndex !== null ? history[scrubbingIndex] : kernel.getState();
-  const metrics = kernel.getMetrics();
-  const events = kernel.getEvents();
+  const frame = scrubbingIndex !== null ? history[scrubbingIndex] : null;
+  const state = frame ? frame.state : kernel.getState();
+  const metrics = frame ? frame.metrics : kernel.getMetrics();
+  const allEvents = kernel.getEvents();
+  const events = frame ? allEvents.slice(0, frame.eventCount) : allEvents;
 
   clockEl.textContent = formatClock(state.minute);
   garageCashEl.textContent = `$${state.garage.cash}`;
@@ -240,7 +257,7 @@ btnAccept.addEventListener("click", () => {
     jobId: openJob.id,
     driverId: "driver-player",
   });
-  history.push(kernel.getState());
+  history.push(snapshot());
   render();
 });
 
@@ -249,7 +266,7 @@ btnDelay.addEventListener("click", () => {
   if (!activeJobId) return;
   kernel.forceLateDelivery(activeJobId, 45);
   runAgentTurn(kernel, [garageAgent, supplierAgent]);
-  history.push(kernel.getState());
+  history.push(snapshot());
   render();
 });
 

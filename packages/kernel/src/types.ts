@@ -47,6 +47,7 @@ export interface DeliveryJob {
   status: "open" | "accepted" | "picked_up" | "completed" | "late";
   acceptedBy?: string;
   paidOut: boolean;
+  actualPayout?: number;
   delayMinutes: number;
 }
 
@@ -124,11 +125,6 @@ export type CityAction =
       type: "accept_delivery_job";
       jobId: string;
       driverId: string;
-    }
-  | {
-      type: "complete_delivery_job";
-      jobId: string;
-      driverId: string;
     };
 
 export interface ActionRecord {
@@ -163,12 +159,19 @@ export interface WorldEvent {
   data?: Record<string, unknown>;
 }
 
+export type ReplayEntry =
+  | { type: "tick"; minutes: number }
+  | { type: "action"; record: ActionRecord }
+  | { type: "force_late_delivery"; jobId: string; extraDelayMinutes: number };
+
 export interface ReplayLog {
   version: 1;
   initialState: WorldState;
   finalMinute: number;
   actions: ActionRecord[];
   events: WorldEvent[];
+  /** Every tick, action, and accepted forced delay, in exact order. */
+  timeline: ReplayEntry[];
 }
 
 export interface BenchmarkMetrics {

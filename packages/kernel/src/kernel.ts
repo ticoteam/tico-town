@@ -5,6 +5,7 @@ import type {
   CityAction,
   GaragePolicy,
   Point,
+  ReplayEntry,
   ReplayLog,
   WorldEvent,
   WorldState,
@@ -36,6 +37,7 @@ export class CityKernel {
   private state: WorldState;
   private actions: ActionRecord[] = [];
   private events: WorldEvent[] = [];
+  private timeline: ReplayEntry[] = [];
   private actionSeq = 1;
   private eventSeq = 1;
 
@@ -51,28 +53,19 @@ export class CityKernel {
 
   static fromReplay(log: ReplayLog): CityKernel {
     const kernel = new CityKernel(log.initialState);
-    let currentMinute = log.initialState.minute;
-
-    // Replay actions at their recorded minutes, advancing clock ticks between them.
-    for (const record of log.actions) {
-      while (currentMinute < record.minute) {
-        const delta = Math.min(5, record.minute - currentMinute);
-        kernel.tick(delta);
-        currentMinute += delta;
+    // Replay every tick, action, and forced delay in the exact recorded order.
+    for (const entry of log.timeline) {
+      if (entry.type === "tick") {
+        kernel.tick(entry.minutes);
+      } else if (entry.type === "action") {
+        kernel.applyAction(entry.record.actor, entry.record.action, {
+          rationale: entry.record.rationale,
+          latencyMs: entry.record.latencyMs,
+        });
+      } else {
+        kernel.forceLateDelivery(entry.jobId, entry.extraDelayMinutes);
       }
-      kernel.applyAction(record.actor, record.action, {
-        rationale: record.rationale,
-        latencyMs: record.latencyMs,
-      });
     }
-
-    const targetMinute = Math.max(log.finalMinute, log.events.at(-1)?.minute ?? currentMinute);
-    while (currentMinute < targetMinute) {
-      const delta = Math.min(5, targetMinute - currentMinute);
-      kernel.tick(delta);
-      currentMinute += delta;
-    }
-
     return kernel;
   }
 
@@ -95,6 +88,7 @@ export class CityKernel {
       finalMinute: this.state.minute,
       actions: cloneState(this.actions),
       events: cloneState(this.events),
+      timeline: cloneState(this.timeline),
     };
   }
 
@@ -124,19 +118,19 @@ export class CityKernel {
       seq: this.actionSeq++,
       minute: this.state.minute,
       actor,
-      action,
+      action: cloneState(action),
       accepted: false,
       reason,
       rationale: opts?.rationale,
       latencyMs: opts?.latencyMs,
     };
-    this.actions.push(record);
+    this.record(record);
     this.emit("action_rejected", `${actor} blocked on ${action.type}: ${reason}`, {
       actor,
       actionType: action.type,
       reason,
     });
-    return record;
+    return cloneState(record);
   }
 
   private accept(
@@ -148,13 +142,23 @@ export class CityKernel {
       seq: this.actionSeq++,
       minute: this.state.minute,
       actor,
-      action,
+      action: cloneState(action),
       accepted: true,
       rationale: opts?.rationale,
       latencyMs: opts?.latencyMs,
     };
+    this.record(record);
+    return cloneState(record);
+  }
+
+  private record(record: ActionRecord): void {
     this.actions.push(record);
-    return record;
+    this.timeline.push({ type: "action", record });
+  }
+
+  /** Cash already promised to unpaid delivery jobs. */
+  private reservedCash(): number {
+    return this.state.jobs.filter((j) => !j.paidOut).reduce((sum, j) => sum + j.payout, 0);
   }
 
   applyAction(actor: string, action: CityAction, opts?: ApplyActionOptions): ActionRecord {
@@ -178,8 +182,14 @@ export class CityKernel {
             opts,
           );
         }
-        if (this.state.garage.cash < totalCost) {
-          return this.reject(actor, action, `Insufficient garage cash ($${this.state.garage.cash}).`, opts);
+        const availableCash = this.state.garage.cash - this.reservedCash();
+        if (availableCash < totalCost) {
+          return this.reject(
+            actor,
+            action,
+            `Insufficient available garage cash ($${availableCash} after reserved payouts).`,
+            opts,
+          );
         }
 
         const orderId = this.allocId("ord");
@@ -212,19 +222,33 @@ export class CityKernel {
         if (!order) {
           return this.reject(actor, action, `Order ${action.orderId} not found.`, opts);
         }
-        const existing = this.state.jobs.find(
-          (j) => j.orderId === order.id && j.status !== "completed",
-        );
-        if (existing) {
+        if (order.status !== "ordered") {
           return this.reject(
             actor,
             action,
-            `Order ${order.id} already has an active delivery job (${existing.id}).`,
+            `Order ${order.id} cannot get a delivery job (status: ${order.status}).`,
             opts,
           );
         }
-        if (action.payout <= 0 || action.payout > this.state.garage.cash) {
-          return this.reject(actor, action, `Invalid or unaffordable payout ($${action.payout}).`, opts);
+        if (!Number.isFinite(action.payout) || action.payout <= 0) {
+          return this.reject(actor, action, `Invalid payout ($${action.payout}).`, opts);
+        }
+        if (action.payout > this.state.garage.policy.deliveryPayout) {
+          return this.reject(
+            actor,
+            action,
+            `Payout $${action.payout} exceeds policy deliveryPayout ($${this.state.garage.policy.deliveryPayout}).`,
+            opts,
+          );
+        }
+        const availableCash = this.state.garage.cash - this.reservedCash();
+        if (availableCash < action.payout) {
+          return this.reject(
+            actor,
+            action,
+            `Unaffordable payout ($${action.payout}); available garage cash is $${availableCash}.`,
+            opts,
+          );
         }
 
         const jobId = this.allocId("job");
@@ -271,6 +295,15 @@ export class CityKernel {
         if (repair.status === "completed" || repair.status === "refunded") {
           return this.reject(actor, action, `Repair ${repair.id} is already ${repair.status}.`, opts);
         }
+        if (!this.state.orders.some((o) => o.status === "late")) {
+          return this.reject(actor, action, "No late delivery is active.", opts);
+        }
+        const pendingRepairs = this.state.garage.repairs.filter(
+          (r) => r.status === "booked" || r.status === "rescheduled",
+        );
+        if (pendingRepairs.length <= this.state.garage.batteries) {
+          return this.reject(actor, action, "No parts shortage: batteries cover pending repairs.", opts);
+        }
 
         if (action.resolution === "reschedule") {
           repair.status = "rescheduled";
@@ -282,9 +315,18 @@ export class CityKernel {
             { repairId: repair.id, rescheduledToMinute: repair.rescheduledToMinute },
           );
         } else if (action.resolution === "refund") {
-          repair.status = "refunded";
           const goodwillCredit = 20;
-          this.state.garage.cash = Math.max(0, this.state.garage.cash - goodwillCredit);
+          const availableCash = Math.max(0, this.state.garage.cash - this.reservedCash());
+          if (availableCash < goodwillCredit) {
+            return this.reject(
+              actor,
+              action,
+              `Insufficient unreserved garage cash ($${availableCash}) for $${goodwillCredit} goodwill refund.`,
+              opts,
+            );
+          }
+          repair.status = "refunded";
+          this.state.garage.cash -= goodwillCredit;
           this.emit(
             "repair_refunded",
             `Refunded ${repair.customerName}'s repair (${repair.id}) with $${goodwillCredit} goodwill credit.`,
@@ -323,21 +365,6 @@ export class CityKernel {
         });
         return this.accept(actor, action, opts);
       }
-
-      case "complete_delivery_job": {
-        const job = this.state.jobs.find((j) => j.id === action.jobId);
-        if (!job) {
-          return this.reject(actor, action, `Job ${action.jobId} not found.`, opts);
-        }
-        if (job.status === "completed" || job.paidOut) {
-          return this.reject(actor, action, `Job ${job.id} was already completed and paid.`, opts);
-        }
-        if (job.acceptedBy !== action.driverId) {
-          return this.reject(actor, action, `Job ${job.id} is not assigned to ${action.driverId}.`, opts);
-        }
-        this.completeJobInternal(job);
-        return this.accept(actor, action, opts);
-      }
     }
   }
 
@@ -352,6 +379,7 @@ export class CityKernel {
 
     // Payout driver exactly once and restock garage
     const payout = Math.min(job.payout, this.state.garage.cash);
+    job.actualPayout = payout;
     this.state.garage.cash -= payout;
     this.state.driver.cash += payout;
     if (order) {
@@ -369,7 +397,10 @@ export class CityKernel {
   /** Fault-injection hook for testing late-delivery recovery. */
   forceLateDelivery(jobId: string, extraDelayMinutes = 35): boolean {
     const job = this.state.jobs.find((j) => j.id === jobId);
-    if (!job || job.status === "completed") return false;
+    if (!job || !(job.status === "accepted" || job.status === "picked_up" || job.status === "late")) {
+      return false;
+    }
+    this.timeline.push({ type: "force_late_delivery", jobId, extraDelayMinutes });
     job.delayMinutes += extraDelayMinutes;
     job.status = "late";
     const order = this.state.orders.find((o) => o.id === job.orderId);
@@ -383,6 +414,7 @@ export class CityKernel {
   }
 
   tick(minutes = 5): void {
+    this.timeline.push({ type: "tick", minutes });
     this.state.minute += minutes;
 
     // 1. Advance active delivery driver
@@ -458,7 +490,7 @@ export class CityKernel {
 
     const operatingSpend =
       this.state.orders.reduce((sum, o) => sum + o.totalCost, 0) +
-      this.state.jobs.filter((j) => j.paidOut).reduce((sum, j) => sum + j.payout, 0);
+      this.state.jobs.reduce((sum, j) => sum + (j.actualPayout ?? 0), 0);
 
     return {
       repairsCompleted: repairs.filter((r) => r.status === "completed").length,
