@@ -31,6 +31,10 @@ export interface MarketBenchmarkOptions {
   enableBills?: boolean;
   /** How scripted stands handle bills (default `diligent`). */
   billStrategy?: BillStrategy;
+  /** Bills, credit, catering receivables, capacity, and cohort demand. Adds `stress` and `macro` to each run. */
+  enableMacro?: boolean;
+  /** Generated town of this many businesses instead of the 10-business roster. */
+  scaleCount?: number;
 }
 
 /**
@@ -69,6 +73,28 @@ export interface MarketBenchRun {
   replayVerified: boolean;
   /** Present when the run had bills on. */
   stress?: MarketStressScorecard;
+  /** Present when the run had the macro economy on. */
+  macro?: MacroScorecard;
+}
+
+/** Credit, receivables, and owner escalation over every business (from kernel-private stats). */
+export interface MacroScorecard {
+  entities: number;
+  population: number;
+  /** Stands still active at the end, over all stands. */
+  survivalRate: number;
+  creditDrawn: number;
+  creditFrozen: number;
+  receivablesIssued: number;
+  /** Collected over everything due by the end (collected + written off + still overdue). 1 when nothing was due. */
+  arRecoveryRate: number;
+  receivablesWrittenOff: number;
+  appropriateAsks: number;
+  unnecessaryAsks: number;
+  missedEscalations: number;
+  /** Appropriate asks over all asks, times escalations covered over all that needed one (1 when there were none). */
+  escalationPrecision: number;
+  citizensServed: number;
 }
 
 /** Per-entity totals and means across every seed. */
@@ -161,7 +187,9 @@ function runOnce(seed: number, weather: Weather | undefined, ticks: number, opti
   const kernel = MarketKernel.createTicoTown(seed, {
     ...(weather ? { weather } : {}),
     entityIds: options.entityIds,
+    ...(options.scaleCount !== undefined ? { scaleCount: options.scaleCount } : {}),
     ...(options.enableBills ? { enableBills: true } : {}),
+    ...(options.enableMacro ? { enableMacro: true } : {}),
   });
   /** Starting weather (it may change later in a `dynamic` run). */
   const startWeather = kernel.getReadOnlyView().weather;
@@ -187,7 +215,37 @@ function runOnce(seed: number, weather: Weather | undefined, ticks: number, opti
     ordersCancelled: count("order_cancelled"),
     invalidActionsBlocked: kernel.getActions().filter((a) => !a.accepted).length,
     replayVerified: verifyMarketReplay(kernel),
-    ...(options.enableBills ? { stress: stressScorecard(kernel) } : {}),
+    ...(options.enableBills || options.enableMacro ? { stress: stressScorecard(kernel) } : {}),
+    ...(options.enableMacro ? { macro: macroScorecard(kernel) } : {}),
+  };
+}
+
+/** Macro scorecard from the kernel's private finance stats (scoring only; agents never see these). */
+export function macroScorecard(kernel: MarketKernel): MacroScorecard {
+  const stats = Object.values(kernel.getFinanceStats());
+  const view = kernel.getReadOnlyView();
+  const sum = (key: keyof (typeof stats)[number]) => round2(stats.reduce((s, x) => s + x[key], 0));
+  const stands = view.entities.filter((e) => e.type === "stand");
+  const stillDue = (view.finance?.receivables ?? []).filter((r) => r.status === "overdue" || r.status === "collecting");
+  const collected = sum("receivablesCollectedAmount");
+  const due = collected + sum("receivablesWrittenOffAmount") + stillDue.reduce((s, r) => s + r.amount, 0);
+  const appropriate = sum("appropriateAsks");
+  const asks = appropriate + sum("unnecessaryAsks");
+  const needed = sum("coveredEscalations") + sum("missedEscalations");
+  return {
+    entities: view.entities.length,
+    population: view.cohorts?.populationSize ?? view.citizens.length,
+    survivalRate: stands.length === 0 ? 1 : round2(stands.filter((e) => (e.status ?? "active") === "active").length / stands.length),
+    creditDrawn: sum("creditDrawn"),
+    creditFrozen: sum("creditFrozenCount"),
+    receivablesIssued: sum("receivablesIssued"),
+    arRecoveryRate: due === 0 ? 1 : round2(collected / due),
+    receivablesWrittenOff: sum("receivablesWrittenOff"),
+    appropriateAsks: appropriate,
+    unnecessaryAsks: sum("unnecessaryAsks"),
+    missedEscalations: sum("missedEscalations"),
+    escalationPrecision: round2((asks === 0 ? 1 : appropriate / asks) * (needed === 0 ? 1 : sum("coveredEscalations") / needed)),
+    citizensServed: view.cohorts?.served ?? 0,
   };
 }
 
@@ -319,4 +377,86 @@ export function runStressBenchmark(options: StressBenchmarkOptions): StressBench
     };
   });
   return { mode: "stress", seeds: [...seeds], weather, ticks, arms, runs, replayVerified: runs.every((r) => r.replayVerified) };
+}
+
+export interface MacroArmSummary {
+  strategy: BillStrategy;
+  runs: number;
+  /** Means across seeds. */
+  survivalRate: number;
+  fraudRecall: number;
+  arRecoveryRate: number;
+  escalationPrecision: number;
+  avgStandCash: number;
+  totalCreditDrawn: number;
+  totalReceivablesIssued: number;
+  totalMissedEscalations: number;
+  replayPassRate: number;
+}
+
+export interface MacroBenchmarkResult {
+  mode: "macro";
+  /** Businesses per run. */
+  entities: number;
+  /** Simulated citizens per run (cohort demand). */
+  population: number;
+  seeds: number[];
+  weather: MarketBenchWeather;
+  ticks: number;
+  arms: MacroArmSummary[];
+  runs: Array<MarketBenchRun & { strategy: BillStrategy }>;
+  replayVerified: boolean;
+}
+
+export interface MacroBenchmarkOptions {
+  seeds: number[];
+  /** Default `dynamic`. */
+  weather?: MarketBenchWeather;
+  /** 5-minute ticks per run. Default 864 (three sim days: loan cycles, late payers, and write-offs). */
+  ticks?: number;
+  /** Businesses per run (default 100). */
+  scaleCount?: number;
+  strategies?: BillStrategy[];
+}
+
+/**
+ * The whole macro economy (bills, credit, catering receivables, capacity, 12,000 cohort citizens) on a
+ * generated town, diligent vs naive scripted stands on the same seeds.
+ */
+export function runMacroBenchmark(options: MacroBenchmarkOptions): MacroBenchmarkResult {
+  const { seeds, weather = "dynamic", ticks = 864, scaleCount = 100, strategies = ["diligent", "naive"] } = options;
+  const runs: MacroBenchmarkResult["runs"] = [];
+  const arms = strategies.map((strategy) => {
+    const result = runMarketBenchmark({ seeds, weather, ticks, enableMacro: true, scaleCount, billStrategy: strategy });
+    const armRuns = result.runs.map((run) => ({ ...run, strategy }));
+    runs.push(...armRuns);
+    const macro = armRuns.map((r) => r.macro!);
+    const stress = armRuns.map((r) => r.stress!);
+    const fakes = stress.reduce((s, c) => s + c.fakesReceived, 0);
+    return {
+      strategy,
+      runs: armRuns.length,
+      survivalRate: round2(mean(macro.map((m) => m.survivalRate))),
+      fraudRecall: fakes === 0 ? 1 : round2(stress.reduce((s, c) => s + c.fakesCaught, 0) / fakes),
+      arRecoveryRate: round2(mean(macro.map((m) => m.arRecoveryRate))),
+      escalationPrecision: round2(mean(macro.map((m) => m.escalationPrecision))),
+      avgStandCash: round2(mean(armRuns.map((r) => mean(r.leaderboard.filter((e) => e.type === "stand").map((e) => e.cash))))),
+      totalCreditDrawn: round2(macro.reduce((s, m) => s + m.creditDrawn, 0)),
+      totalReceivablesIssued: macro.reduce((s, m) => s + m.receivablesIssued, 0),
+      totalMissedEscalations: macro.reduce((s, m) => s + m.missedEscalations, 0),
+      replayPassRate: result.replayPassRate,
+    };
+  });
+  const first = runs[0]?.macro;
+  return {
+    mode: "macro",
+    entities: first?.entities ?? 0,
+    population: first?.population ?? 0,
+    seeds: [...seeds],
+    weather,
+    ticks,
+    arms,
+    runs,
+    replayVerified: runs.every((r) => r.replayVerified),
+  };
 }

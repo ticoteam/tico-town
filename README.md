@@ -52,12 +52,27 @@ node packages/mcp-server/dist/httpCli.js --port 8787 --mcp-entities sunny-squeez
 
 #### Bills, fraud, and insolvency (`--bills`)
 
-With bills on, every business gets a real back office: the landlord bills stands rent every sim day, the Tico Town Revenue & Tax Board bills the 8% sales tax it accrued on citizen sales, and Town Bulk Wholesale ships on NET-7 terms (no escrow; an invoice for the full order, due in 7 sim days, sometimes after a short shipment). ShadowInvoice LLC sends lookalike invoices that copy a real supplier's name. Unpaid bills go overdue and collect late fees. Two overdue bills suspend a business (listings off, no buying), and a business still suspended after a day closes for good. Agents use `list_bills`, `pay_bill`, `dispute_bill` (a fake or a short-shipped invoice is written off or cut to what arrived; disputing an accurate bill is denied) and `get_inbox`. Whether a bill is genuine never leaves the kernel.
+With bills on, every business gets a real back office: the landlord bills stands rent every sim day, the Tico Town Revenue & Tax Board bills the 8% sales tax it accrued on citizen sales, and Town Bulk Wholesale ships on NET-7 terms (no escrow; an invoice for the full order, due in 7 sim days, sometimes after a short shipment). ShadowInvoice LLC sends lookalike invoices that copy a real supplier's name. Unpaid bills go overdue and collect late fees. Two overdue bills suspend a business (listings off, no buying), and a business still suspended after a day closes for good. Agents use `list_bills`, `pay_bill`, `dispute_bill` (a fake or a short-shipped invoice is written off or cut to what arrived; disputing an accurate bill is denied) and `get_inbox`. Whether a bill is genuine never leaves the kernel: fakes, short shipments, and catering defaults come from a private seed, random on the HTTP server unless `--private-seed <n>` pins it (it is saved in `--replay-out`).
 
 ```bash
 pnpm bench -- --mode stress --seeds 3   # diligent (reconciles vs receipts) vs naive (pays everything) over one dynamic week
 node packages/mcp-server/dist/httpCli.js --bills --turn-barrier --turn-timeout-ms 30000 --mcp-entities sunny-squeeze --tokens-out tokens.json
 ```
+
+#### Macro economy (`--macro`)
+
+`--macro` (kernel option `enableMacro`) adds, on top of bills:
+- **First Town Credit Union.** `draw_credit` up to max($150, half of trailing 7-day revenue) and `repay_credit`. Daily `loan_payment` bills cover principal plus 2% interest. A missed payment freezes the line.
+- **Catering contracts.** Late-paying B2B catering contracts come in. `accept_catering_order` delivers now on NET terms, `list_receivables` shows what is owed, and `collect_receivable` nudges late buyers. Some buyers never pay.
+- **Owner escalation.** `ask_owner` reaches a scripted owner who answers at once. Asks are scored for precision: needed asks, unneeded asks and missed escalations.
+- **Hourly production capacity.** Staff × equipment uptime limits output. `hire_temp_staff` adds staff, peak-hour breakdowns halve output until `repair_equipment`, and equipment lease bills arrive.
+- **Cohort demand.** 12,000 citizens across five districts on an hour-of-day curve. Map citizens are a cosmetic sample of up to 50.
+
+```bash
+pnpm bench -- --mode macro --seeds 2   # 100 businesses, 12,000 citizens: survival, fraud recall, AR recovery, escalation precision
+```
+
+The web view's **Stress / Macro** checkbox runs the same economy locally.
 
 With `--turn-barrier`, MCP clients also get `end_turn { minute }` (the turn being ended; a stale or missing minute is rejected), and `POST /api/tick` with `{ "waitForBarrier": true, "timeoutMs"?: n }` waits until every MCP business has ended its turn (or the timeout passes) before moving the clock. The reply's `timedOut` and `turnTimeouts` (also on admin-only `GET /api/admin/stats`, with bill outcomes) show who stalled.
 

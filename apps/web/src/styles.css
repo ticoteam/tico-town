@@ -349,6 +349,8 @@ kbd {
 .badge.completed { color: var(--good); }
 .badge.rescheduled, .badge.needs_owner { color: var(--warn); }
 .badge.refunded { color: var(--bad); }
+.badge.suspended { color: var(--warn); }
+.badge.closed { color: var(--bad); }
 
 .tabs {
   display: flex;

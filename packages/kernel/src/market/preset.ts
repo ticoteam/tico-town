@@ -1,11 +1,15 @@
 import type { Point } from "../types.js";
 import { createBillingState, resolveBillPolicies, resolveFraudProfile, type BillPolicyOverrides } from "./bills.js";
+import { createCapacityState, resolveCapacityPolicy } from "./capacity.js";
+import { DEFAULT_POPULATION, MAX_COSMETIC_CITIZENS, createCohortState, type DemandMode } from "./cohorts.js";
+import { createFinanceState, resolveFinancePolicies, type FinancePolicyOverrides } from "./finance.js";
 import { createMarketSchedule, drawStream, extendMarketSchedule } from "./schedule.js";
 import {
   BUSINESS_TYPE_RULES,
   RAW_SKU_IDS,
   type BusinessEntity,
   type BusinessType,
+  type CapacityPolicy,
   type FraudProfile,
   type MarketCitizen,
   type MarketListing,
@@ -177,6 +181,28 @@ export interface TicoTownMarketOptions {
   billPolicies?: BillPolicyOverrides;
   /** Overrides on `FRAUD_PROFILE` (needs `enableBills`). */
   fraudProfile?: Partial<FraudProfile>;
+  /**
+   * Wave 2C: First Town Credit Union (`loan_payment` bills), late-paying catering buyers (receivables),
+   * and the simulated owner for `ask_owner`. Turns bills on.
+   */
+  enableFinance?: boolean;
+  /** Overrides on the credit, catering, and owner policies (needs finance). */
+  financePolicies?: FinancePolicyOverrides;
+  /** Wave 3: staff and equipment cap hourly production (TempHire temps, Apex leases and breakdowns). Turns bills on. */
+  enableCapacity?: boolean;
+  /** Overrides on `CAPACITY_POLICY` (needs capacity). */
+  capacityPolicy?: Partial<CapacityPolicy>;
+  /**
+   * `citizens` (default): every map citizen walks and buys. `cohorts`: vectorized demand from
+   * `populationSize` citizens over five districts with an hour-of-day curve; map citizens are cosmetic.
+   */
+  demandMode?: DemandMode;
+  /** Cohort population (default 12,000; cohort mode only). */
+  populationSize?: number;
+  /** Everything at once: bills, finance, capacity, and cohort demand (unless `demandMode` says otherwise). */
+  enableMacro?: boolean;
+  /** Seed for hidden outcomes (fakes, short shipments, catering defaults). Default: `seed`. Needs bills. */
+  privateSeed?: number;
 }
 
 /** Market creation options (alias of `TicoTownMarketOptions`). */
@@ -292,10 +318,25 @@ export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = 
   const weather = options.weather ?? "mild";
   if (!WEATHERS.includes(weather)) throw new Error(`Unknown weather: ${String(weather)}`);
   const dynamicWeather = options.dynamicWeather ?? options.weather === undefined;
-  const rand = () => drawStream(rng, seed, "citizens");
-  const citizenCount = options.citizenCount ?? (scaleCount ? Math.min(500, scaleCount * 2) : 24);
-  if (!Number.isInteger(citizenCount) || citizenCount < 0 || citizenCount > 500) {
-    throw new Error("citizenCount must be an integer in 0..500.");
+  const macro = options.enableMacro === true;
+  const finance = macro || options.enableFinance === true;
+  const capacity = macro || options.enableCapacity === true;
+  const bills = finance || capacity || options.enableBills === true;
+  const demandMode = options.demandMode ?? (macro ? "cohorts" : "citizens");
+  if (demandMode !== "citizens" && demandMode !== "cohorts") throw new Error(`Unknown demandMode: ${String(demandMode)}`);
+  const cohorts = demandMode === "cohorts";
+  if (options.populationSize !== undefined && !cohorts) throw new Error('populationSize needs demandMode: "cohorts".');
+  if (options.financePolicies && !finance) throw new Error("financePolicies need enableFinance or enableMacro.");
+  if (options.capacityPolicy && !capacity) throw new Error("capacityPolicy needs enableCapacity or enableMacro.");
+  if (options.privateSeed !== undefined && (!bills || !Number.isInteger(options.privateSeed))) {
+    throw new Error("privateSeed must be an integer and needs bills.");
+  }
+  // Cohort-mode map citizens are cosmetic: their own stream, so they never touch economic draws.
+  const rand = () => drawStream(rng, seed, cohorts ? "cosmetic" : "citizens");
+  const maxCitizens = cohorts ? MAX_COSMETIC_CITIZENS : 500;
+  const citizenCount = options.citizenCount ?? (cohorts ? MAX_COSMETIC_CITIZENS : scaleCount ? Math.min(500, scaleCount * 2) : 24);
+  if (!Number.isInteger(citizenCount) || citizenCount < 0 || citizenCount > maxCitizens) {
+    throw new Error(`citizenCount must be an integer in 0..${maxCitizens}.`);
   }
   const citizens: MarketCitizen[] = Array.from({ length: citizenCount }, (_, i) => ({
     id: `citizen-${i + 1}`,
@@ -321,12 +362,16 @@ export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = 
     messages: [],
     nextId: 1,
   };
-  if (options.enableBills) {
+  if (bills) {
     for (const entity of state.entities) Object.assign(entity, { status: "active", taxableSales: 0, overdueCount: 0 });
+    state.privateSeed = options.privateSeed ?? seed;
     state.billing = createBillingState(state.entities, resolveBillPolicies(options.billPolicies), resolveFraudProfile(options.fraudProfile));
   } else if (options.billPolicies || options.fraudProfile) {
     throw new Error("billPolicies and fraudProfile need enableBills: true.");
   }
+  if (finance) state.finance = createFinanceState(state.entities, resolveFinancePolicies(options.financePolicies));
+  if (capacity) state.capacity = createCapacityState(state.entities, resolveCapacityPolicy(options.capacityPolicy));
+  if (cohorts) state.cohorts = createCohortState(options.populationSize ?? DEFAULT_POPULATION);
   extendMarketSchedule(state);
   return state;
 }

@@ -1,6 +1,7 @@
 import {
   MarketKernel,
   WEATHERS,
+  activeTemps,
   buildMarketObserverView,
   createScriptedMarketAgents,
   runMarketAgentTurn,
@@ -71,6 +72,12 @@ function money(value: number): string {
   return `${value < 0 ? "-" : ""}$${Math.abs(value).toFixed(2)}`;
 }
 
+/** Population line: the cohort population in macro markets, otherwise the citizens on the map. */
+function citizensLabel(scene: MarketObserverView): string {
+  const count = scene.population ?? scene.citizens.length;
+  return `${count.toLocaleString("en-US")} citizens`;
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -96,6 +103,7 @@ function isObserverView(v: unknown): v is MarketObserverView {
     if (
       !isObj(e) || !isStr(e.id) || !isStr(e.name) || !["supplier", "stand", "courier"].includes(e.type as string) ||
       !isTile(e.location) || !isNum(e.reputation) || !Array.isArray(e.listings) ||
+      (e.status !== undefined && !["active", "suspended", "closed"].includes(e.status as string)) ||
       !e.listings.every((l: unknown) => isObj(l) && isStr(l.sku) && isNum(l.price))
     ) {
       return false;
@@ -110,6 +118,7 @@ function isObserverView(v: unknown): v is MarketObserverView {
         placed.has(t.sellerId) && placed.has(t.buyerId) && isStr(t.sku) && isNum(t.quantity) && isNum(t.deliverAtMinute),
     ) &&
     (citizens as unknown[]).every((c) => isObj(c) && isStr(c.id) && isTile(c.position) && isNum(c.thirst) && isNum(c.hunger)) &&
+    (v.population === undefined || isNum(v.population)) &&
     (leaderboard as unknown[]).every(
       (r) =>
         isObj(r) && isNum(r.rank) && isStr(r.entityId) && isStr(r.name) && isStr(r.type) && isNum(r.reputation) &&
@@ -134,6 +143,7 @@ export function initMarketView(): MarketViewHandle {
   const btnExport = $<HTMLButtonElement>("mk-export");
   const weatherSelect = $<HTMLSelectElement>("mk-weather");
   const scaleSelect = $<HTMLSelectElement>("mk-scale");
+  const macroToggle = $<HTMLInputElement>("mk-macro");
   const slider = $<HTMLInputElement>("mk-replay");
   const counter = $("mk-replay-counter");
   const serverInput = $<HTMLInputElement>("mk-server");
@@ -173,6 +183,8 @@ export function initMarketView(): MarketViewHandle {
     kernel = MarketKernel.createTicoTown(SEED, {
       weather: weatherSelect.value as Weather,
       entityIds: SCALES[scaleSelect.value],
+      // Stress / Macro: bills, credit, receivables, capacity, and 12,000 cohort citizens.
+      ...(macroToggle.checked ? { enableMacro: true } : {}),
     });
     agents = createScriptedMarketAgents(kernel.getState());
     runMarketAgentTurn(kernel, agents);
@@ -220,7 +232,7 @@ export function initMarketView(): MarketViewHandle {
     }
 
     const local = remote === null;
-    for (const control of [btnPlay, btnStep, btnReset, btnExport, weatherSelect, scaleSelect, slider]) control.disabled = !local;
+    for (const control of [btnPlay, btnStep, btnReset, btnExport, weatherSelect, scaleSelect, macroToggle, slider]) control.disabled = !local;
     slider.max = String(Math.max(0, history.length - 1));
     slider.value = String(scrub ?? history.length - 1);
     counter.textContent = !local ? "Live server" : scrub === null ? `Live (${history.length - 1})` : `Tick ${scrub} / ${history.length - 1}`;
@@ -240,7 +252,7 @@ export function initMarketView(): MarketViewHandle {
     for (const t of scene.transits) if (!transitStarts.has(t.orderId)) transitStarts.set(t.orderId, scene.minute);
     if (selectedId && !scene.entities.some((e) => e.id === selectedId)) selectedId = null;
 
-    clockEl.textContent = `${clock(scene.minute)} · ${scene.weather.replace("_", " ")}`;
+    clockEl.textContent = `${clock(scene.minute)} · ${scene.weather.replace("_", " ")} · ${citizensLabel(scene)}`;
     renderBoard(scene, frame);
     renderInspector(scene, frame);
     renderFeed(feed);
@@ -261,7 +273,10 @@ export function initMarketView(): MarketViewHandle {
         const listings = entity?.listings.map((l) => `${l.sku} $${l.price.toFixed(2)}`).join(", ");
         metric = el("td", r.type === "courier" ? `${r.deliveriesCompleted} ${r.deliveriesCompleted === 1 ? "delivery" : "deliveries"}` : listings || "—", "num");
       }
-      tr.append(el("td", String(r.rank)), el("td", r.name), el("td", r.type, `type ${r.type}`), el("td", String(Math.round(r.reputation)), "num"), metric);
+      const name = el("td", r.name);
+      const status = scene.entities.find((e) => e.id === r.entityId)?.status;
+      if (status && status !== "active") name.append(el("span", status.toUpperCase(), `badge ${status}`));
+      tr.append(el("td", String(r.rank)), name, el("td", r.type, `type ${r.type}`), el("td", String(Math.round(r.reputation)), "num"), metric);
       const select = () => {
         selectedId = selectedId === r.entityId ? null : r.entityId;
         render();
@@ -288,6 +303,7 @@ export function initMarketView(): MarketViewHandle {
     inspectorTitle.textContent = entity.name;
     const rows: Array<[string, string]> = [
       ["Type", entity.type],
+      ...(entity.status ? ([["Status", entity.status.toUpperCase()]] as Array<[string, string]>) : []),
       ["Location", `(${entity.location.x}, ${entity.location.y})`],
       ["Reputation", String(Math.round(entity.reputation))],
     ];
@@ -305,6 +321,7 @@ export function initMarketView(): MarketViewHandle {
         ],
         ["Deliveries", String(full.deliveriesCompleted)],
         ["Stockouts / spoilage", `${full.stockoutCount} / ${full.spoilageCount}`],
+        ...moneyRows(frame!.state, full.id),
       );
     } else {
       const board = scene.leaderboard.find((r) => r.entityId === entity.id);
@@ -317,6 +334,32 @@ export function initMarketView(): MarketViewHandle {
     const dl = el("dl", undefined, "inspector");
     for (const [k, v] of rows) dl.append(el("dt", k), el("dd", v));
     inspectorBody.replaceChildren(dl);
+  }
+
+  /** Local simulation only (the owner's own view): bills, fraud, credit, and receivables for one business. */
+  function moneyRows(state: MarketState, id: string): Array<[string, string]> {
+    const rows: Array<[string, string]> = [];
+    const billing = state.billing;
+    if (billing) {
+      const unpaid = billing.bills.filter((b) => b.payerId === id && (b.status === "open" || b.status === "overdue"));
+      const due = unpaid.reduce((sum, b) => sum + b.amount + b.lateFeesAccrued, 0);
+      const overdue = unpaid.filter((b) => b.status === "overdue").length;
+      const stats = billing.stats[id];
+      rows.push(["Bills", `${unpaid.length} unpaid · ${money(due)} due${overdue ? ` · ${overdue} overdue` : ""}`]);
+      if (stats) rows.push(["Fake invoices", `${stats.fakesCaught} caught · ${stats.fakesPaid} paid of ${stats.fakesReceived}`]);
+    }
+    const finance = state.finance;
+    const line = finance?.credit[id];
+    if (finance && line) {
+      const open = finance.receivables.filter((r) => r.creditorId === id && r.status !== "paid" && r.status !== "written_off");
+      rows.push(
+        ["Credit owed", `${money(line.principal)}${line.frozen ? " (frozen)" : ""}`],
+        ["Receivables", `${open.length} open · ${money(open.reduce((sum, r) => sum + r.amount, 0))}`],
+      );
+    }
+    const cap = state.capacity?.stands[id];
+    if (cap) rows.push(["Staff / equipment", `${cap.staffPresent + activeTemps(cap, state.minute)} staff · ${cap.equipment}`]);
+    return rows;
   }
 
   function renderFeed(feed: FeedEvent[]): void {
@@ -415,6 +458,7 @@ export function initMarketView(): MarketViewHandle {
   btnReset.addEventListener("click", reset);
   weatherSelect.addEventListener("change", reset);
   scaleSelect.addEventListener("change", reset);
+  macroToggle.addEventListener("change", reset);
   slider.addEventListener("input", () => {
     stopLoop();
     const idx = Number(slider.value);
@@ -426,7 +470,9 @@ export function initMarketView(): MarketViewHandle {
     const href = URL.createObjectURL(blob);
     const a = el("a");
     a.href = href;
-    a.download = `tico-town-market-seed${SEED}-${scaleSelect.value}e-${weatherSelect.value}.json`;
+    // The mode comes from the run itself, so a macro replay never saves under a standard name.
+    const mode = kernel.financeEnabled ? "macro" : "standard";
+    a.download = `tico-town-market-${mode}-seed${SEED}-${scaleSelect.value}e-${weatherSelect.value}.json`;
     a.click();
     URL.revokeObjectURL(href);
   });

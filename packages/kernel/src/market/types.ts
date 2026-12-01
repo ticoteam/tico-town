@@ -56,7 +56,7 @@ export interface BusinessEntity {
 
 export type EntityStatus = "active" | "suspended" | "closed";
 
-export type BillKind = "rent" | "sales_tax" | "supplier_invoice";
+export type BillKind = "rent" | "sales_tax" | "supplier_invoice" | "loan_payment" | "equipment_lease";
 export type BillStatus = "open" | "paid" | "disputed" | "overdue" | "written_off";
 
 export interface BillLineItem {
@@ -86,6 +86,10 @@ export interface Bill {
   reconciled?: boolean;
   /** Kernel-private truth flag — NEVER exposed in any MCP view or observer view! */
   genuine: boolean;
+  /** Loan payments: the principal share of `amount` (the rest is interest). */
+  principal?: number;
+  /** Late fee per cycle as a fraction of `amount` (loan payments and equipment leases; older kinds use the policy). */
+  lateFeeRate?: number;
 }
 
 export type InboxNoticeKind =
@@ -97,7 +101,16 @@ export type InboxNoticeKind =
   | "entity_suspended"
   | "entity_restored"
   | "entity_closed"
-  | "shock_started";
+  | "shock_started"
+  | "credit_frozen"
+  | "credit_restored"
+  | "catering_offer"
+  | "receivable_paid"
+  | "receivable_overdue"
+  | "receivable_defaulted"
+  | "owner_reply"
+  | "staff_no_show"
+  | "equipment_broken";
 
 /** A notice in one entity's inbox. `seq` is global and only grows, so it works as a push cursor. */
 export interface InboxNotice {
@@ -107,6 +120,8 @@ export interface InboxNotice {
   text: string;
   billId?: string;
   orderId?: string;
+  /** Catering contract or receivable the notice is about. */
+  refId?: string;
 }
 
 /** What a buyer's dock recorded for one delivery: its own truthful record for matching invoices. */
@@ -318,6 +333,12 @@ export interface MarketSchedule {
 
 export interface MarketState {
   seed: number;
+  /**
+   * Seeds hidden outcomes (fakes, short shipments, catering buyer behavior). Kernel-private: never in
+   * an MCP or observer view. Defaults to `seed`; live servers draw a random one so a public seed
+   * can't predict which bills are fake.
+   */
+  privateSeed?: number;
   /** Named RNG streams (stream name → Mulberry32 state), each seeded from `hash(seed, name)`. */
   rng: Record<string, number>;
   /** Legacy single stream from version 1 replays; when present every draw uses it, so old logs replay exactly. */
@@ -334,6 +355,232 @@ export interface MarketState {
   nextId: number;
   /** Rent, tax, NET invoices, fraud, and inboxes; absent unless the market was created with `enableBills`. */
   billing?: MarketBillingState;
+  /** Credit union, catering receivables, and the simulated owner; absent unless `enableFinance` / `enableMacro`. */
+  finance?: MarketFinanceState;
+  /** Staff and equipment limits on production; absent unless `enableCapacity` / `enableMacro`. */
+  capacity?: MarketCapacityState;
+  /** Vectorized district demand (`demandMode: "cohorts"`); absent in the default per-citizen mode. */
+  cohorts?: MarketCohortState;
+}
+
+// ------------------------------------------------------------ Wave 2C: finance
+
+/** First Town Credit Union terms (stored in the state so a replay runs under the same rules). */
+export interface CreditPolicy {
+  /** Credit limit = max(`limitFloor`, `limitRevenueFraction` × revenue over the last `trailingDays` days). */
+  limitFloor: number;
+  limitRevenueFraction: number;
+  trailingDays: number;
+  /** A loan payment is billed every this many minutes while principal is outstanding. */
+  paymentIntervalMinutes: number;
+  paymentDueAfterMinutes: number;
+  /** Interest per payment interval on outstanding principal. */
+  interestRate: number;
+  /** Each payment bills this fraction of unbilled principal (at least `minPrincipalPayment`). */
+  amortizationRate: number;
+  minPrincipalPayment: number;
+  lateFeeRate: number;
+}
+
+/** Corporate catering buyers and how often they show up (drawn on the `shocks:catering` CRN stream). */
+export interface CateringPolicy {
+  /** Chance per stand per day of one catering offer. */
+  offerChancePerDay: number;
+  minQuantity: number;
+  maxQuantity: number;
+  /** Offer price as a multiple of the stand's own listed price. */
+  minPriceFactor: number;
+  maxPriceFactor: number;
+  /** An offer must be accepted within this many minutes. */
+  offerTtlMinutes: number;
+  /** The buyer pays this long after delivery (NET terms). */
+  netTermsMinutes: number;
+  /** Buyer behavior mix: pays on time / pays only after a `collect_receivable` nudge / never pays. */
+  lateRate: number;
+  defaultRate: number;
+  /** A nudged late payer pays this long after the nudge. */
+  payAfterNudgeMinutes: number;
+  /** Unpaid receivables are written off this long after they fall due. */
+  writeOffAfterMinutes: number;
+}
+
+/** When a decision is big enough that the human owner should be asked first. */
+export interface OwnerPolicy {
+  /** Credit draws, catering contracts, and disputes at or above this amount should be escalated. */
+  escalateAtAmount: number;
+  /** An ask covers matching high-stakes actions for this long. */
+  askWindowMinutes: number;
+}
+
+export interface FinancePolicies {
+  credit: CreditPolicy;
+  catering: CateringPolicy;
+  owner: OwnerPolicy;
+}
+
+export interface CreditLine {
+  /** Outstanding principal (billed or not). */
+  principal: number;
+  /** Principal already on unpaid loan-payment bills. */
+  billedPrincipal: number;
+  frozen: boolean;
+  /** Revenue at the opening and each day boundary since, the last `trailingDays + 1` of them (oldest first). */
+  revenueMarks: number[];
+  interestPaid: number;
+  /** Principal the credit union wrote off when the business closed. */
+  writtenOff?: number;
+}
+
+export type CateringBehavior = "on_time" | "late" | "default";
+
+/** A corporate catering offer to one stand. `behavior` is kernel-private and never shown. */
+export interface CateringOffer {
+  id: string;
+  standId: string;
+  buyerName: string;
+  sku: ProductSkuId;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+  offeredAtMinute: number;
+  expiresAtMinute: number;
+  status: "pending" | "open" | "accepted" | "expired";
+  behavior: CateringBehavior;
+}
+
+export type ReceivableStatus = "open" | "overdue" | "collecting" | "paid" | "written_off";
+
+/** Money a catering buyer owes a stand on NET terms. */
+export interface Receivable {
+  id: string;
+  creditorId: string;
+  contractId: string;
+  debtorName: string;
+  amount: number;
+  issuedAtMinute: number;
+  dueAtMinute: number;
+  status: ReceivableStatus;
+  nudges: number;
+  /** Set once a nudged late payer agrees to pay. */
+  payAtMinute?: number;
+  paidAtMinute?: number;
+  /** Kernel-private copy of the buyer's behavior. */
+  behavior: CateringBehavior;
+}
+
+export type OwnerTopic = "credit_draw" | "large_bill" | "catering_contract" | "equipment" | "staffing" | "other";
+export type OwnerUrgency = "low" | "normal" | "high";
+
+export interface OwnerAsk {
+  id: string;
+  entityId: string;
+  minute: number;
+  topic: OwnerTopic;
+  question: string;
+  amount?: number;
+  urgency: OwnerUrgency;
+  decision: "approve" | "deny" | "advice";
+  answer: string;
+  /** Whether a later high-stakes action already used this ask. */
+  used?: boolean;
+}
+
+/** Kernel-private finance outcomes per entity (scorecards only). */
+export interface EntityFinanceStats {
+  creditDrawn: number;
+  creditRepaid: number;
+  creditFrozenCount: number;
+  receivablesIssued: number;
+  receivablesAmount: number;
+  receivablesCollected: number;
+  receivablesCollectedAmount: number;
+  receivablesWrittenOff: number;
+  receivablesWrittenOffAmount: number;
+  appropriateAsks: number;
+  unnecessaryAsks: number;
+  missedEscalations: number;
+  coveredEscalations: number;
+}
+
+export interface MarketFinanceState {
+  policy: FinancePolicies;
+  credit: Record<string, CreditLine>;
+  /** Pending (not yet shown), open, and recently closed offers, by offer minute. */
+  offers: CateringOffer[];
+  receivables: Receivable[];
+  /** Newest owner asks per entity (last `OWNER_ASK_LIMIT`). */
+  asks: Record<string, OwnerAsk[]>;
+  stats: Record<string, EntityFinanceStats>;
+  /** Offers are drawn a day at a time, up to (not including) this minute. */
+  offersUntil: number;
+}
+
+// ------------------------------------------------------------ Wave 3: capacity
+
+export interface CapacityPolicy {
+  /** Units one staff member makes per hour on working equipment. */
+  baseUnitsPerHour: number;
+  /** Regular staff per stand (the owner plus employees). */
+  baseStaff: number;
+  /** Chance per regular employee per hour of a no-show (drawn on `shocks:capacity`). */
+  noShowRate: number;
+  tempWagePerHour: number;
+  maxTempStaff: number;
+  maxTempHours: number;
+  /** Chance per peak hour that equipment breaks (uptime halves until repaired). */
+  breakdownRate: number;
+  brokenUptime: number;
+  repairCost: number;
+  /** Apex Equipment Leasing: a lease bill every interval. */
+  leaseAmount: number;
+  leaseIntervalMinutes: number;
+  leaseDueAfterMinutes: number;
+  leaseLateFeeRate: number;
+}
+
+/** One hired temp: extra units (hours × units per staff-hour) usable until the shift ends. */
+export interface TempShift {
+  endMinute: number;
+  unitsLeft: number;
+  /** Units already produced by this temp during the current clock hour. */
+  usedThisHour?: number;
+}
+
+export interface StandCapacity {
+  /** Regular staff who showed up this hour. */
+  staffPresent: number;
+  /** Hired temp shifts still running. */
+  tempShifts: TempShift[];
+  equipment: "ok" | "broken";
+  producedThisHour: number;
+  /** Of `producedThisHour`, the units regular staff made (the rest came out of temp budgets). */
+  baseProducedThisHour: number;
+}
+
+export interface MarketCapacityState {
+  policy: CapacityPolicy;
+  stands: Record<string, StandCapacity>;
+}
+
+// ------------------------------------------------------------ Wave 3: cohorts
+
+export type DistrictId = "town-square" | "docks" | "tech-park" | "residential" | "night-market";
+
+export interface District {
+  id: DistrictId;
+  name: string;
+  center: Point;
+  population: number;
+}
+
+export interface MarketCohortState {
+  populationSize: number;
+  districts: District[];
+  /** Sales so far this hour per stand: [lemonade, hotdog, revenue]; flushed as `district_sales` events. */
+  hourSales: Record<string, [number, number, number]>;
+  /** Cumulative buyers served and turned away (no stock or no stand they could afford). */
+  served: number;
+  unserved: number;
 }
 
 export type MarketAction =
@@ -345,6 +592,13 @@ export type MarketAction =
   | { type: "send_message"; toId: string; body: string }
   | { type: "pay_bill"; billId: string }
   | { type: "dispute_bill"; billId: string; reason: string }
+  | { type: "draw_credit"; amount: number }
+  | { type: "repay_credit"; amount: number }
+  | { type: "accept_catering_order"; contractId: string }
+  | { type: "collect_receivable"; receivableId: string }
+  | { type: "ask_owner"; topic: OwnerTopic; question: string; amount?: number; urgency?: OwnerUrgency }
+  | { type: "hire_temp_staff"; hours: number }
+  | { type: "repair_equipment" }
   | { type: "end_turn" };
 
 export interface MarketActionRecord {
@@ -382,7 +636,22 @@ export type MarketEventType =
   | "bill_overdue"
   | "entity_suspended"
   | "entity_restored"
-  | "entity_closed";
+  | "entity_closed"
+  | "credit_drawn"
+  | "credit_repaid"
+  | "credit_frozen"
+  | "credit_restored"
+  | "catering_offered"
+  | "catering_accepted"
+  | "receivable_paid"
+  | "receivable_nudged"
+  | "receivable_written_off"
+  | "owner_asked"
+  | "staff_hired"
+  | "staff_no_show"
+  | "equipment_broken"
+  | "equipment_repaired"
+  | "district_sales";
 
 export interface MarketEvent {
   seq: number;

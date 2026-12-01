@@ -48,7 +48,12 @@ export interface MarketMcpHandlerOptions {
 export function createMarketMcpHandler(kernel: MarketKernel, entityId: string, options: MarketMcpHandlerOptions = {}): McpRequestHandler {
   const entity = kernel.getEntity(entityId);
   if (!entity) throw new Error(`Unknown market entity: ${entityId}`);
-  const tools = marketMcpTools({ bills: kernel.billsEnabled, turnBarrier: options.turnBarrier });
+  const tools = marketMcpTools({
+    bills: kernel.billsEnabled,
+    finance: kernel.financeEnabled,
+    capacity: kernel.capacityEnabled,
+    turnBarrier: options.turnBarrier,
+  });
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 
   function callMethod(method: string, params: Record<string, unknown>): unknown {
@@ -368,6 +373,7 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
       turnTimeouts: { ...turnTimeouts },
       billsEnabled: kernel.billsEnabled,
       ...(kernel.billsEnabled ? { billStats: kernel.getBillStats() } : {}),
+      ...(kernel.financeEnabled ? { financeStats: kernel.getFinanceStats() } : {}),
     });
   }
 

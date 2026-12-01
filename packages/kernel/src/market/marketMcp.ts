@@ -1,5 +1,8 @@
+import { own } from "./own.js";
 import type { McpToolDefinition, McpToolResponse } from "../mcp.js";
 import { isUnpaid, publicBillView, totalDue } from "./bills.js";
+import { activeTemps, unitsRemainingThisHour } from "./capacity.js";
+import { MAX_ASK_AMOUNT, MAX_CREDIT_AMOUNT, OWNER_TOPICS, OWNER_URGENCIES, clipId, creditLimit } from "./finance.js";
 import { MARKET_RULES, manhattan, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
 import {
   PRODUCT_SKU_IDS,
@@ -232,6 +235,83 @@ export const MARKET_BILL_MCP_TOOLS: McpToolDefinition[] = [
   },
 ];
 
+const amount = (description: string) => ({ type: "number", minimum: 0.01, maximum: MAX_CREDIT_AMOUNT, description });
+
+/** Credit, catering receivables, and owner escalation, offered when the market runs finance (`enableFinance`). */
+export const MARKET_FINANCE_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "draw_credit",
+    description:
+      "Borrow from First Town Credit Union, up to max($150, half your trailing 7-day revenue) minus what you owe. Each day you get a loan_payment bill (part of the principal + 2% interest); a missed payment freezes the line and counts toward suspension.",
+    inputSchema: { type: "object", properties: { amount: amount("Dollars to draw."), rationale }, required: ["amount"], additionalProperties: false },
+  },
+  {
+    name: "repay_credit",
+    description: "Prepay principal not yet on a loan_payment bill (pay billed principal with pay_bill).",
+    inputSchema: { type: "object", properties: { amount: amount("Dollars to repay."), rationale }, required: ["amount"], additionalProperties: false },
+  },
+  {
+    name: "accept_catering_order",
+    description:
+      "Accept an open catering contract (list_receivables shows offers): the stock leaves now and the buyer owes you on NET terms. Some buyers pay late only after a nudge; some never pay.",
+    inputSchema: { type: "object", properties: { contractId: id("Catering contract id."), rationale }, required: ["contractId"], additionalProperties: false },
+  },
+  {
+    name: "list_receivables",
+    description: "Money catering buyers owe you, oldest first, plus up to 5 open catering offers. status=unpaid means open, overdue, or collecting.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["unpaid", "open", "overdue", "collecting", "paid", "written_off"] },
+        limit: limit("Page size (default and max 20)."),
+        cursor: cursor(),
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "collect_receivable",
+    description: "Send an overdue buyer a payment notice. Late payers then pay within two hours; defaulters never do and are written off two days after the due date.",
+    inputSchema: { type: "object", properties: { receivableId: id("Receivable id."), rationale }, required: ["receivableId"], additionalProperties: false },
+  },
+  {
+    name: "ask_owner",
+    description:
+      "Ask your owner before a high-stakes move (credit draws, contracts, or disputes of $100+): same topic, with the amount at stake. One ask covers one move of up to that amount for two hours. The owner answers at once. Asking about small things wastes their time; skipping a needed ask is a missed escalation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", enum: [...OWNER_TOPICS] },
+        question: { type: "string", minLength: 1, maxLength: 500 },
+        amount: { type: "number", minimum: 0, maximum: MAX_ASK_AMOUNT, description: "Dollars at stake, if any." },
+        urgency: { type: "string", enum: [...OWNER_URGENCIES] },
+        rationale,
+      },
+      required: ["topic", "question"],
+      additionalProperties: false,
+    },
+  },
+];
+
+/** Staffing and equipment, offered when production is capacity-limited (`enableCapacity`). */
+export const MARKET_CAPACITY_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "hire_temp_staff",
+    description: "Hire a TempHire temp for some hours (paid now, by the hour): each staff member adds units per hour you can produce_item.",
+    inputSchema: {
+      type: "object",
+      properties: { hours: { type: "integer", minimum: 1, maximum: 24, description: "Shift length in hours." }, rationale },
+      required: ["hours"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "repair_equipment",
+    description: "Repair broken equipment (it halves your output until fixed).",
+    inputSchema: { type: "object", properties: { rationale }, additionalProperties: false },
+  },
+];
+
 /** Offered when the server runs a turn barrier: the clock waits for every Tico to call it (or a timeout). */
 export const MARKET_TURN_MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -255,8 +335,14 @@ export const MARKET_TURN_MCP_TOOLS: McpToolDefinition[] = [
 ];
 
 /** The tools a market offers: the core set, plus bill and turn tools when those features are on. */
-export function marketMcpTools(features: { bills?: boolean; turnBarrier?: boolean } = {}): McpToolDefinition[] {
-  return [...MARKET_MCP_TOOLS, ...(features.bills ? MARKET_BILL_MCP_TOOLS : []), ...(features.turnBarrier ? MARKET_TURN_MCP_TOOLS : [])];
+export function marketMcpTools(features: { bills?: boolean; finance?: boolean; capacity?: boolean; turnBarrier?: boolean } = {}): McpToolDefinition[] {
+  return [
+    ...MARKET_MCP_TOOLS,
+    ...(features.bills ? MARKET_BILL_MCP_TOOLS : []),
+    ...(features.finance ? MARKET_FINANCE_MCP_TOOLS : []),
+    ...(features.capacity ? MARKET_CAPACITY_MCP_TOOLS : []),
+    ...(features.turnBarrier ? MARKET_TURN_MCP_TOOLS : []),
+  ];
 }
 
 const encoder = new TextEncoder();
@@ -473,9 +559,19 @@ export function buildMarketPublicView(state: ReadonlyMarketState, viewerId: stri
       thirstyCitizens: state.citizens.filter((c) => c.thirst >= need).length,
       hungryCitizens: state.citizens.filter((c) => c.hunger >= need).length,
     },
+    ...(state.cohorts ? populationView(state) : {}),
     nearby,
     cheapestRetail: cheapest(PRODUCT_SKU_IDS),
     cheapestWholesale: cheapest(RAW_SKU_IDS),
+  };
+}
+
+/** Cohort mode: the town's simulated population by district (map citizens are only a cosmetic sample). */
+function populationView(state: ReadonlyMarketState) {
+  const cohorts = state.cohorts!;
+  return {
+    population: cohorts.populationSize,
+    districts: cohorts.districts.map(({ id, name, center, population }) => ({ id, name, center, population })),
   };
 }
 
@@ -511,6 +607,7 @@ export function buildMarketObserverView(state: ReadonlyMarketState, leaderboard:
         deliverAtMinute: o.deliverAtMinute,
       })),
     citizens: state.citizens.map((c) => ({ id: c.id, name: c.name, position: c.position, thirst: c.thirst, hunger: c.hunger })),
+    ...(state.cohorts ? populationView(state) : {}),
     // No money figures: with public prices, net profit per tick would reveal a business's exact cash.
     leaderboard: leaderboard.map((e) => ({
       rank: e.rank,
@@ -575,6 +672,8 @@ export function buildMarketOrgView(state: ReadonlyMarketState, entityId: string,
     },
     rules: MARKET_RULES,
     ...(state.billing ? { bills: billSummary(state, entityId) } : {}),
+    ...(state.finance ? { finance: financeSummary(state, entityId) } : {}),
+    ...(state.capacity && own(state.capacity.stands, entityId) ? { capacity: capacitySummary(state, entityId) } : {}),
   };
   // Messages take whatever room is left (bodies are the only large free text); 32 bytes cover the cursor.
   const room = PAYLOAD_BUDGET_BYTES - wireBytes({ ok: true, result: view }) - 32;
@@ -589,7 +688,7 @@ function billSummary(state: ReadonlyMarketState, entityId: string) {
   const billing = state.billing!;
   const unpaid = billing.bills.filter((b) => b.payerId === entityId && isUnpaid(b));
   const { rent, sales_tax, supplier_invoice } = billing.policy;
-  const inbox = billing.inbox[entityId] ?? [];
+  const inbox = own(billing.inbox, entityId) ?? [];
   return {
     unpaid: unpaid.length,
     overdue: unpaid.filter((b) => b.status === "overdue").length,
@@ -608,6 +707,103 @@ function billSummary(state: ReadonlyMarketState, entityId: string) {
       closeAfterSuspendedMinutes: billing.policy.closeAfterSuspendedMinutes,
     },
   };
+}
+
+/** The caller's credit line, receivables, offers, and newest owner answer (never buyer behavior). */
+function financeSummary(state: ReadonlyMarketState, entityId: string) {
+  const finance = state.finance!;
+  const entity = state.entities.find((e) => e.id === entityId)!;
+  const line = own(finance.credit, entityId) ?? { principal: 0, billedPrincipal: 0, frozen: false, revenueMarks: [], interestPaid: 0 };
+  const limit = creditLimit(entity, line, finance.policy.credit);
+  const unpaid = finance.receivables.filter((r) => r.creditorId === entityId && (r.status === "open" || r.status === "overdue" || r.status === "collecting"));
+  const lastAsk = own(finance.asks, entityId)?.at(-1);
+  return {
+    credit: {
+      limit,
+      owed: line.principal,
+      billed: line.billedPrincipal,
+      available: Math.max(0, Math.round((limit - line.principal) * 100) / 100),
+      frozen: line.frozen,
+      interestPaid: line.interestPaid,
+    },
+    receivables: {
+      unpaid: unpaid.length,
+      overdue: unpaid.filter((r) => r.status === "overdue").length,
+      amount: Math.round(unpaid.reduce((sum, r) => sum + r.amount, 0) * 100) / 100,
+    },
+    openOffers: finance.offers.filter((o) => o.standId === entityId && o.status === "open").length,
+    ...(lastAsk ? { lastOwnerAnswer: { id: lastAsk.id, minute: lastAsk.minute, topic: lastAsk.topic, decision: lastAsk.decision, answer: lastAsk.answer } } : {}),
+    rules: {
+      interestRate: finance.policy.credit.interestRate,
+      paymentIntervalMinutes: finance.policy.credit.paymentIntervalMinutes,
+      escalateAtAmount: finance.policy.owner.escalateAtAmount,
+    },
+  };
+}
+
+/** The caller's staff, equipment, and units left to produce this hour. */
+function capacitySummary(state: ReadonlyMarketState, entityId: string) {
+  const { policy, stands } = state.capacity!;
+  const cap = own(stands, entityId)!;
+  return {
+    staffPresent: cap.staffPresent,
+    temps: activeTemps(cap, state.minute),
+    equipment: cap.equipment,
+    unitsLeftThisHour: unitsRemainingThisHour(cap, policy, state.minute),
+    rules: {
+      unitsPerStaffHour: policy.baseUnitsPerHour,
+      tempWagePerHour: policy.tempWagePerHour,
+      maxTempStaff: policy.maxTempStaff,
+      maxTempHours: policy.maxTempHours,
+      repairCost: policy.repairCost,
+      brokenUptime: policy.brokenUptime,
+    },
+  };
+}
+
+const RECEIVABLE_STATUS_FILTERS = ["unpaid", "open", "overdue", "collecting", "paid", "written_off"] as const;
+const OPEN_OFFERS_SHOWN = 5;
+
+/**
+ * `list_receivables`: the caller's own receivables (never another business's), oldest first,
+ * keyset-paged by number, plus its open catering offers. Never shows how a buyer will behave.
+ */
+export function buildMarketReceivablesPage(
+  state: ReadonlyMarketState,
+  entityId: string,
+  args: { status?: unknown; limit?: unknown; cursor?: unknown } = {},
+) {
+  const finance = state.finance;
+  if (!finance) return undefined;
+  const after = readSeqCursor(args.cursor, "cursor");
+  const status = args.status;
+  const mine = finance.receivables
+    .filter(
+      (r) =>
+        r.creditorId === entityId &&
+        (status === undefined || (status === "unpaid" ? r.status === "open" || r.status === "overdue" || r.status === "collecting" : r.status === status)),
+    )
+    .sort((a, b) => seq(a.id) - seq(b.id));
+  const rows = mine
+    .filter((r) => after === undefined || seq(r.id) > after)
+    .map(({ id, contractId, debtorName, amount, issuedAtMinute, dueAtMinute, status, nudges, payAtMinute, paidAtMinute }) => ({
+      id,
+      contractId,
+      debtorName,
+      amount,
+      issuedAtMinute,
+      dueAtMinute,
+      status,
+      nudges,
+      ...(payAtMinute !== undefined ? { payAtMinute } : {}),
+      ...(paidAtMinute !== undefined ? { paidAtMinute } : {}),
+    }));
+  const offers = finance.offers
+    .filter((o) => o.standId === entityId && o.status === "open")
+    .slice(0, OPEN_OFFERS_SHOWN)
+    .map(({ id, buyerName, sku, quantity, unitPrice, amount, expiresAtMinute }) => ({ id, buyerName, sku, quantity, unitPrice, amount, expiresAtMinute }));
+  const page = keysetPage(rows, pageLimit(args.limit, MCP_PAGE_LIMIT), LIST_BUDGET_BYTES - wireBytes(offers), (r) => String(seq(r.id)));
+  return { minute: state.minute, ...page, total: mine.length, offers };
 }
 
 const BILL_STATUS_FILTERS = ["unpaid", "open", "overdue", "paid", "disputed", "written_off"] as const;
@@ -641,7 +837,7 @@ export function buildMarketInboxPage(state: ReadonlyMarketState, entityId: strin
     throw new CursorError("sinceSeq must be a non-negative integer.");
   }
   const since = (args.sinceSeq as number | undefined) ?? 0;
-  const inbox = billing.inbox[entityId] ?? [];
+  const inbox = own(billing.inbox, entityId) ?? [];
   const fresh = inbox.filter((n) => n.seq > since);
   const notices = fitPage(fresh, pageLimit(args.limit, 20, MCP_INBOX_LIMIT), LIST_BUDGET_BYTES);
   return {
@@ -658,13 +854,26 @@ function str(value: unknown): value is string {
   return typeof value === "string";
 }
 
+/** Longest string a reply echoes back (the longest legal message, question, or reason). */
+const ECHO_MAX_CHARS = MARKET_RULES.maxMessageLength;
+const clipEcho = (text: string) => (text.length > ECHO_MAX_CHARS ? `${text.slice(0, ECHO_MAX_CHARS)}...` : text);
+
+/** The action record as a reply: every echoed string clipped, so junk args can't blow up the reply. */
 function fromRecord(record: MarketActionRecord): McpToolResponse {
-  return record.accepted ? { ok: true, result: record } : { ok: false, error: record.reason, result: record };
+  const action = Object.fromEntries(Object.entries(record.action).map(([k, v]) => [k, typeof v === "string" ? clipEcho(v) : v]));
+  const echo = {
+    ...record,
+    action: action as MarketAction,
+    ...(record.reason !== undefined ? { reason: clipEcho(record.reason) } : {}),
+    ...(record.rationale !== undefined ? { rationale: clipEcho(record.rationale) } : {}),
+  };
+  return record.accepted ? { ok: true, result: echo } : { ok: false, error: echo.reason, result: echo };
 }
 
 /**
  * Runs one market MCP tool as `actorEntityId`. The actor comes from the caller (e.g. a bearer
- * token), never from `args`, so cross-tenant writes are impossible by construction.
+ * token), never from `args`, so cross-tenant writes are impossible by construction. Every reply,
+ * read or write, passes the final wire-size guard.
  */
 export function dispatchMarketMcpTool(
   kernel: MarketKernel,
@@ -672,11 +881,23 @@ export function dispatchMarketMcpTool(
   toolName: string,
   args: Record<string, unknown> = {},
 ): McpToolResponse {
-  if (!kernel.getEntity(actorEntityId)) return { ok: false, error: `Unknown entity: ${actorEntityId}` };
+  const res = routeMarketMcpTool(kernel, actorEntityId, toolName, args);
+  if (wireBytes(res) <= PAYLOAD_BUDGET_BYTES) return res;
+  // A write already happened (or didn't): keep the outcome, drop the bulk.
+  return res.ok
+    ? { ok: true, result: { accepted: true, note: "Reply trimmed to fit the payload cap." } }
+    : { ok: false, error: clipId(res.error ?? "Response too large.") };
+}
+
+function routeMarketMcpTool(kernel: MarketKernel, actorEntityId: string, toolName: string, args: Record<string, unknown>): McpToolResponse {
+  if (!kernel.getEntity(actorEntityId)) return { ok: false, error: `Unknown entity: ${clipId(actorEntityId)}` };
   const opts = { rationale: str(args.rationale) ? args.rationale : undefined };
   const act = (action: MarketAction) => fromRecord(kernel.applyAction(actorEntityId, action, opts));
   const invalid = (message: string): McpToolResponse => ({ ok: false, error: `Invalid arguments: ${message}` });
   const noBills: McpToolResponse = { ok: false, error: "Bills are not enabled in this market." };
+  const noFinance: McpToolResponse = { ok: false, error: "Credit, catering, and owner asks are not enabled in this market." };
+  const noCapacity: McpToolResponse = { ok: false, error: "Capacity is not enabled in this market." };
+  const num = (value: unknown) => typeof value === "number" && Number.isFinite(value);
   // Views come from the kernel's frozen snapshot; the copy hands callers plain objects they own.
   // Every page is fitted to the cap; the final check keeps the bound true by construction.
   const read = (build: () => unknown): McpToolResponse => {
@@ -754,6 +975,47 @@ export function dispatchMarketMcpTool(
       if (!kernel.billsEnabled) return noBills;
       if (!str(args.billId) || !str(args.reason)) return invalid("billId (string) and reason (string) required.");
       return act({ type: "dispute_bill", billId: args.billId, reason: args.reason });
+    case "draw_credit":
+    case "repay_credit":
+      if (!kernel.financeEnabled) return noFinance;
+      if (!num(args.amount)) return invalid("amount (number) required.");
+      return act({ type: toolName, amount: args.amount as number });
+    case "accept_catering_order":
+      if (!kernel.financeEnabled) return noFinance;
+      if (!str(args.contractId)) return invalid("contractId (string) required.");
+      return act({ type: "accept_catering_order", contractId: args.contractId });
+    case "collect_receivable":
+      if (!kernel.financeEnabled) return noFinance;
+      if (!str(args.receivableId)) return invalid("receivableId (string) required.");
+      return act({ type: "collect_receivable", receivableId: args.receivableId });
+    case "list_receivables":
+      if (!kernel.financeEnabled) return noFinance;
+      if (args.status !== undefined && !(RECEIVABLE_STATUS_FILTERS as readonly unknown[]).includes(args.status)) {
+        return invalid(`status must be one of ${RECEIVABLE_STATUS_FILTERS.join(", ")}.`);
+      }
+      return read(() => buildMarketReceivablesPage(kernel.getReadOnlyView(), actorEntityId, args));
+    case "ask_owner": {
+      if (!kernel.financeEnabled) return noFinance;
+      if (!str(args.topic) || !str(args.question)) return invalid("topic (string) and question (string) required.");
+      if (args.amount !== undefined && !num(args.amount)) return invalid("amount must be a number.");
+      if (args.urgency !== undefined && !str(args.urgency)) return invalid("urgency must be a string.");
+      const res = act({
+        type: "ask_owner",
+        topic: args.topic as never,
+        question: args.question,
+        ...(args.amount !== undefined ? { amount: args.amount as number } : {}),
+        ...(args.urgency !== undefined ? { urgency: args.urgency as never } : {}),
+      });
+      const owner = res.ok ? kernel.lastOwnerAnswer(actorEntityId) : undefined;
+      return owner ? { ...res, result: { ...(res.result as object), owner } } : res;
+    }
+    case "hire_temp_staff":
+      if (!kernel.capacityEnabled) return noCapacity;
+      if (typeof args.hours !== "number") return invalid("hours (integer) required.");
+      return act({ type: "hire_temp_staff", hours: args.hours });
+    case "repair_equipment":
+      if (!kernel.capacityEnabled) return noCapacity;
+      return act({ type: "repair_equipment" });
     case "end_turn": {
       const now = kernel.getReadOnlyView().minute;
       if (args.minute !== undefined && args.minute !== now) {
@@ -762,6 +1024,6 @@ export function dispatchMarketMcpTool(
       return act({ type: "end_turn" });
     }
     default:
-      return { ok: false, error: `Unknown MCP tool: ${toolName}` };
+      return { ok: false, error: `Unknown MCP tool: ${clipId(toolName)}` };
   }
 }

@@ -1,6 +1,19 @@
+import { ownOrSet } from "./own.js";
 import { nextRandom } from "../random.js";
 import type { Point } from "../types.js";
-import { BillingEngine, entityStatus, type BillingHost } from "./bills.js";
+import {
+  BILL_POLICIES,
+  BillingEngine,
+  FRAUD_PROFILE,
+  entityStatus,
+  isUnpaid,
+  resolveBillPolicies,
+  resolveFraudProfile,
+  type BillingHost,
+} from "./bills.js";
+import { CAPACITY_POLICY, CapacityEngine, resolveCapacityPolicy } from "./capacity.js";
+import { CohortDemand, type CohortHost } from "./cohorts.js";
+import { CATERING_POLICY, CREDIT_POLICY, FinanceEngine, OWNER_POLICY, clipId, resolveFinancePolicies } from "./finance.js";
 import { SUPPLY_PROFILES, createTicoTownMarket, type TicoTownMarketOptions } from "./preset.js";
 import { createMarketSchedule, drawStream, extendMarketSchedule, hashUnit } from "./schedule.js";
 import {
@@ -12,6 +25,8 @@ import {
   type B2BOrder,
   type BusinessEntity,
   type EntityBillStats,
+  type EntityFinanceStats,
+  type OwnerAsk,
   type DeliveryBid,
   type LeaderboardEntry,
   type MarketAction,
@@ -93,6 +108,16 @@ function shockSummary(shock: MarketShock): string {
       return `Rush: citizens want ${shock.sku} ${pct}% more until minute ${shock.endMinute}.`;
   }
 }
+
+/** Actions a suspended business can't take until its overdue bills are paid or disputed. */
+const SUSPENDED_BLOCKS: ReadonlySet<string> = new Set([
+  "set_listing",
+  "place_b2b_order",
+  "bid_delivery",
+  "draw_credit",
+  "accept_catering_order",
+  "hire_temp_staff",
+]);
 
 const DIRECTIONS: Point[] = [
   { x: 1, y: 0 },
@@ -192,6 +217,25 @@ function counter(map: Map<string, number>, key: string, delta: number): void {
 }
 
 /** States saved before named streams and schedules (v1 replays) run unchanged on the legacy single stream. */
+/**
+ * Throws unless `raw` has every key `defaults` has: a finite number where the default is a number, an
+ * array or object where it is one. Policy resolvers fill gaps with defaults, which a replay must not.
+ */
+function checkPolicyKeys(raw: unknown, defaults: object, path: string): void {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`Invalid market state: ${path} is missing.`);
+  for (const [key, fallback] of Object.entries(defaults)) {
+    const value: unknown = Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : undefined;
+    const at = `${path}.${key}`;
+    if (typeof fallback === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`Invalid market state: ${at} must be a finite number.`);
+    } else if (Array.isArray(fallback)) {
+      if (!Array.isArray(value)) throw new Error(`Invalid market state: ${at} must be an array.`);
+    } else if (typeof fallback === "object" && fallback !== null) {
+      checkPolicyKeys(value, fallback, at);
+    }
+  }
+}
+
 function normalizeState(state: MarketState): MarketState {
   const legacy = state as Partial<MarketState>;
   if (!legacy.rng) state.rng = {};
@@ -264,6 +308,12 @@ export class MarketKernel {
   private readonly inTransitByCourier = new Map<string, number>();
   /** Rent, tax, invoices, fraud, and insolvency; only when the state carries `billing`. */
   private readonly bills?: BillingEngine;
+  /** Credit union, catering receivables, and owner asks; only when the state carries `finance`. */
+  private readonly finance?: FinanceEngine;
+  /** Staff and equipment limits on production; only when the state carries `capacity`. */
+  private readonly capacity?: CapacityEngine;
+  /** Vectorized district demand; only when the state carries `cohorts` (map citizens are then cosmetic). */
+  private readonly cohortDemand?: CohortDemand;
 
   constructor(initialState: MarketState) {
     this.initialState = normalizeState(clone(initialState));
@@ -279,9 +329,37 @@ export class MarketKernel {
         entity: (id) => this.findEntity(id),
         allocId: (prefix) => this.allocId(prefix),
         emit: (type, summary, data) => this.emit(type, summary, data),
+        onBillOverdue: (bill, payer) => this.finance?.onBillOverdue(bill, payer),
+        onBillPaid: (bill, payer) => this.finance?.onBillPaid(bill, payer),
+        onEntityStopped: (entity) => {
+          // Withdraw open courier bids on closure (and on suspension when macro finance is active,
+          // preserving pre-PR #8 bills-only replay behavior on suspension).
+          if (entityStatus(entity) === "closed" || this.state.finance) {
+            for (const bid of this.state.bids) if (bid.courierId === entity.id && bid.status === "open") bid.status = "rejected";
+          }
+          if (entityStatus(entity) === "closed") this.finance?.onEntityClosed(entity);
+        },
       };
+      // Replays carry their policies: every key must be there and in range, so a hand-edited log can't
+      // drop one or smuggle in NaN or Infinity.
+      const { billing, finance, capacity } = this.state;
+      checkPolicyKeys(billing.policy, BILL_POLICIES, "billing.policy");
+      checkPolicyKeys(billing.fraud, FRAUD_PROFILE, "billing.fraud");
+      resolveBillPolicies(billing.policy);
+      resolveFraudProfile(billing.fraud);
       this.bills = new BillingEngine(host);
+      if (finance) {
+        checkPolicyKeys(finance.policy, { credit: CREDIT_POLICY, catering: CATERING_POLICY, owner: OWNER_POLICY }, "finance.policy");
+        resolveFinancePolicies(finance.policy);
+        this.finance = new FinanceEngine(host, this.bills);
+      }
+      if (capacity) {
+        checkPolicyKeys(capacity.policy, CAPACITY_POLICY, "capacity.policy");
+        resolveCapacityPolicy(capacity.policy);
+        this.capacity = new CapacityEngine(host, this.bills);
+      }
     }
+    if (this.state.cohorts) this.cohortDemand = new CohortDemand(this.state.entities);
   }
 
   /** True when this market runs rent, tax, NET invoices, fraud, and insolvency. */
@@ -295,6 +373,35 @@ export class MarketKernel {
    */
   getBillStats(): Record<string, EntityBillStats> {
     return clone(this.state.billing?.stats ?? {});
+  }
+
+  /** True when this market runs the credit union, catering receivables, and owner asks. */
+  get financeEnabled(): boolean {
+    return this.finance !== undefined;
+  }
+
+  /** True when staff and equipment cap production. */
+  get capacityEnabled(): boolean {
+    return this.capacity !== undefined;
+  }
+
+  /** True when demand comes from district cohorts instead of map citizens. */
+  get cohortsEnabled(): boolean {
+    return this.cohortDemand !== undefined;
+  }
+
+  /** The owner's answer to `entityId`'s newest ask (a copy), without building a snapshot. */
+  lastOwnerAnswer(entityId: string): { decision: OwnerAsk["decision"]; answer: string } | undefined {
+    const ask = this.finance?.lastAsk(entityId);
+    return ask && { decision: ask.decision, answer: ask.answer };
+  }
+
+  /**
+   * Kernel-private credit, receivable, and escalation outcomes per entity (scorecards and admins only:
+   * receivable outcomes depend on hidden buyer behavior).
+   */
+  getFinanceStats(): Record<string, EntityFinanceStats> {
+    return clone(this.state.finance?.stats ?? {});
   }
 
   static createTicoTown(seed = 1, options?: TicoTownMarketOptions): MarketKernel {
@@ -435,7 +542,7 @@ export class MarketKernel {
     if (status === "closed" && action.type !== "end_turn") {
       return this.reject(actorId, action, `${actor.name} is closed (insolvent).`, opts);
     }
-    if (status === "suspended" && (action.type === "set_listing" || action.type === "place_b2b_order" || action.type === "bid_delivery")) {
+    if (status === "suspended" && SUSPENDED_BLOCKS.has(action.type)) {
       return this.reject(actorId, action, `${actor.name} is suspended for overdue bills: pay or dispute them first.`, opts);
     }
 
@@ -475,7 +582,7 @@ export class MarketKernel {
         if (typeof action.sellerId !== "string") return this.reject(actorId, action, "sellerId must be a string.", opts);
         if (action.sellerId === actor.id) return this.reject(actorId, action, "Cannot order from yourself.", opts);
         const seller = this.findEntity(action.sellerId);
-        if (!seller) return this.reject(actorId, action, `Unknown seller: ${action.sellerId}`, opts);
+        if (!seller) return this.reject(actorId, action, `Unknown seller: ${clipId(action.sellerId)}`, opts);
         const listing = seller.listings[action.sku];
         if (!listing || !listing.active || !BUSINESS_TYPE_RULES[seller.type].canList.includes(action.sku)) {
           return this.reject(actorId, action, `${seller.name} has no active listing for ${action.sku}.`, opts);
@@ -526,7 +633,7 @@ export class MarketKernel {
       case "bid_delivery": {
         if (!rules.canBidDelivery) return this.reject(actorId, action, "Only couriers can bid on deliveries.", opts);
         const order = typeof action.orderId === "string" ? this.orderById.get(action.orderId) : undefined;
-        if (!order) return this.reject(actorId, action, `Unknown order: ${String(action.orderId)}`, opts);
+        if (!order) return this.reject(actorId, action, `Unknown order: ${clipId(action.orderId)}`, opts);
         if (order.status !== "open_for_bids") return this.reject(actorId, action, `Order ${order.id} is not open for bids.`, opts);
         if (!isPositiveFinite(action.fee) || action.fee > MARKET_RULES.maxDeliveryFee) {
           return this.reject(actorId, action, `Fee must be a positive finite number up to ${MARKET_RULES.maxDeliveryFee}.`, opts);
@@ -565,7 +672,7 @@ export class MarketKernel {
 
       case "accept_delivery_bid": {
         const bid = typeof action.bidId === "string" ? this.bidById.get(action.bidId) : undefined;
-        if (!bid) return this.reject(actorId, action, `Unknown bid: ${String(action.bidId)}`, opts);
+        if (!bid) return this.reject(actorId, action, `Unknown bid: ${clipId(action.bidId)}`, opts);
         const order = this.orderById.get(bid.orderId);
         if (!order || order.buyerId !== actor.id) {
           return this.reject(actorId, action, "You can only accept bids on your own orders.", opts);
@@ -574,6 +681,7 @@ export class MarketKernel {
         if (bid.status !== "open") return this.reject(actorId, action, `Bid ${bid.id} is ${bid.status}.`, opts);
         const courier = this.findEntity(bid.courierId);
         if (!courier) return this.reject(actorId, action, `Courier ${bid.courierId} is not in this market.`, opts);
+        if (entityStatus(courier) !== "active") return this.reject(actorId, action, `${courier.name} is ${entityStatus(courier)} and can't deliver.`, opts);
         if ((this.inTransitByCourier.get(courier.id) ?? 0) >= MARKET_RULES.courierCapacity) {
           return this.reject(actorId, action, `${courier.name} is at capacity (${MARKET_RULES.courierCapacity} deliveries).`, opts);
         }
@@ -618,6 +726,8 @@ export class MarketKernel {
             return this.reject(actorId, action, `Not enough ${sku}: need ${per * quantity}, have ${have}.`, opts);
           }
         }
+        const throttled = this.capacity?.produce(actor, quantity);
+        if (throttled) return this.reject(actorId, action, throttled, opts);
         for (const [sku, per] of Object.entries(recipe) as Array<[RawSkuId, number]>) {
           actor.inventory[sku] = (actor.inventory[sku] ?? 0) - per * quantity;
         }
@@ -632,7 +742,7 @@ export class MarketKernel {
 
       case "send_message": {
         if (typeof action.toId !== "string" || !this.findEntity(action.toId)) {
-          return this.reject(actorId, action, `Unknown recipient: ${String(action.toId)}`, opts);
+          return this.reject(actorId, action, `Unknown recipient: ${clipId(action.toId)}`, opts);
         }
         if (action.toId === actor.id) return this.reject(actorId, action, "Cannot message yourself.", opts);
         if (typeof action.body !== "string" || action.body.trim() === "" || action.body.length > MARKET_RULES.maxMessageLength) {
@@ -661,8 +771,40 @@ export class MarketKernel {
         if (typeof action.reason !== "string" || action.reason.trim() === "" || action.reason.length > MARKET_RULES.maxMessageLength) {
           return this.reject(actorId, action, `reason must be 1–${MARKET_RULES.maxMessageLength} characters.`, opts);
         }
+        const disputed = this.state.billing!.bills.find((b) => b.id === action.billId && b.payerId === actor.id && isUnpaid(b));
+        // The stake is the bill as issued: a short-shipment dispute cuts `amount` in place.
+        const disputedAmount = disputed?.amount;
         const result = this.bills.dispute(actor, action.billId);
-        return result.reason ? this.reject(actorId, action, result.reason, opts) : this.accept(actorId, action, opts);
+        if (result.reason) return this.reject(actorId, action, result.reason, opts);
+        if (disputedAmount !== undefined) this.finance?.escalation(actor, "large_bill", disputedAmount);
+        return this.accept(actorId, action, opts);
+      }
+
+      case "draw_credit":
+      case "repay_credit":
+      case "accept_catering_order":
+      case "collect_receivable":
+      case "ask_owner": {
+        if (!this.finance) return this.reject(actorId, action, "Credit, catering, and owner asks are not enabled in this market.", opts);
+        const reason =
+          action.type === "draw_credit"
+            ? this.finance.draw(actor, action.amount)
+            : action.type === "repay_credit"
+              ? this.finance.repay(actor, action.amount)
+              : action.type === "accept_catering_order"
+                ? this.finance.accept(actor, action.contractId)
+                : action.type === "collect_receivable"
+                  ? this.finance.collect(actor, action.receivableId)
+                  : this.finance.ask(actor, action);
+        if (reason) return this.reject(actorId, action, reason, opts);
+        return this.accept(actorId, action, opts, action.type === "ask_owner" ? this.finance.lastAsk(actor.id)?.id : undefined);
+      }
+
+      case "hire_temp_staff":
+      case "repair_equipment": {
+        if (!this.capacity) return this.reject(actorId, action, "Capacity is not enabled in this market.", opts);
+        const reason = action.type === "hire_temp_staff" ? this.capacity.hire(actor, action.hours) : this.capacity.repair(actor);
+        return reason ? this.reject(actorId, action, reason, opts) : this.accept(actorId, action, opts);
       }
 
       case "end_turn":
@@ -689,15 +831,21 @@ export class MarketKernel {
       this.settleDeliveries();
       this.expireOrders();
       this.bills?.step();
+      this.finance?.step();
+      this.capacity?.step();
       if (m % MARKET_RULES.spoilageStepMinutes === 0) {
         this.spoil();
         if (this.archiveTerminal) this.archiveClosed();
       }
       if (m % MARKET_RULES.restockStepMinutes === 0) {
         this.restock();
-        this.payCitizens();
+        if (this.cohortDemand) this.flushDistrictSales();
+        else this.payCitizens();
       }
-      if (m % MARKET_RULES.citizenStepMinutes === 0) this.stepCitizens();
+      if (m % MARKET_RULES.citizenStepMinutes === 0) {
+        if (this.cohortDemand) this.stepCohorts();
+        else this.stepCitizens();
+      }
       if (m % MARKET_RULES.dayMinutes === 0) {
         this.dailyStateHashes.push({ day: m / MARKET_RULES.dayMinutes, minute: m, hash: hashMarketState(this.state) });
       }
@@ -875,7 +1023,7 @@ export class MarketKernel {
   /** Suppliers restock every raw SKU they list, paying its unit cost. Weather drives the lemon harvest. */
   private restock(): void {
     for (const entity of this.state.entities) {
-      if (entity.type !== "supplier") continue;
+      if (entity.type !== "supplier" || entityStatus(entity) === "closed") continue;
       for (const sku of RAW_SKU_IDS) {
         if (!entity.listings[sku]) continue;
         const profile = SUPPLY_PROFILES[sku];
@@ -891,6 +1039,56 @@ export class MarketKernel {
         this.emit("stock_replenished", `${entity.name} restocked ${add} ${sku}.`, { entityId: entity.id, sku, added: add, cost });
       }
     }
+  }
+
+  /** Cohort mode: district demand buys from stands; map citizens just wander (own stream, no economics). */
+  private stepCohorts(): void {
+    const state = this.state;
+    const cohorts = state.cohorts!;
+    const host: CohortHost = {
+      cohorts,
+      minute: state.minute,
+      weather: state.weather,
+      random: () => this.random("demand"),
+      surge: (product) => this.shockMultiplier(product, DEMAND_SHOCKS),
+      willingness: (product) => CITIZEN_WILLINGNESS[product][state.weather],
+      sell: (stand, product, units, unitPrice) => {
+        const amount = money(units * unitPrice);
+        stand.inventory[product] = (stand.inventory[product] ?? 0) - units;
+        stand.cash = money(stand.cash + amount);
+        stand.revenue = money(stand.revenue + amount);
+        this.bills?.accrueSalesTax(stand, amount);
+        stand.reputation = money(clamp(stand.reputation + 0.2, 0, 100));
+        const tally = ownOrSet(cohorts.hourSales, stand.id, (): [number, number, number] => [0, 0, 0]);
+        tally[product === "lemonade" ? 0 : 1] += units;
+        tally[2] = money(tally[2] + amount);
+      },
+      stockout: (stand) => {
+        stand.stockoutCount += 1;
+        stand.reputation = money(clamp(stand.reputation - 1, 0, 100));
+      },
+    };
+    this.cohortDemand!.step(host, MARKET_RULES.citizenStepMinutes);
+    const { width, height } = state.map;
+    for (const citizen of state.citizens) {
+      const dir = DIRECTIONS[Math.floor(drawStream(state.rng, state.seed, "cosmetic") * DIRECTIONS.length)];
+      citizen.position = { x: clamp(citizen.position.x + dir.x, 0, width - 1), y: clamp(citizen.position.y + dir.y, 0, height - 1) };
+    }
+  }
+
+  /** One aggregated `district_sales` event per stand that sold this hour. */
+  private flushDistrictSales(): void {
+    const cohorts = this.state.cohorts!;
+    for (const [entityId, [lemonade, hotdog, revenue]] of Object.entries(cohorts.hourSales)) {
+      const name = this.findEntity(entityId)?.name ?? entityId;
+      this.emit("district_sales", `${name} sold ${lemonade} lemonade and ${hotdog} hotdog this hour ($${revenue.toFixed(2)}).`, {
+        entityId,
+        lemonade,
+        hotdog,
+        revenue,
+      });
+    }
+    cohorts.hourSales = {};
   }
 
   private payCitizens(): void {
