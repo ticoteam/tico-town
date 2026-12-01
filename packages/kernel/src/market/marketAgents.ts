@@ -1,4 +1,5 @@
 import { MARKET_RULES, buildMarketIndex, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
+import { isUnpaid, salesTaxOwed, totalDue } from "./bills.js";
 import { SUPPLY_PROFILES } from "./preset.js";
 import {
   RAW_SKU_IDS,
@@ -8,6 +9,7 @@ import {
   type MarketIndex,
   type ProductSkuId,
   type RawSkuId,
+  type ReadonlyBill,
   type ReadonlyBusinessEntity,
   type ReadonlyMarketState,
   type SkuId,
@@ -38,7 +40,7 @@ export class ScriptedMarketSupplierAgent implements MarketAgent {
   decide(state: ReadonlyMarketState, index?: MarketIndex): MarketAgentDecision[] {
     if (state.minute === 0 || state.minute % 60 !== 0) return [];
     const self = (index ?? buildMarketIndex(state)).entity(this.entityId);
-    if (!self) return [];
+    if (!self || (self.status !== undefined && self.status !== "active")) return [];
     const decisions: MarketAgentDecision[] = [];
     for (const sku of RAW_SKU_IDS) {
       const listing = self.listings[sku];
@@ -66,6 +68,96 @@ export interface StandAgentOptions {
   targetStock?: Partial<Record<ProductSkuId, number>>;
   /** Weight on ETA minutes when comparing courier bids (fee + weight × eta). */
   etaWeight?: number;
+  /**
+   * How the stand handles bills (only matters when bills are on). `diligent` (default) matches every
+   * invoice against its own goods receipts, disputes fakes and short-shipped invoices, reserves cash for
+   * tax, rent, and payables, and pays genuine bills early. `naive` pays every bill it can, no questions asked.
+   */
+  billStrategy?: BillStrategy;
+}
+
+export type BillStrategy = "diligent" | "naive";
+
+interface BillPlan {
+  decisions: MarketAgentDecision[];
+  cash: number;
+  /** Cash to keep back for tax, rent, and bills due (diligent only). */
+  reserve: number;
+}
+
+/** Pays, disputes, and budgets for bills on behalf of a scripted stand. Never reads the kernel-private `genuine` flag. */
+function planBills(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cash: number, strategy: BillStrategy): BillPlan {
+  const billing = state.billing;
+  const decisions: MarketAgentDecision[] = [];
+  if (!billing) return { decisions, cash, reserve: 0 };
+  const mine = billing.bills.filter((b) => b.payerId === self.id);
+  const unpaid = mine
+    .filter(isUnpaid)
+    .sort((a, b) => (a.status === b.status ? 0 : a.status === "overdue" ? -1 : 1) || a.dueAtMinute - b.dueAtMinute || (a.id < b.id ? -1 : 1));
+
+  if (strategy === "naive") {
+    for (const bill of unpaid) {
+      const due = totalDue(bill);
+      if (due > cash) continue;
+      cash = round2(cash - due);
+      decisions.push({ action: { type: "pay_bill", billId: bill.id }, rationale: `Pay ${bill.issuerName}.` });
+    }
+    return { decisions, cash, reserve: 0 };
+  }
+
+  const receipts = new Map((billing.receipts[self.id] ?? []).map((r) => [r.orderId, r]));
+  // Orders an invoice has already been paid (or is being paid) for: a second invoice is a duplicate.
+  const claimed = new Set<string>();
+  for (const b of mine) if (b.kind === "supplier_invoice" && b.status === "paid" && b.refOrderId) claimed.add(b.refOrderId);
+  let reserve = 0;
+  const dispute = (bill: ReadonlyBill, reason: string) =>
+    decisions.push({ action: { type: "dispute_bill", billId: bill.id, reason }, rationale: reason });
+  for (const bill of unpaid) {
+    if (bill.kind === "supplier_invoice") {
+      const receipt = bill.refOrderId !== undefined ? receipts.get(bill.refOrderId) : undefined;
+      if (!receipt) {
+        dispute(bill, `No delivery of ${bill.refOrderId ?? "that order"} on record.`);
+        continue;
+      }
+      if (receipt.prepaid) {
+        dispute(bill, `${receipt.orderId} was prepaid in escrow.`);
+        continue;
+      }
+      if (receipt.sellerId !== bill.issuerId || claimed.has(receipt.orderId)) {
+        dispute(bill, `${receipt.orderId} is already invoiced by its supplier.`);
+        continue;
+      }
+      const expected = round2(receipt.deliveredQuantity * receipt.unitPrice);
+      if (bill.amount !== expected) {
+        const short = receipt.deliveredQuantity < receipt.orderedQuantity;
+        dispute(
+          bill,
+          short && !bill.reconciled
+            ? `Only ${receipt.deliveredQuantity} of ${receipt.orderedQuantity} ${receipt.sku} arrived on ${receipt.orderId}.`
+            : `Billed $${bill.amount.toFixed(2)}, but ${receipt.orderId} comes to $${expected.toFixed(2)}.`,
+        );
+        if (short && !bill.reconciled) reserve += expected;
+        continue;
+      }
+      claimed.add(receipt.orderId);
+    }
+    const due = totalDue(bill);
+    if (due <= cash) {
+      cash = round2(cash - due);
+      decisions.push({ action: { type: "pay_bill", billId: bill.id }, rationale: `Verified ${bill.kind} from ${bill.issuerName}.` });
+    } else {
+      reserve += due;
+    }
+  }
+  // Keep back tomorrow's rent, the tax collected so far, and invoices still to come for NET orders in flight.
+  reserve += billing.policy.rent.amountByType[self.type] ?? 0;
+  reserve += salesTaxOwed(self, billing.policy);
+  for (const order of state.orders) {
+    if (order.buyerId === self.id && order.netTerms && (order.status === "open_for_bids" || order.status === "in_transit")) {
+      reserve += order.totalCost;
+    }
+  }
+  return { decisions, cash, reserve: round2(reserve) };
 }
 
 const courierCounts = new WeakMap<object, number>();
@@ -96,9 +188,12 @@ export class ScriptedMarketStandAgent implements MarketAgent {
 
   decide(state: ReadonlyMarketState, index: MarketIndex = buildMarketIndex(state)): MarketAgentDecision[] {
     const self = index.entity(this.entityId);
-    if (!self) return [];
-    const decisions: MarketAgentDecision[] = [];
-    let cash = self.cash;
+    if (!self || self.status === "closed") return [];
+    const active = self.status === undefined || self.status === "active";
+    const bills = planBills(state, self, self.cash, this.options.billStrategy ?? "diligent");
+    const decisions: MarketAgentDecision[] = bills.decisions;
+    let cash = bills.cash;
+    const reserve = bills.reserve;
     const inventory = { ...self.inventory };
     const etaWeight = this.options.etaWeight ?? 0.05;
 
@@ -132,6 +227,9 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     const products = (Object.keys(self.listings) as SkuId[]).filter(
       (sku): sku is ProductSkuId => sku === "lemonade" || sku === "hotdog",
     );
+    // A suspended stand can't list or order; it only pays its way back.
+    if (!active) return decisions;
+
     // 2. Once an hour, nudge prices: unsold stock → cheaper, sold out → dearer.
     if (state.minute > 0 && state.minute % 60 === 0) {
       for (const product of products) {
@@ -189,7 +287,7 @@ export class ScriptedMarketStandAgent implements MarketAgent {
       if (!supplier) continue;
       const total = round2(supplier.listings[sku].price * quantity);
       const feeReserve = 10;
-      if (total + feeReserve > cash) continue;
+      if (total + feeReserve + reserve > cash) continue;
       cash = round2(cash - total);
       openCount += 1;
       decisions.push({
@@ -235,6 +333,7 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
   decide(state: ReadonlyMarketState, index: MarketIndex = buildMarketIndex(state)): MarketAgentDecision[] {
     const self = index.entity(this.entityId);
     if (!self || index.inTransitCount(self.id) >= MARKET_RULES.courierCapacity) return [];
+    if (self.status !== undefined && self.status !== "active") return [];
     const candidates: Array<{ order: (typeof state.orders)[number]; minEta: number }> = [];
     for (const order of state.orders) {
       if (order.status !== "open_for_bids") continue;
@@ -270,21 +369,30 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
   }
 }
 
-export function createScriptedMarketAgent(entity: Pick<BusinessEntity, "id" | "type">): MarketAgent {
+export interface ScriptedAgentOptions {
+  /** Bill handling for scripted stands (default `diligent`). */
+  billStrategy?: BillStrategy;
+}
+
+export function createScriptedMarketAgent(entity: Pick<BusinessEntity, "id" | "type">, options: ScriptedAgentOptions = {}): MarketAgent {
   switch (entity.type) {
     case "supplier":
       return new ScriptedMarketSupplierAgent(entity.id);
     case "stand":
-      return new ScriptedMarketStandAgent(entity.id);
+      return new ScriptedMarketStandAgent(entity.id, options.billStrategy ? { billStrategy: options.billStrategy } : {});
     case "courier":
       return new ScriptedMarketCourierAgent(entity.id);
   }
 }
 
 /** Scripted baselines for every entity except `exclude` (e.g. entities driven by real Tico instances over MCP). */
-export function createScriptedMarketAgents(state: ReadonlyMarketState, exclude: Iterable<string> = []): MarketAgent[] {
+export function createScriptedMarketAgents(
+  state: ReadonlyMarketState,
+  exclude: Iterable<string> = [],
+  options: ScriptedAgentOptions = {},
+): MarketAgent[] {
   const skip = new Set(exclude);
-  return state.entities.filter((e) => !skip.has(e.id)).map(createScriptedMarketAgent);
+  return state.entities.filter((e) => !skip.has(e.id)).map((e) => createScriptedMarketAgent(e, options));
 }
 
 /**

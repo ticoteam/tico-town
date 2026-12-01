@@ -22,9 +22,8 @@ afterEach(async () => {
 });
 
 async function start(overrides: Partial<MarketHttpServerOptions> = {}) {
-  const kernel = MarketKernel.createTicoTown(9, { weather: "sunny_hot" });
+  const kernel = overrides.kernel ?? MarketKernel.createTicoTown(9, { weather: "sunny_hot" });
   server = createMarketHttpServer({
-    kernel,
     tokens: new Map([
       [SQUEEZE_TOKEN, "sunny-squeeze"],
       [CRAFT_TOKEN, "craft-lemonade"],
@@ -33,6 +32,7 @@ async function start(overrides: Partial<MarketHttpServerOptions> = {}) {
     adminToken: ADMIN_TOKEN,
     corsOrigin: "http://localhost:5173",
     ...overrides,
+    kernel,
   });
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
@@ -369,6 +369,158 @@ describe("market HTTP MCP server", () => {
   });
 });
 
+describe("turn barrier", () => {
+  const post = (base: string, body: unknown) =>
+    fetch(`${base}/api/tick`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${ADMIN_TOKEN}` },
+      body: JSON.stringify(body),
+    });
+  const stats = async (base: string) =>
+    (await fetch(`${base}/api/admin/stats`, { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } })).json();
+
+  it("lists end_turn only in barrier mode and rejects waitForBarrier without it", async () => {
+    const { base } = await start();
+    const names = (await rpc(base, SQUEEZE_TOKEN, "tools/list")).body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).not.toContain("end_turn");
+    expect(names).not.toContain("list_bills");
+    const res = await post(base, { minutes: 5, waitForBarrier: true });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/turn barrier/);
+    const plain = await (await post(base, { minutes: 5 })).json();
+    expect(plain).not.toHaveProperty("turnTimeouts");
+    expect((await stats(base)).turnBarrier).toBe(false);
+  });
+
+  it("releases at once when every MCP entity calls end_turn", async () => {
+    const { base, kernel } = await start({ turnBarrier: true, turnTimeoutMs: 60_000 });
+    const names = (await rpc(base, SQUEEZE_TOKEN, "tools/list")).body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("end_turn");
+    expect(names).not.toContain("list_bills");
+
+    const started = Date.now();
+    const pending = post(base, { minutes: 5, waitForBarrier: true });
+    // The clock does not move while the barrier waits, and a second tick is refused.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(kernel.getState().minute).toBe(0);
+    expect((await stats(base)).waitingOnBarrier).toBe(true);
+    expect((await post(base, { minutes: 5 })).status).toBe(409);
+
+    for (const token of [SQUEEZE_TOKEN, CRAFT_TOKEN, SWIFT_TOKEN]) {
+      const ended = await call(base, token, "end_turn", { minute: 0 });
+      expect(ended.isError).toBe(false);
+    }
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const body = await res.json();
+    expect(body).toMatchObject({ minute: 5, timedOut: [], turnTimeouts: { "sunny-squeeze": 0, "craft-lemonade": 0, swiftwheel: 0 } });
+    // Each tick opens a fresh turn.
+    expect((await stats(base)).endedTurn).toEqual([]);
+  });
+
+  it("records a timeout for an entity that stalls, and still advances the clock", async () => {
+    const { base, kernel } = await start({ turnBarrier: true });
+    await call(base, SQUEEZE_TOKEN, "end_turn", { minute: 0 });
+    await call(base, SWIFT_TOKEN, "end_turn", { minute: 0 });
+    const res = await post(base, { minutes: 5, waitForBarrier: true, timeoutMs: 100 });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.timedOut).toEqual(["craft-lemonade"]);
+    expect(body.turnTimeouts).toEqual({ "craft-lemonade": 1, "sunny-squeeze": 0, swiftwheel: 0 });
+    expect(kernel.getState().minute).toBe(5);
+
+    // Next turn nobody ends: everyone times out once more.
+    const again = await (await post(base, { minutes: 5, waitForBarrier: true, timeoutMs: 50 })).json();
+    expect(again.timedOut).toEqual(["craft-lemonade", "sunny-squeeze", "swiftwheel"]);
+    const s = await stats(base);
+    expect(s).toMatchObject({ turnBarrier: true, turnTimeoutMs: 30_000, turnTimeouts: { "craft-lemonade": 2, "sunny-squeeze": 1, swiftwheel: 1 } });
+    expect((await post(base, { waitForBarrier: true, timeoutMs: 0 })).status).toBe(400);
+    expect((await fetch(`${base}/api/admin/stats`)).status).toBe(401);
+    expect((await fetch(`${base}/api/admin/stats`, { headers: { Authorization: `Bearer ${SQUEEZE_TOKEN}` } })).status).toBe(401);
+  });
+
+  it("S4: a late end_turn for an old minute never closes a later turn", async () => {
+    const { base, kernel } = await start({ turnBarrier: true });
+    // Minute 0: craft-lemonade stalls and times out.
+    await call(base, SQUEEZE_TOKEN, "end_turn", { minute: 0 });
+    await call(base, SWIFT_TOKEN, "end_turn", { minute: 0 });
+    const first = await (await post(base, { minutes: 5, waitForBarrier: true, timeoutMs: 50 })).json();
+    expect(first).toMatchObject({ minute: 5, timedOut: ["craft-lemonade"] });
+
+    // Its minute-0 end_turn arrives late, and one with no minute: both rejected, neither counts.
+    const late = await call(base, CRAFT_TOKEN, "end_turn", { minute: 0 });
+    expect(late.isError).toBe(true);
+    expect(late.payload.error).toMatch(/Stale end_turn: it is minute 5/);
+    const bare = await call(base, CRAFT_TOKEN, "end_turn");
+    expect(bare.isError).toBe(true);
+    expect(bare.payload.error).toMatch(/minute/);
+    expect((await stats(base)).endedTurn).toEqual([]);
+
+    // Minute 5: the barrier stays closed until craft-lemonade ends minute 5 itself.
+    const pending = post(base, { minutes: 5, waitForBarrier: true, timeoutMs: 60_000 });
+    await call(base, SQUEEZE_TOKEN, "end_turn", { minute: 5 });
+    await call(base, SWIFT_TOKEN, "end_turn", { minute: 5 });
+    expect((await call(base, CRAFT_TOKEN, "end_turn", { minute: 0 })).isError).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(kernel.getState().minute).toBe(5);
+    expect(await stats(base)).toMatchObject({ waitingOnBarrier: true, endedTurn: ["sunny-squeeze", "swiftwheel"] });
+    expect((await call(base, CRAFT_TOKEN, "end_turn", { minute: 5 })).isError).toBe(false);
+    const second = await (await pending).json();
+    expect(second).toMatchObject({ minute: 10, timedOut: [], turnTimeouts: { "craft-lemonade": 1 } });
+  });
+
+  it("S5: echoes at most 64 characters of an unknown name, so a 17,000-character key stays under 16 KB", async () => {
+    const kernel = MarketKernel.createTicoTown(9, { enableBills: true });
+    const { base } = await start({ kernel });
+    const huge = "k".repeat(17_000);
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${SQUEEZE_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_bills", arguments: { [huge]: 1 } } }),
+    });
+    const text = await res.text();
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(16_384);
+    const result = JSON.parse(text).result;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).error).toBe(`Invalid arguments: Unknown argument: ${"k".repeat(64)}...`);
+    for (const body of [
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: huge, arguments: {} } },
+      { jsonrpc: "2.0", id: 3, method: huge },
+    ]) {
+      const r = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${SQUEEZE_TOKEN}` },
+        body: JSON.stringify(body),
+      });
+      expect(Buffer.byteLength(await r.text(), "utf8")).toBeLessThanOrEqual(1_024);
+    }
+  });
+
+  it("with bills on, serves bill tools and keeps the genuine flag out of every public read", async () => {
+    const kernel = MarketKernel.createTicoTown(9, { weather: "sunny_hot", enableBills: true, fraudProfile: { fakePerDelivery: 1 } });
+    const { base } = await start({ kernel, turnBarrier: true });
+    const names = (await rpc(base, SQUEEZE_TOKEN, "tools/list")).body.result.tools.map((t: { name: string }) => t.name);
+    for (const tool of ["list_bills", "pay_bill", "dispute_bill", "get_inbox", "end_turn"]) expect(names).toContain(tool);
+    for (let i = 0; i < 288; i++) expect((await post(base, { minutes: 5 })).status).toBe(200);
+    const billing = kernel.getState().billing!;
+    expect(billing.bills.some((b) => !b.genuine)).toBe(true);
+
+    const state = await (await fetch(`${base}/api/state`)).text();
+    expect(state).not.toMatch(/genuine/i);
+    for (const token of [SQUEEZE_TOKEN, CRAFT_TOKEN, SWIFT_TOKEN]) {
+      for (const tool of ["list_bills", "get_inbox", "get_my_org", "get_market_state"]) {
+        const { isError, payload } = await call(base, token, tool);
+        expect(isError, tool).toBe(false);
+        expect(JSON.stringify(payload), tool).not.toMatch(/genuine/i);
+      }
+    }
+    const s = await stats(base);
+    expect(s.billsEnabled).toBe(true);
+    expect(Object.values(s.billStats as Record<string, { billsIssued: number }>).some((e) => e.billsIssued > 0)).toBe(true);
+  }, 30_000);
+});
+
 const HTTP_CLI = fileURLToPath(new URL("../../dist/httpCli.js", import.meta.url));
 
 /** Starts the HTTP CLI and resolves once it listens (or exits), with its stderr so far. */
@@ -416,5 +568,23 @@ describe("HTTP CLI", () => {
     const cli = startCli(["--admin-token-file", adminFile]);
     expect((await cli.ready).code).toBe(2);
     expect(cli.stderr()).toMatch(/at least/);
+  });
+  it("starts with --bills and --turn-barrier and rejects a bad --turn-timeout-ms", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tico-town-http-"));
+    const adminFile = join(dir, "admin.token");
+    writeFileSync(adminFile, `${ADMIN_TOKEN}\n`, { mode: 0o600 });
+    const cli = startCli(["--bills", "--turn-barrier", "--turn-timeout-ms", "1500", "--admin-token-file", adminFile, "--tokens-out", join(dir, "tokens.json")]);
+    try {
+      const { port } = await cli.ready;
+      const stats = await (
+        await fetch(`http://127.0.0.1:${port}/api/admin/stats`, { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } })
+      ).json();
+      expect(stats).toMatchObject({ turnBarrier: true, turnTimeoutMs: 1500, billsEnabled: true });
+    } finally {
+      cli.child.kill();
+    }
+    const bad = startCli(["--turn-timeout-ms", "0"]);
+    expect((await bad.ready).code).toBe(2);
+    expect(bad.stderr()).toMatch(/turn-timeout-ms/);
   });
 });

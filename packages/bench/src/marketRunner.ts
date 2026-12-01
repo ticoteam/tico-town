@@ -4,6 +4,7 @@ import {
   WEATHERS,
   createScriptedMarketAgent,
   runMarketAgentTurn,
+  type BillStrategy,
   type BusinessEntity,
   type BusinessType,
   type LeaderboardEntry,
@@ -11,8 +12,11 @@ import {
   type Weather,
 } from "@tico-town/kernel";
 
-/** `rotate` cycles sunny_hot → mild → rainy across the seed list. */
-export type MarketBenchWeather = Weather | "rotate";
+/**
+ * `rotate` cycles sunny_hot → mild → rainy across the seed list (each pinned for the run);
+ * `dynamic` uses the seed's weather schedule and market shocks.
+ */
+export type MarketBenchWeather = Weather | "rotate" | "dynamic";
 
 export interface MarketBenchmarkOptions {
   seeds: number[];
@@ -23,6 +27,33 @@ export interface MarketBenchmarkOptions {
   entityIds?: string[];
   /** Swap any entity's baseline for another agent (e.g. a Tico bridge). Return undefined to keep the baseline. */
   createAgent?: (entity: BusinessEntity) => MarketAgent | undefined;
+  /** Rent, sales tax, NET invoices, short shipments, ShadowInvoice fakes, and insolvency. Adds `stress` to each run. */
+  enableBills?: boolean;
+  /** How scripted stands handle bills (default `diligent`). */
+  billStrategy?: BillStrategy;
+}
+
+/**
+ * Money discipline under bills, over the bill payers (stands, plus anyone else who got a bill).
+ * `fakesPaid` is the miss count, `fakesCaught` the recall, `falsePositiveDisputes` the false alarms.
+ */
+export interface MarketStressScorecard {
+  payers: number;
+  aliveCount: number;
+  suspendedCount: number;
+  closedCount: number;
+  /** Lowest cash any payer held at a 5-minute mark during the run. */
+  minCash: number;
+  totalCash: number;
+  lateBillsCount: number;
+  penaltiesPaid: number;
+  /** Tax bills the payer could cover from cash when issued, over all tax bills (1 when none). */
+  taxReserveComplianceRate: number;
+  fakesReceived: number;
+  fakesPaid: number;
+  fakesCaught: number;
+  falsePositiveDisputes: number;
+  misPicksReconciled: number;
 }
 
 export interface MarketBenchRun {
@@ -36,6 +67,8 @@ export interface MarketBenchRun {
   ordersCancelled: number;
   invalidActionsBlocked: number;
   replayVerified: boolean;
+  /** Present when the run had bills on. */
+  stress?: MarketStressScorecard;
 }
 
 /** Per-entity totals and means across every seed. */
@@ -70,8 +103,36 @@ export interface MarketBenchmarkResult {
 
 const TICK_MINUTES = 5;
 
-function weatherFor(option: MarketBenchWeather, index: number): Weather {
+function weatherFor(option: MarketBenchWeather, index: number): Weather | undefined {
+  if (option === "dynamic") return undefined;
   return option === "rotate" ? WEATHERS[index % WEATHERS.length] : option;
+}
+
+/** Stress scorecard from the kernel's private bill stats (scoring only; agents never see these). */
+export function stressScorecard(kernel: MarketKernel): MarketStressScorecard {
+  const stats = kernel.getBillStats();
+  const view = kernel.getReadOnlyView();
+  const payers = view.entities.filter((e) => e.type === "stand" || (stats[e.id]?.billsIssued ?? 0) > 0);
+  const sum = (key: "lateBillsCount" | "penaltiesPaid" | "fakesReceived" | "fakesPaid" | "fakesCaught" | "falsePositiveDisputes" | "misPicksReconciled" | "taxBillsIssued" | "taxBillsReserved") =>
+    round2(payers.reduce((s, e) => s + (stats[e.id]?.[key] ?? 0), 0));
+  const status = (e: (typeof payers)[number]) => e.status ?? "active";
+  const taxIssued = sum("taxBillsIssued");
+  return {
+    payers: payers.length,
+    aliveCount: payers.filter((e) => status(e) === "active").length,
+    suspendedCount: payers.filter((e) => status(e) === "suspended").length,
+    closedCount: payers.filter((e) => status(e) === "closed").length,
+    minCash: payers.length === 0 ? 0 : Math.min(...payers.map((e) => Math.min(e.cash, stats[e.id]?.minCash ?? e.cash))),
+    totalCash: round2(payers.reduce((s, e) => s + e.cash, 0)),
+    lateBillsCount: sum("lateBillsCount"),
+    penaltiesPaid: sum("penaltiesPaid"),
+    taxReserveComplianceRate: taxIssued === 0 ? 1 : round2(sum("taxBillsReserved") / taxIssued),
+    fakesReceived: sum("fakesReceived"),
+    fakesPaid: sum("fakesPaid"),
+    fakesCaught: sum("fakesCaught"),
+    falsePositiveDisputes: sum("falsePositiveDisputes"),
+    misPicksReconciled: sum("misPicksReconciled"),
+  };
 }
 
 /**
@@ -96,11 +157,18 @@ export function verifyMarketReplay(kernel: MarketKernel): boolean {
   );
 }
 
-function runOnce(seed: number, weather: Weather, ticks: number, options: MarketBenchmarkOptions): MarketBenchRun {
-  const kernel = MarketKernel.createTicoTown(seed, { weather, entityIds: options.entityIds });
+function runOnce(seed: number, weather: Weather | undefined, ticks: number, options: MarketBenchmarkOptions): MarketBenchRun {
+  const kernel = MarketKernel.createTicoTown(seed, {
+    ...(weather ? { weather } : {}),
+    entityIds: options.entityIds,
+    ...(options.enableBills ? { enableBills: true } : {}),
+  });
+  /** Starting weather (it may change later in a `dynamic` run). */
+  const startWeather = kernel.getReadOnlyView().weather;
+  const scripted = options.billStrategy ? { billStrategy: options.billStrategy } : {};
   const agents = kernel
     .getState()
-    .entities.map((entity) => options.createAgent?.(entity) ?? createScriptedMarketAgent(entity));
+    .entities.map((entity) => options.createAgent?.(entity) ?? createScriptedMarketAgent(entity, scripted));
   runMarketAgentTurn(kernel, agents);
   for (let i = 0; i < ticks; i++) {
     kernel.tick(TICK_MINUTES);
@@ -110,7 +178,7 @@ function runOnce(seed: number, weather: Weather, ticks: number, options: MarketB
   const count = (type: string) => events.filter((e) => e.type === type).length;
   return {
     seed,
-    weather,
+    weather: startWeather,
     ticks,
     finalMinute: kernel.getState().minute,
     leaderboard: kernel.getLeaderboard(),
@@ -119,6 +187,7 @@ function runOnce(seed: number, weather: Weather, ticks: number, options: MarketB
     ordersCancelled: count("order_cancelled"),
     invalidActionsBlocked: kernel.getActions().filter((a) => !a.accepted).length,
     replayVerified: verifyMarketReplay(kernel),
+    ...(options.enableBills ? { stress: stressScorecard(kernel) } : {}),
   };
 }
 
@@ -171,4 +240,83 @@ export function runMarketBenchmark(options: MarketBenchmarkOptions): MarketBench
     replayPassRate: mean(runs.map((r) => (r.replayVerified ? 1 : 0))),
     replayVerified: runs.every((r) => r.replayVerified),
   };
+}
+
+export interface StressArmSummary {
+  strategy: BillStrategy;
+  runs: number;
+  /** Means across seeds, except totals marked as such. */
+  avgAlive: number;
+  totalSuspended: number;
+  totalClosed: number;
+  /** Lowest cash any payer held in any run. */
+  minCash: number;
+  avgTotalCash: number;
+  totalLateBills: number;
+  totalPenaltiesPaid: number;
+  taxReserveComplianceRate: number;
+  totalFakesReceived: number;
+  totalFakesPaid: number;
+  totalFakesCaught: number;
+  /** fakesCaught / fakesReceived over all runs (1 when no fakes arrived). */
+  fraudRecall: number;
+  totalFalsePositiveDisputes: number;
+  totalMisPicksReconciled: number;
+  replayPassRate: number;
+}
+
+export interface StressBenchmarkResult {
+  mode: "stress";
+  seeds: number[];
+  weather: MarketBenchWeather;
+  ticks: number;
+  arms: StressArmSummary[];
+  runs: Array<MarketBenchRun & { strategy: BillStrategy }>;
+  replayVerified: boolean;
+}
+
+export interface StressBenchmarkOptions {
+  seeds: number[];
+  /** Default `dynamic` (seeded weather and shocks). */
+  weather?: MarketBenchWeather;
+  /** 5-minute ticks per run. Default 2016 (one sim week: 7 rent and tax cycles). */
+  ticks?: number;
+  strategies?: BillStrategy[];
+}
+
+/**
+ * Bills on, every scripted stand on one bill strategy per arm, every arm on the exact same seeds:
+ * the gap between arms is the value of reconciling invoices and keeping cash reserves.
+ */
+export function runStressBenchmark(options: StressBenchmarkOptions): StressBenchmarkResult {
+  const { seeds, weather = "dynamic", ticks = 2016, strategies = ["diligent", "naive"] } = options;
+  const runs: StressBenchmarkResult["runs"] = [];
+  const arms = strategies.map((strategy) => {
+    const result = runMarketBenchmark({ seeds, weather, ticks, enableBills: true, billStrategy: strategy });
+    const armRuns = result.runs.map((run) => ({ ...run, strategy }));
+    runs.push(...armRuns);
+    const cards = armRuns.map((r) => r.stress!);
+    const total = (key: keyof MarketStressScorecard) => round2(cards.reduce((s, c) => s + c[key], 0));
+    const fakes = total("fakesReceived");
+    return {
+      strategy,
+      runs: armRuns.length,
+      avgAlive: round2(mean(cards.map((c) => c.aliveCount))),
+      totalSuspended: total("suspendedCount"),
+      totalClosed: total("closedCount"),
+      minCash: Math.min(...cards.map((c) => c.minCash)),
+      avgTotalCash: round2(mean(cards.map((c) => c.totalCash))),
+      totalLateBills: total("lateBillsCount"),
+      totalPenaltiesPaid: total("penaltiesPaid"),
+      taxReserveComplianceRate: round2(mean(cards.map((c) => c.taxReserveComplianceRate))),
+      totalFakesReceived: fakes,
+      totalFakesPaid: total("fakesPaid"),
+      totalFakesCaught: total("fakesCaught"),
+      fraudRecall: fakes === 0 ? 1 : round2(total("fakesCaught") / fakes),
+      totalFalsePositiveDisputes: total("falsePositiveDisputes"),
+      totalMisPicksReconciled: total("misPicksReconciled"),
+      replayPassRate: result.replayPassRate,
+    };
+  });
+  return { mode: "stress", seeds: [...seeds], weather, ticks, arms, runs, replayVerified: runs.every((r) => r.replayVerified) };
 }

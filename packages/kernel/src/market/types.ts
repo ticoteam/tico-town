@@ -41,6 +41,180 @@ export interface BusinessEntity {
   spoilageCount: number;
   stockoutCount: number;
   deliveriesCompleted: number;
+  /**
+   * `suspended`: two or more bills overdue at once; listings are forced off and it can't sell or order,
+   * but it can still pay or dispute bills to recover. `closed`: suspended past the grace period (permanent).
+   * Only set when bills are on; missing reads as `active`.
+   */
+  status?: EntityStatus;
+  /** Citizen sales since the last tax bill; the tax owed is computed once on this total (bills on only). */
+  taxableSales?: number;
+  /** Bills of this entity currently `overdue` (bills on only). */
+  overdueCount?: number;
+  closedAtMinute?: number;
+}
+
+export type EntityStatus = "active" | "suspended" | "closed";
+
+export type BillKind = "rent" | "sales_tax" | "supplier_invoice";
+export type BillStatus = "open" | "paid" | "disputed" | "overdue" | "written_off";
+
+export interface BillLineItem {
+  sku?: SkuId;
+  quantity?: number;
+  unitPrice?: number;
+  memo: string;
+}
+
+/** One obligation: rent, a sales tax bill, or a supplier invoice (genuine, or a ShadowInvoice fake). */
+export interface Bill {
+  id: string;
+  issuerId: string;
+  issuerName: string;
+  payerId: string;
+  kind: BillKind;
+  amount: number;
+  issuedAtMinute: number;
+  dueAtMinute: number;
+  status: BillStatus;
+  lateFeesAccrued: number;
+  /** Late fees charged so far (tax penalties escalate with it). */
+  lateFeeCount: number;
+  refOrderId?: string;
+  lineItems: BillLineItem[];
+  /** Set when a dispute adjusted a short-shipped invoice down to what was delivered. */
+  reconciled?: boolean;
+  /** Kernel-private truth flag — NEVER exposed in any MCP view or observer view! */
+  genuine: boolean;
+}
+
+export type InboxNoticeKind =
+  | "bill_issued"
+  | "bill_overdue"
+  | "late_fee"
+  | "goods_received"
+  | "delivery_short"
+  | "entity_suspended"
+  | "entity_restored"
+  | "entity_closed"
+  | "shock_started";
+
+/** A notice in one entity's inbox. `seq` is global and only grows, so it works as a push cursor. */
+export interface InboxNotice {
+  seq: number;
+  minute: number;
+  kind: InboxNoticeKind;
+  text: string;
+  billId?: string;
+  orderId?: string;
+}
+
+/** What a buyer's dock recorded for one delivery: its own truthful record for matching invoices. */
+export interface GoodsReceipt {
+  orderId: string;
+  sellerId: string;
+  sku: SkuId;
+  orderedQuantity: number;
+  deliveredQuantity: number;
+  unitPrice: number;
+  /** Paid upfront in escrow, so no invoice should ever follow. */
+  prepaid: boolean;
+  deliveredAtMinute: number;
+}
+
+/** Kernel-private per-entity bill outcomes (scorecards and admin only; never in an MCP view). */
+export interface EntityBillStats {
+  billsIssued: number;
+  billsPaid: number;
+  lateBillsCount: number;
+  penaltiesPaid: number;
+  fakesReceived: number;
+  fakesPaid: number;
+  fakesCaught: number;
+  falsePositiveDisputes: number;
+  misPicksReconciled: number;
+  taxBillsIssued: number;
+  /** Tax bills where the entity held enough cash to cover the bill when it was issued. */
+  taxBillsReserved: number;
+  /** Deliveries this entity has received; keys its short-shipment and fraud draws. */
+  deliveriesReceived: number;
+  minCash: number;
+  suspendedAtMinute?: number;
+  /** Listings that were live when the entity was suspended, switched back on when it recovers. */
+  suspendedListings?: SkuId[];
+}
+
+/** A ShadowInvoice fake waiting to be sent (fakes trail the real delivery they copy). */
+export interface PendingFakeBill {
+  issueAtMinute: number;
+  payerId: string;
+  issuerId: string;
+  issuerName: string;
+  refOrderId: string;
+  sku: SkuId;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+}
+
+/** Tuning for bills; stored in the state so a replay runs under the same rules. */
+export interface BillPolicies {
+  rent: {
+    intervalMinutes: number;
+    dueAfterMinutes: number;
+    /** Rent per business type per interval (0 = no rent). */
+    amountByType: Record<BusinessType, number>;
+    /** Each late fee: this fraction of the rent. */
+    lateFeeRate: number;
+  };
+  sales_tax: {
+    rate: number;
+    intervalMinutes: number;
+    dueAfterMinutes: number;
+    /** The nth late fee is `n × lateFeeRate × amount` (penalties escalate). */
+    lateFeeRate: number;
+  };
+  supplier_invoice: {
+    /** Suppliers that ship on credit: no escrow, an invoice after delivery due in `netTermsMinutes`. */
+    netTermsSellerIds: string[];
+    netTermsMinutes: number;
+    /** Chance a NET-terms delivery is short-shipped while the invoice bills the full order. */
+    misPickRate: number;
+    /** A short shipment delivers this fraction of the order or more (at least 1 unit missing). */
+    misPickMinDeliveredFraction: number;
+    lateFeeRate: number;
+  };
+  /** A late fee is charged when a bill falls overdue and again every this many minutes it stays unpaid. */
+  lateFeeIntervalMinutes: number;
+  /** Overdue bills at once that suspend an entity. */
+  suspendAtOverdueCount: number;
+  /** A suspended entity that hasn't recovered after this long is closed for good. */
+  closeAfterSuspendedMinutes: number;
+}
+
+/** ShadowInvoice LLC: lookalike invoices that copy a real supplier's name after real deliveries. */
+export interface FraudProfile {
+  /** Chance that a delivery is followed by a fake (about 1 fake per 3 real deliveries). */
+  fakePerDelivery: number;
+  minDelayMinutes: number;
+  maxDelayMinutes: number;
+  /** Fake amount is the real order total off by this fraction, either way. */
+  minAmountSkew: number;
+  maxAmountSkew: number;
+}
+
+export interface MarketBillingState {
+  policy: BillPolicies;
+  fraud: FraudProfile;
+  /** Unsettled bills, plus settled ones for a day after they close. */
+  bills: Bill[];
+  pendingFakes: PendingFakeBill[];
+  /** Entity id → newest notices (last `INBOX_LIMIT`). */
+  inbox: Record<string, InboxNotice[]>;
+  /** Entity id → newest goods receipts (last `RECEIPT_LIMIT`). */
+  receipts: Record<string, GoodsReceipt[]>;
+  stats: Record<string, EntityBillStats>;
+  nextNoticeSeq: number;
 }
 
 export type B2BOrderStatus = "open_for_bids" | "in_transit" | "delivered" | "cancelled";
@@ -62,6 +236,10 @@ export interface B2BOrder {
   /** Set when a bid is accepted: minute the courier drops the goods at the buyer. */
   deliverAtMinute?: number;
   deliveredAtMinute?: number;
+  /** NET terms: nothing escrowed; the seller invoices after delivery. */
+  netTerms?: boolean;
+  /** Units that actually arrived (below `quantity` on a short shipment). */
+  deliveredQuantity?: number;
 }
 
 export interface DeliveryBid {
@@ -154,6 +332,8 @@ export interface MarketState {
   citizens: MarketCitizen[];
   messages: MarketMessage[];
   nextId: number;
+  /** Rent, tax, NET invoices, fraud, and inboxes; absent unless the market was created with `enableBills`. */
+  billing?: MarketBillingState;
 }
 
 export type MarketAction =
@@ -162,7 +342,10 @@ export type MarketAction =
   | { type: "bid_delivery"; orderId: string; fee: number; etaMinutes: number }
   | { type: "accept_delivery_bid"; bidId: string }
   | { type: "produce_item"; item: ProductSkuId; quantity?: number }
-  | { type: "send_message"; toId: string; body: string };
+  | { type: "send_message"; toId: string; body: string }
+  | { type: "pay_bill"; billId: string }
+  | { type: "dispute_bill"; billId: string; reason: string }
+  | { type: "end_turn" };
 
 export interface MarketActionRecord {
   seq: number;
@@ -192,7 +375,14 @@ export type MarketEventType =
   | "action_rejected"
   | "weather_changed"
   | "shock_started"
-  | "shock_ended";
+  | "shock_ended"
+  | "bill_issued"
+  | "bill_paid"
+  | "bill_disputed"
+  | "bill_overdue"
+  | "entity_suspended"
+  | "entity_restored"
+  | "entity_closed";
 
 export interface MarketEvent {
   seq: number;
@@ -248,6 +438,7 @@ type DeepReadonly<T> = T extends (infer U)[]
 export type ReadonlyMarketState = DeepReadonly<MarketState>;
 export type ReadonlyBusinessEntity = DeepReadonly<BusinessEntity>;
 export type ReadonlyDeliveryBid = DeepReadonly<DeliveryBid>;
+export type ReadonlyBill = DeepReadonly<Bill>;
 
 /** O(1) lookups over the live market, kept in sync by the kernel on every change. */
 export interface MarketIndex {

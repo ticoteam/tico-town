@@ -67,6 +67,14 @@ interface PropertySchema {
   enum?: unknown[];
 }
 
+/** Longest caller-supplied name echoed back in an error. */
+export const MAX_ECHOED_NAME_LENGTH = 64;
+
+/** A caller-supplied name, cut to `MAX_ECHOED_NAME_LENGTH` characters so an error can never blow the reply budget. */
+export function clipName(value: string): string {
+  return value.length > MAX_ECHOED_NAME_LENGTH ? `${value.slice(0, MAX_ECHOED_NAME_LENGTH)}...` : value;
+}
+
 /** Checks tool arguments against the subset of JSON Schema the Tico Town tools use. */
 export function validateToolArguments(tool: McpToolDefinition, args: Record<string, unknown>): string | null {
   for (const key of tool.inputSchema.required ?? []) {
@@ -74,7 +82,7 @@ export function validateToolArguments(tool: McpToolDefinition, args: Record<stri
   }
   if (tool.inputSchema.additionalProperties === false) {
     const unknown = Object.keys(args).find((key) => !Object.hasOwn(tool.inputSchema.properties, key));
-    if (unknown !== undefined) return `Unknown argument: ${unknown}`;
+    if (unknown !== undefined) return `Unknown argument: ${clipName(unknown)}`;
   }
   for (const [key, raw] of Object.entries(tool.inputSchema.properties)) {
     const value = args[key];
@@ -141,7 +149,7 @@ export function createMcpRequestHandler(
           throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, "tools/call requires a string `name`.");
         }
         const tool = TOOLS.get(name);
-        if (!tool) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, `Unknown tool: ${name}`);
+        if (!tool) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, `Unknown tool: ${clipName(name)}`);
         if (!isObject(args)) {
           throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, "tools/call `arguments` must be an object.");
         }
@@ -173,7 +181,7 @@ export function createMcpRequestHandler(
         return { minute: kernel.getState().minute };
       }
       default:
-        throw new RpcError(JSON_RPC_ERROR.METHOD_NOT_FOUND, `Method not found: ${method}`);
+        throw new RpcError(JSON_RPC_ERROR.METHOD_NOT_FOUND, `Method not found: ${clipName(method)}`);
     }
   }
 

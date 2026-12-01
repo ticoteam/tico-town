@@ -5,7 +5,7 @@
  *          [--entities a,b,...] [--mcp-entities a,b,...] [--tokens-file tokens.json]
  *          [--tokens-out tokens.json] [--admin-token-file <path> | --admin-token <t>]
  *          [--cors-origin http://localhost:5173]
- *          [--replay-out replay.json]
+ *          [--replay-out replay.json] [--bills] [--turn-barrier] [--turn-timeout-ms 30000]
  * Token files map entity id → token: { "sunny-squeeze": "<token>", ... }.
  * Without --tokens-file, tokens are generated for --mcp-entities (default: all) and printed to stderr
  * (or written to --tokens-out with mode 0600). Entities without a token run scripted baselines on /api/tick.
@@ -40,6 +40,9 @@ const { values } = parseArgs({
     "cors-origin": { type: "string" },
     "replay-out": { type: "string" },
     "allow-insecure-bind": { type: "boolean", default: false },
+    bills: { type: "boolean", default: false },
+    "turn-barrier": { type: "boolean", default: false },
+    "turn-timeout-ms": { type: "string", default: "30000" },
   },
 });
 
@@ -58,6 +61,10 @@ const dynamicWeather = values.weather === "dynamic";
 if (!dynamicWeather && !(WEATHERS as readonly string[]).includes(values.weather)) {
   fail(`Invalid --weather: ${values.weather} (expected ${WEATHERS.join("|")}|dynamic)`);
 }
+const turnTimeoutMs = Number(values["turn-timeout-ms"]);
+if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > 600_000) {
+  fail(`Invalid --turn-timeout-ms: ${values["turn-timeout-ms"]} (expected 1..600000)`);
+}
 const list = (raw: string | undefined) => raw?.split(",").map((s) => s.trim()).filter(Boolean);
 
 let kernel: MarketKernel;
@@ -65,6 +72,7 @@ try {
   kernel = MarketKernel.createTicoTown(seed, {
     ...(dynamicWeather ? {} : { weather: values.weather as Weather }),
     entityIds: list(values.entities),
+    ...(values.bills ? { enableBills: true } : {}),
   });
 } catch (err) {
   fail((err as Error).message);
@@ -140,7 +148,14 @@ if (givenAdminToken === undefined) {
 
 let server: Server;
 try {
-  server = createMarketHttpServer({ kernel, tokens, adminToken, corsOrigin: values["cors-origin"] });
+  server = createMarketHttpServer({
+    kernel,
+    tokens,
+    adminToken,
+    corsOrigin: values["cors-origin"],
+    turnBarrier: values["turn-barrier"],
+    turnTimeoutMs,
+  });
 } catch (err) {
   fail((err as Error).message);
 }

@@ -1,5 +1,6 @@
 import { nextRandom } from "../random.js";
 import type { Point } from "../types.js";
+import { BillingEngine, entityStatus, type BillingHost } from "./bills.js";
 import { SUPPLY_PROFILES, createTicoTownMarket, type TicoTownMarketOptions } from "./preset.js";
 import { createMarketSchedule, drawStream, extendMarketSchedule, hashUnit } from "./schedule.js";
 import {
@@ -10,6 +11,7 @@ import {
   SKU_IDS,
   type B2BOrder,
   type BusinessEntity,
+  type EntityBillStats,
   type DeliveryBid,
   type LeaderboardEntry,
   type MarketAction,
@@ -260,12 +262,39 @@ export class MarketKernel {
   private readonly bidsByOrder = new Map<string, DeliveryBid[]>();
   private readonly openOrdersByBuyer = new Map<string, number>();
   private readonly inTransitByCourier = new Map<string, number>();
+  /** Rent, tax, invoices, fraud, and insolvency; only when the state carries `billing`. */
+  private readonly bills?: BillingEngine;
 
   constructor(initialState: MarketState) {
     this.initialState = normalizeState(clone(initialState));
     this.state = clone(this.initialState);
     this.archiveTerminal = this.initialState.rngState === undefined;
     this.rebuildIndexes();
+    if (this.state.billing) {
+      const kernel = this;
+      const host: BillingHost = {
+        get state() {
+          return kernel.state;
+        },
+        entity: (id) => this.findEntity(id),
+        allocId: (prefix) => this.allocId(prefix),
+        emit: (type, summary, data) => this.emit(type, summary, data),
+      };
+      this.bills = new BillingEngine(host);
+    }
+  }
+
+  /** True when this market runs rent, tax, NET invoices, fraud, and insolvency. */
+  get billsEnabled(): boolean {
+    return this.bills !== undefined;
+  }
+
+  /**
+   * Kernel-private bill outcomes per entity (fakes paid and caught, false-positive disputes, penalties,
+   * tax reserve compliance). For scorecards and admins only: never put this in an MCP or observer view.
+   */
+  getBillStats(): Record<string, EntityBillStats> {
+    return clone(this.state.billing?.stats ?? {});
   }
 
   static createTicoTown(seed = 1, options?: TicoTownMarketOptions): MarketKernel {
@@ -402,6 +431,13 @@ export class MarketKernel {
     if (!actor) return this.reject(actorId, action, `Unknown entity: ${actorId}`, opts);
     if (typeof action !== "object" || action === null) return this.reject(actorId, action, "Action must be an object.", opts);
     const rules = BUSINESS_TYPE_RULES[actor.type];
+    const status = entityStatus(actor);
+    if (status === "closed" && action.type !== "end_turn") {
+      return this.reject(actorId, action, `${actor.name} is closed (insolvent).`, opts);
+    }
+    if (status === "suspended" && (action.type === "set_listing" || action.type === "place_b2b_order" || action.type === "bid_delivery")) {
+      return this.reject(actorId, action, `${actor.name} is suspended for overdue bills: pay or dispute them first.`, opts);
+    }
 
     switch (action.type) {
       case "set_listing": {
@@ -452,12 +488,16 @@ export class MarketKernel {
           return this.reject(actorId, action, `${seller.name} only has ${stock} ${action.sku} in stock.`, opts);
         }
         const totalCost = money(listing.price * action.quantity);
-        if (actor.cash < totalCost) {
+        // NET terms: no escrow; the seller invoices after delivery.
+        const netTerms = this.bills?.isNetTermsSeller(seller.id) ?? false;
+        if (!netTerms && actor.cash < totalCost) {
           return this.reject(actorId, action, `Insufficient cash: need $${totalCost.toFixed(2)}.`, opts);
         }
         // Escrow: buyer pays now, seller reserves stock; settled on delivery or refunded on cancel.
-        actor.cash = money(actor.cash - totalCost);
-        actor.spend = money(actor.spend + totalCost);
+        if (!netTerms) {
+          actor.cash = money(actor.cash - totalCost);
+          actor.spend = money(actor.spend + totalCost);
+        }
         seller.inventory[action.sku] = stock - action.quantity;
         const order: B2BOrder = {
           id: this.allocId("order"),
@@ -470,6 +510,7 @@ export class MarketKernel {
           placedAtMinute: this.state.minute,
           dueAtMinute: this.state.minute + MARKET_RULES.orderDeadlineMinutes,
           status: "open_for_bids",
+          ...(netTerms ? { netTerms: true } : {}),
         };
         this.state.orders.push(order);
         this.orderById.set(order.id, order);
@@ -609,6 +650,24 @@ export class MarketKernel {
         return this.accept(actorId, action, opts, id);
       }
 
+      case "pay_bill": {
+        if (!this.bills) return this.reject(actorId, action, "Bills are not enabled in this market.", opts);
+        const reason = this.bills.pay(actor, action.billId);
+        return reason ? this.reject(actorId, action, reason, opts) : this.accept(actorId, action, opts);
+      }
+
+      case "dispute_bill": {
+        if (!this.bills) return this.reject(actorId, action, "Bills are not enabled in this market.", opts);
+        if (typeof action.reason !== "string" || action.reason.trim() === "" || action.reason.length > MARKET_RULES.maxMessageLength) {
+          return this.reject(actorId, action, `reason must be 1–${MARKET_RULES.maxMessageLength} characters.`, opts);
+        }
+        const result = this.bills.dispute(actor, action.billId);
+        return result.reason ? this.reject(actorId, action, result.reason, opts) : this.accept(actorId, action, opts);
+      }
+
+      case "end_turn":
+        return this.accept(actorId, action, opts);
+
       default:
         return this.reject(actorId, action, `Unknown action type: ${String((action as { type?: unknown }).type)}`, opts);
     }
@@ -629,6 +688,7 @@ export class MarketKernel {
       this.advanceSchedule();
       this.settleDeliveries();
       this.expireOrders();
+      this.bills?.step();
       if (m % MARKET_RULES.spoilageStepMinutes === 0) {
         this.spoil();
         if (this.archiveTerminal) this.archiveClosed();
@@ -660,7 +720,10 @@ export class MarketKernel {
     if (schedule.shocks.length === 0) return;
     let ended = false;
     for (const shock of schedule.shocks) {
-      if (shock.startMinute === m) this.emit("shock_started", shockSummary(shock), { ...shock });
+      if (shock.startMinute === m) {
+        this.emit("shock_started", shockSummary(shock), { ...shock });
+        if (this.bills) for (const e of this.state.entities) this.bills.notify(e.id, "shock_started", shockSummary(shock));
+      }
       if (shock.endMinute === m) {
         this.emit("shock_ended", `${shock.kind.replace("_", " ")} on ${shock.sku} is over.`, { id: shock.id });
         ended = true;
@@ -725,9 +788,17 @@ export class MarketKernel {
       order.deliveredAtMinute = this.state.minute;
       counter(this.openOrdersByBuyer, order.buyerId, -1);
       counter(this.inTransitByCourier, courier.id, -1);
-      buyer.inventory[order.sku] = (buyer.inventory[order.sku] ?? 0) + order.quantity;
-      seller.cash = money(seller.cash + order.totalCost);
-      seller.revenue = money(seller.revenue + order.totalCost);
+      // With bills on, a NET order may arrive short (the rest stays at the seller) and is paid by invoice later.
+      const arrived = this.bills ? this.bills.onDelivery(order, buyer, seller) : order.quantity;
+      if (order.netTerms || arrived < order.quantity) order.deliveredQuantity = arrived;
+      if (arrived < order.quantity) {
+        seller.inventory[order.sku] = (seller.inventory[order.sku] ?? 0) + order.quantity - arrived;
+      }
+      buyer.inventory[order.sku] = (buyer.inventory[order.sku] ?? 0) + arrived;
+      if (!order.netTerms) {
+        seller.cash = money(seller.cash + order.totalCost);
+        seller.revenue = money(seller.revenue + order.totalCost);
+      }
       courier.cash = money(courier.cash + fee);
       courier.revenue = money(courier.revenue + fee);
       courier.deliveriesCompleted += 1;
@@ -735,7 +806,7 @@ export class MarketKernel {
       const late = this.state.minute > order.dueAtMinute;
       courier.reputation = money(clamp(courier.reputation + (late ? -2 : 1), 0, 100));
       seller.reputation = money(clamp(seller.reputation + 0.5, 0, 100));
-      this.emit("order_delivered", `${courier.name} delivered ${order.quantity} ${order.sku} to ${buyer.name}${late ? " (late)" : ""}.`, {
+      this.emit("order_delivered", `${courier.name} delivered ${arrived} ${order.sku} to ${buyer.name}${late ? " (late)" : ""}.`, {
         orderId: order.id,
         courierId: courier.id,
         fee,
@@ -751,7 +822,7 @@ export class MarketKernel {
       const seller = this.findEntity(order.sellerId);
       order.status = "cancelled";
       counter(this.openOrdersByBuyer, order.buyerId, -1);
-      if (buyer) {
+      if (buyer && !order.netTerms) {
         buyer.cash = money(buyer.cash + order.totalCost);
         buyer.spend = money(buyer.spend - order.totalCost);
       }
@@ -759,7 +830,7 @@ export class MarketKernel {
       for (const bid of this.bidsByOrder.get(order.id) ?? []) {
         if (bid.status === "open") bid.status = "rejected";
       }
-      this.emit("order_cancelled", `${order.id} expired without a courier; buyer refunded.`, { orderId: order.id });
+      this.emit("order_cancelled", `${order.id} expired without a courier; ${order.netTerms ? "nothing was billed" : "buyer refunded"}.`, { orderId: order.id });
     }
   }
 
@@ -891,6 +962,7 @@ export class MarketKernel {
       seller.inventory[want] = (seller.inventory[want] ?? 0) - 1;
       seller.cash = money(seller.cash + price);
       seller.revenue = money(seller.revenue + price);
+      this.bills?.accrueSalesTax(seller, price);
       seller.reputation = money(clamp(seller.reputation + 0.2, 0, 100));
       this.emit("citizen_purchase", `${citizen.name} bought ${want} at ${seller.name} ($${price.toFixed(2)}).`, {
         entityId: seller.id,

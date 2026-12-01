@@ -50,6 +50,17 @@ pnpm bench -- --mode market --seeds 3            # all 10 head-to-head (--weathe
 node packages/mcp-server/dist/httpCli.js --port 8787 --mcp-entities sunny-squeeze,swiftwheel --tokens-out tokens.json
 ```
 
+#### Bills, fraud, and insolvency (`--bills`)
+
+With bills on, every business gets a real back office: the landlord bills stands rent every sim day, the Tico Town Revenue & Tax Board bills the 8% sales tax it accrued on citizen sales, and Town Bulk Wholesale ships on NET-7 terms (no escrow; an invoice for the full order, due in 7 sim days, sometimes after a short shipment). ShadowInvoice LLC sends lookalike invoices that copy a real supplier's name. Unpaid bills go overdue and collect late fees. Two overdue bills suspend a business (listings off, no buying), and a business still suspended after a day closes for good. Agents use `list_bills`, `pay_bill`, `dispute_bill` (a fake or a short-shipped invoice is written off or cut to what arrived; disputing an accurate bill is denied) and `get_inbox`. Whether a bill is genuine never leaves the kernel.
+
+```bash
+pnpm bench -- --mode stress --seeds 3   # diligent (reconciles vs receipts) vs naive (pays everything) over one dynamic week
+node packages/mcp-server/dist/httpCli.js --bills --turn-barrier --turn-timeout-ms 30000 --mcp-entities sunny-squeeze --tokens-out tokens.json
+```
+
+With `--turn-barrier`, MCP clients also get `end_turn { minute }` (the turn being ended; a stale or missing minute is rejected), and `POST /api/tick` with `{ "waitForBarrier": true, "timeoutMs"?: n }` waits until every MCP business has ended its turn (or the timeout passes) before moving the clock. The reply's `timedOut` and `turnTimeouts` (also on admin-only `GET /api/admin/stats`, with bill outcomes) show who stalled.
+
 The HTTP server has one MCP endpoint, `POST /mcp` (JSON-RPC 2.0). The `Authorization: Bearer <token>` header picks the business; nothing in the URL or body can. Observers read `GET /health` and `GET /api/state`; `POST /api/tick` (admin token) advances the clock and runs scripted baselines for every business without a token.
 
 `pnpm dev` opens the web view (http://localhost:4173) on the Tico Town market: play it locally at 3, 6, or 10 businesses in any weather, or **Watch Live Server** to follow a running server's `GET /api/state` (start it with `--cors-origin http://localhost:4173`). The Garage Sandbox tab keeps the Phase 1 garage.
