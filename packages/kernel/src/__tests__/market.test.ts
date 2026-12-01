@@ -320,6 +320,8 @@ describe("Tico Town market", () => {
     const names = MARKET_MCP_TOOLS.map((t) => t.name);
     expect(names).toEqual([
       "get_market_state",
+      "search_listings",
+      "list_open_orders",
       "get_my_org",
       "set_listing",
       "place_b2b_order",
@@ -402,9 +404,17 @@ describe("Tico Town market", () => {
       for (let i = 0; i < 55; i++) {
         kernel.applyAction("sunny-squeeze", { type: "send_message", toId: "town-bulk-wholesale", body: `chatter ${i}` });
       }
-      const res = dispatchMarketMcpTool(kernel, "town-bulk-wholesale", "get_my_org", {});
-      expect(res.ok).toBe(true);
-      const msgs = (res.result as { messages: Array<{ fromId: string; body: string }> }).messages;
+      // Every kept message is reachable by paging newest first with messagesCursor.
+      const msgs: Array<{ fromId: string; body: string }> = [];
+      let messagesCursor: string | null = null;
+      do {
+        const res = dispatchMarketMcpTool(kernel, "town-bulk-wholesale", "get_my_org", messagesCursor ? { messagesCursor } : {});
+        expect(res.ok).toBe(true);
+        const org = res.result as { messages: typeof msgs; page: { nextMessagesCursor: string | null } };
+        msgs.push(...org.messages);
+        messagesCursor = org.page.nextMessagesCursor;
+      } while (messagesCursor);
+      expect(msgs).toHaveLength(51);
       expect(msgs.some((m) => m.fromId === "pier-dogs" && m.body === "urgent hotdog quote")).toBe(true);
     });
   });

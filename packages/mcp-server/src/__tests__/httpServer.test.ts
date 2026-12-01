@@ -5,9 +5,9 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MARKET_MCP_TOOLS, MarketKernel } from "@tico-town/kernel";
+import { MARKET_MCP_TOOLS, MarketKernel, createScriptedMarketAgents, runMarketAgentTurn } from "@tico-town/kernel";
 import { afterEach, describe, expect, it } from "vitest";
-import { JSON_RPC_ERROR, createMarketHttpServer, type MarketHttpServerOptions } from "../index.js";
+import { JSON_RPC_ERROR, MAX_REQUEST_ID_LENGTH, createMarketHttpServer, type MarketHttpServerOptions } from "../index.js";
 
 const SQUEEZE_TOKEN = "tok-sunny-squeeze-0123456789abcdef";
 const CRAFT_TOKEN = "tok-craft-lemonade-0123456789abcdef";
@@ -135,6 +135,71 @@ describe("market HTTP MCP server", () => {
     const swiftOrg = await call(base, SWIFT_TOKEN, "get_my_org");
     expect(swiftOrg.payload.result.orders.map((o: { id: string }) => o.id)).toEqual([orderId]);
   });
+
+  it("serves bounded, paged market reads over HTTP", async () => {
+    const { base } = await start();
+    await call(base, SQUEEZE_TOKEN, "place_b2b_order", { sellerId: "suncrest-citrus", sku: "lemons", quantity: 5 });
+    const orders = await call(base, SWIFT_TOKEN, "list_open_orders", { limit: 5 });
+    expect(orders.payload.result).toMatchObject({ total: 1, nextCursor: null });
+    expect(orders.payload.result.items[0]).toMatchObject({ buyerId: "sunny-squeeze", yourMinEtaMinutes: expect.any(Number) });
+
+    const page = await call(base, SWIFT_TOKEN, "search_listings", { type: "wholesale", limit: 2 });
+    expect(page.payload.result.items).toHaveLength(2);
+    expect(page.payload.result.nextCursor).toEqual(expect.any(String));
+    const next = await call(base, SWIFT_TOKEN, "search_listings", { type: "wholesale", limit: 2, cursor: page.payload.result.nextCursor });
+    expect(next.payload.result.items[0]).not.toEqual(page.payload.result.items[0]);
+    // Page size is capped by the schema.
+    expect((await call(base, SWIFT_TOKEN, "search_listings", { limit: 21 })).isError).toBe(true);
+    expect((await call(base, SQUEEZE_TOKEN, "get_my_org", { ordersLimit: 1 })).payload.result.page).toMatchObject({ ordersTotal: 1 });
+  });
+
+  it("S2: keeps every read reply under 16 KB on the wire at 1,000 entities, escape-heavy inbox and longest id included", async () => {
+    const kernel = MarketKernel.createTicoTown(11, { scaleCount: 1000 });
+    const { base } = await start({ kernel });
+    for (let i = 0; i < 4; i++) {
+      kernel.tick(5);
+      runMarketAgentTurn(kernel, createScriptedMarketAgents(kernel.getState(), ["sunny-squeeze", "swiftwheel"]));
+    }
+    // Bodies that grow most when escaped twice (once in `text`, again in the JSON-RPC envelope).
+    const bodies = ['"\\\n'.repeat(166), "\u0001".repeat(500), '"'.repeat(500)];
+    for (const sender of kernel.getState().entities.slice(10, 200)) {
+      for (const body of bodies) kernel.applyAction(sender.id, { type: "send_message", toId: "sunny-squeeze", body });
+    }
+    const id = "\u0001".repeat(MAX_REQUEST_ID_LENGTH);
+    const wire = async (token: string, name: string, args: Record<string, unknown>) => {
+      const res = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const text = await res.text();
+      const body = JSON.parse(text);
+      return { bytes: Buffer.byteLength(text, "utf8"), payload: JSON.parse(body.result.content[0].text) };
+    };
+    const cases: Array<[string, string, Record<string, unknown>]> = [
+      [SQUEEZE_TOKEN, "get_my_org", { messagesLimit: 20 }],
+      [SQUEEZE_TOKEN, "get_my_org", { ordersLimit: 20, bidsLimit: 20, messagesLimit: 20 }],
+      [SQUEEZE_TOKEN, "get_market_state", {}],
+      [SWIFT_TOKEN, "search_listings", { limit: 20 }],
+      [SWIFT_TOKEN, "list_open_orders", { limit: 20 }],
+      [SWIFT_TOKEN, "get_my_org", {}],
+    ];
+    for (const [token, name, args] of cases) {
+      const { bytes, payload } = await wire(token, name, args);
+      expect(payload.ok, name).toBe(true);
+      expect(bytes, name).toBeLessThanOrEqual(16_384);
+    }
+    const org = (await wire(SQUEEZE_TOKEN, "get_my_org", { messagesLimit: 20 })).payload.result;
+    expect(org.messages.length).toBeGreaterThan(0);
+    expect(org.page.nextMessagesCursor).toEqual(expect.any(String));
+    // Longer request ids are refused, so the envelope reserve always holds.
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${SQUEEZE_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(MAX_REQUEST_ID_LENGTH + 1), method: "ping" }),
+    });
+    expect(res.status).toBe(400);
+  }, 60_000);
 
   it("validates tool arguments against inputSchema", async () => {
     const { base } = await start();

@@ -1,7 +1,8 @@
-import { nextRandom, seedToRngState } from "../random.js";
 import type { Point } from "../types.js";
+import { createMarketSchedule, drawStream, extendMarketSchedule } from "./schedule.js";
 import {
   BUSINESS_TYPE_RULES,
+  RAW_SKU_IDS,
   type BusinessEntity,
   type BusinessType,
   type MarketCitizen,
@@ -150,12 +151,62 @@ export const MARKET_MAP = { name: "Tico Town", width: 14, height: 10 } as const;
 export interface TicoTownMarketOptions {
   /** Subset of the roster to run (2+ ids). Defaults to all 10. */
   entityIds?: string[];
-  /** Fixed for the whole run. Defaults to `mild`. */
+  /** Starting weather (default `mild`). Setting it pins the weather for the whole run unless `dynamicWeather` is true. */
   weather?: Weather;
+  /** Weather changes every 240–360 sim minutes on a seed-fixed schedule. Default: on unless `weather` is set. */
+  dynamicWeather?: boolean;
+  /** Seed-fixed supply and demand shocks. Default: same as `dynamicWeather`. */
+  shocks?: boolean;
   /** Extra businesses beyond the preset roster (for 10+ entity runs). */
   extraEntities?: MarketEntitySpec[];
-  /** Number of citizens walking Tico Town. Default 24. */
+  /**
+   * Total businesses: the 10 named ones plus generated suppliers, stands, and couriers (3:5:2)
+   * spread over the town grid. 10..5000; can't be combined with `entityIds`.
+   */
+  scaleCount?: number;
+  /** Number of citizens walking Tico Town. Default 24, or 2 per business (max 500) with `scaleCount`. */
   citizenCount?: number;
+}
+
+const SCALE_PATTERN: readonly BusinessType[] = ["supplier", "stand", "stand", "courier", "stand", "supplier", "stand", "stand", "courier", "supplier"];
+const SUPPLIER_KITS: ReadonlyArray<Partial<Record<RawSkuId, number>>> = [
+  { lemons: 0.5 },
+  { sugar: 0.2, cups: 0.1, hotdog_pack: 1.5 },
+  { ice: 0.25 },
+];
+const STAND_KITS: ReadonlyArray<Pick<MarketEntitySpec, "inventory" | "listings">> = [
+  { inventory: { lemons: 8, sugar: 8, ice: 8, cups: 8, lemonade: 6 }, listings: { lemonade: 3.5 } },
+  { inventory: { hotdog_pack: 8, hotdog: 6 }, listings: { hotdog: 5 } },
+  { inventory: { lemons: 6, sugar: 6, ice: 6, cups: 6, lemonade: 4, hotdog_pack: 4, hotdog: 3 }, listings: { lemonade: 3.5, hotdog: 5 } },
+];
+const SCALE_NAMES = ["Maple", "Harbor", "Cedar", "Sunset", "River", "Golden", "Willow", "Summit", "Bayview", "Orchard", "Pine", "Lantern"];
+
+/** Deterministic extra businesses `#11..#scaleCount`, drawn from the seed's `scale` stream. */
+function scaledSpecs(seed: number, rng: Record<string, number>, scaleCount: number): MarketEntitySpec[] {
+  const draw = () => drawStream(rng, seed, "scale");
+  const specs: MarketEntitySpec[] = [];
+  for (let n = TICO_TOWN_ROSTER.length + 1; n <= scaleCount; n++) {
+    const type = SCALE_PATTERN[n % SCALE_PATTERN.length];
+    const location = { x: Math.floor(draw() * MARKET_MAP.width), y: Math.floor(draw() * MARKET_MAP.height) };
+    const reputation = 55 + Math.floor(draw() * 21);
+    const kit = Math.floor(draw() * 3);
+    const priceFactor = 0.9 + Math.floor(draw() * 31) / 100;
+    const name = `${SCALE_NAMES[n % SCALE_NAMES.length]} ${n}`;
+    if (type === "supplier") {
+      const listings = Object.fromEntries(
+        Object.entries(SUPPLIER_KITS[kit]).map(([sku, price]) => [sku, Math.round(price * priceFactor * 100) / 100]),
+      );
+      const inventory = Object.fromEntries(Object.keys(listings).map((sku) => [sku, SUPPLY_PROFILES[sku as RawSkuId].cap / 2]));
+      specs.push({ id: `supplier-${n}`, name: `${name} Supply`, type, location, cash: 200, reputation, inventory, listings });
+    } else if (type === "stand") {
+      const { inventory, listings } = STAND_KITS[kit];
+      const priced = Object.fromEntries(Object.entries(listings ?? {}).map(([sku, price]) => [sku, Math.round(price * priceFactor * 100) / 100]));
+      specs.push({ id: `stand-${n}`, name: `${name} Stand`, type, location, cash: 150, reputation, inventory: { ...inventory }, listings: priced });
+    } else {
+      specs.push({ id: `courier-${n}`, name: `${name} Couriers`, type, location, cash: 100, reputation });
+    }
+  }
+  return specs;
 }
 
 const CITIZEN_NAMES = [
@@ -171,6 +222,8 @@ function isFinitePoint(p: Point): boolean {
 
 function entityFromSpec(spec: MarketEntitySpec): BusinessEntity {
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(spec.id)) throw new Error(`Invalid entity id: ${spec.id}`);
+  // Names appear in bounded MCP views, so they stay short.
+  if (typeof spec.name !== "string" || spec.name.length < 1 || spec.name.length > 64) throw new Error(`Entity ${spec.id} needs a 1–64 character name.`);
   if (!isFinitePoint(spec.location)) throw new Error(`Entity ${spec.id} is off the Tico Town map.`);
   if (!Number.isFinite(spec.cash) || spec.cash < 0) throw new Error(`Entity ${spec.id} needs non-negative cash.`);
   const listings: Record<string, MarketListing> = {};
@@ -201,27 +254,32 @@ function entityFromSpec(spec: MarketEntitySpec): BusinessEntity {
 
 /** Builds the Tico Town market: any 2+ entities from the roster plus optional extras. */
 export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = {}): MarketState {
-  const extras = options.extraEntities ?? [];
+  if (!Number.isInteger(seed)) throw new Error("seed must be an integer.");
+  const rng: Record<string, number> = {};
+  const { scaleCount } = options;
+  if (scaleCount !== undefined) {
+    if (!Number.isInteger(scaleCount) || scaleCount < TICO_TOWN_ROSTER.length || scaleCount > 5000) {
+      throw new Error(`scaleCount must be an integer in ${TICO_TOWN_ROSTER.length}..5000.`);
+    }
+    if (options.entityIds) throw new Error("scaleCount can't be combined with entityIds.");
+  }
+  const extras = [...(scaleCount ? scaledSpecs(seed, rng, scaleCount) : []), ...(options.extraEntities ?? [])];
   const catalog = [...TICO_TOWN_ROSTER, ...extras];
+  const byId = new Map(catalog.map((spec) => [spec.id, spec]));
   const ids = options.entityIds ? [...options.entityIds, ...extras.map((e) => e.id)] : catalog.map((e) => e.id);
   if (new Set(ids).size !== ids.length) throw new Error("Entity ids must be unique.");
   if (ids.length < 2) throw new Error("A Tico Town market needs at least 2 entities.");
   const specs = ids.map((id) => {
-    const spec = catalog.find((s) => s.id === id);
+    const spec = byId.get(id);
     if (!spec) throw new Error(`Unknown Tico Town entity: ${id}`);
     return spec;
   });
 
-  if (!Number.isInteger(seed)) throw new Error("seed must be an integer.");
   const weather = options.weather ?? "mild";
   if (!WEATHERS.includes(weather)) throw new Error(`Unknown weather: ${String(weather)}`);
-  let rngState = seedToRngState(seed);
-  const rand = () => {
-    const r = nextRandom(rngState);
-    rngState = r.state;
-    return r.value;
-  };
-  const citizenCount = options.citizenCount ?? 24;
+  const dynamicWeather = options.dynamicWeather ?? options.weather === undefined;
+  const rand = () => drawStream(rng, seed, "citizens");
+  const citizenCount = options.citizenCount ?? (scaleCount ? Math.min(500, scaleCount * 2) : 24);
   if (!Number.isInteger(citizenCount) || citizenCount < 0 || citizenCount > 500) {
     throw new Error("citizenCount must be an integer in 0..500.");
   }
@@ -235,11 +293,12 @@ export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = 
     patience: 100,
   }));
 
-  return {
+  const state: MarketState = {
     seed,
-    rngState,
+    rng,
     minute: 0,
     weather,
+    schedule: createMarketSchedule(dynamicWeather, options.shocks ?? dynamicWeather),
     map: { ...MARKET_MAP },
     entities: specs.map(entityFromSpec),
     orders: [],
@@ -248,4 +307,6 @@ export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = 
     messages: [],
     nextId: 1,
   };
+  extendMarketSchedule(state);
+  return state;
 }
