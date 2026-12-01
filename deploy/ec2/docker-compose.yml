@@ -15,6 +15,13 @@ x-tico-env: &tico-env
   TICO_INTEGRATIONS_DIR: /tico/integrations
   TICO_TOWN_MCP_URL: http://tico-town:8787/mcp
   TICO_TOWN_MCP_TOKEN_FILE: /run/tico-town/token
+  # Sim mode: these instances hold no real company data, so skip backups, telemetry, update checks and
+  # support sessions (frees ~600 MiB and 20 background processes across 10 instances). Lives here, not in
+  # x-tico-instance, because each service's own `environment:` would replace (not merge) that block.
+  TICO_BACKUP: "off"
+  TICO_TELEMETRY: "off"
+  TICO_UPDATE_CHECK: "off"
+  TICO_SUPPORT: "off"
 
 # One Tico server (upstream `server` image: database and registry in /data, web app on :8765). It runs no
 # bots itself: a Tico runner joins it (README.md, "Attach a runner"). Each service below adds its team,

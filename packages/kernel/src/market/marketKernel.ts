@@ -1,6 +1,7 @@
 import { nextRandom } from "../random.js";
 import type { Point } from "../types.js";
 import { SUPPLY_PROFILES, createTicoTownMarket, type TicoTownMarketOptions } from "./preset.js";
+import { createMarketSchedule, drawStream, extendMarketSchedule, hashUnit } from "./schedule.js";
 import {
   BUSINESS_TYPE_RULES,
   PRODUCT_SKU_IDS,
@@ -12,14 +13,20 @@ import {
   type DeliveryBid,
   type LeaderboardEntry,
   type MarketAction,
+  type MarketDailyHash,
+  type MarketIndex,
   type MarketActionRecord,
   type MarketEvent,
   type MarketEventType,
   type MarketReplayLog,
+  type MarketReplayLogV2,
+  type MarketShock,
   type MarketState,
   type MarketTimelineEntry,
   type ProductSkuId,
   type RawSkuId,
+  type ReadonlyDeliveryBid,
+  type ReadonlyMarketState,
   type SkuId,
   type Weather,
 } from "./types.js";
@@ -46,6 +53,12 @@ export const MARKET_RULES = {
   citizenStepMinutes: 10,
   spoilageStepMinutes: 15,
   restockStepMinutes: 60,
+  /** Delivered/cancelled orders (and their bids) leave hot state this long after they close. */
+  archiveAfterMinutes: 60,
+  /** The archive keeps only the most recent closed orders and bids (events keep the full history). */
+  maxArchivedRecords: 5000,
+  /** A state hash is recorded for replays at the end of every sim day. */
+  dayMinutes: 1440,
 } as const;
 
 /** Per 15 minutes: fraction of units lost. */
@@ -64,6 +77,21 @@ export const CITIZEN_WILLINGNESS: Record<ProductSkuId, Record<Weather, number>> 
   hotdog: { sunny_hot: 7, mild: 7.5, rainy: 8 },
 };
 
+const SUPPLY_SHOCKS = ["supply_shortage", "supply_glut"] as const;
+const DEMAND_SHOCKS = ["demand_surge"] as const;
+
+function shockSummary(shock: MarketShock): string {
+  const pct = Math.round(Math.abs(shock.multiplier - 1) * 100);
+  switch (shock.kind) {
+    case "supply_shortage":
+      return `Shortage: ${shock.sku} restocks ${pct}% slower until minute ${shock.endMinute}.`;
+    case "supply_glut":
+      return `Glut: ${shock.sku} restocks ${pct}% faster until minute ${shock.endMinute}.`;
+    case "demand_surge":
+      return `Rush: citizens want ${shock.sku} ${pct}% more until minute ${shock.endMinute}.`;
+  }
+}
+
 const DIRECTIONS: Point[] = [
   { x: 1, y: 0 },
   { x: -1, y: 0 },
@@ -73,6 +101,19 @@ const DIRECTIONS: Point[] = [
 
 function clone<T>(value: T): T {
   return structuredClone(value);
+}
+
+/** Deep copy of plain JSON-like data with every object and array frozen (several times faster than structuredClone + freeze). */
+function frozenCopy<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) {
+    const out: unknown[] = new Array(value.length);
+    for (let i = 0; i < value.length; i++) out[i] = frozenCopy(value[i]);
+    return Object.freeze(out) as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const key in value) out[key] = frozenCopy((value as Record<string, unknown>)[key]);
+  return Object.freeze(out) as T;
 }
 
 /** Money is kept in cents so long runs never drift. */
@@ -123,14 +164,77 @@ function isPositiveInt(value: unknown, max: number): value is number {
   return Number.isInteger(value) && (value as number) > 0 && (value as number) <= max;
 }
 
+/** Deterministic 53-bit fingerprint (cyrb53) of the JSON state; runs in browsers and Node alike. */
+export function hashMarketState(state: ReadonlyMarketState): string {
+  const text = JSON.stringify(state);
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+}
+
+function isTerminal(order: B2BOrder): boolean {
+  return order.status === "delivered" || order.status === "cancelled";
+}
+
+function counter(map: Map<string, number>, key: string, delta: number): void {
+  const next = (map.get(key) ?? 0) + delta;
+  if (next === 0) map.delete(key);
+  else map.set(key, next);
+}
+
+/** States saved before named streams and schedules (v1 replays) run unchanged on the legacy single stream. */
+function normalizeState(state: MarketState): MarketState {
+  const legacy = state as Partial<MarketState>;
+  if (!legacy.rng) state.rng = {};
+  if (!legacy.schedule) state.schedule = createMarketSchedule(false, false);
+  return state;
+}
+
+const NO_BIDS: readonly ReadonlyDeliveryBid[] = Object.freeze([]);
+
+/** O(1) lookups over a read-only state (e.g. `kernel.getState()`, or the step snapshot). */
+export function buildMarketIndex(state: ReadonlyMarketState): MarketIndex {
+  const entities = new Map(state.entities.map((e) => [e.id, e]));
+  const bids = new Map<string, ReadonlyDeliveryBid[]>();
+  for (const bid of state.bids) {
+    const list = bids.get(bid.orderId);
+    if (list) list.push(bid);
+    else bids.set(bid.orderId, [bid]);
+  }
+  const open = new Map<string, number>();
+  const transit = new Map<string, number>();
+  for (const o of state.orders) {
+    if (o.status === "open_for_bids" || o.status === "in_transit") counter(open, o.buyerId, 1);
+    if (o.status === "in_transit" && o.assignedCourierId) counter(transit, o.assignedCourierId, 1);
+  }
+  for (const list of bids.values()) Object.freeze(list);
+  return Object.freeze<MarketIndex>({
+    entity: (id) => entities.get(id),
+    bidsForOrder: (orderId) => bids.get(orderId) ?? NO_BIDS,
+    openOrderCount: (buyerId) => open.get(buyerId) ?? 0,
+    inTransitCount: (courierId) => transit.get(courierId) ?? 0,
+  });
+}
+
 export interface MarketApplyOptions {
   rationale?: string;
 }
 
 /**
- * Deterministic multi-business Tico Town market. Every random draw comes from the seeded
- * Mulberry32 state stored in `MarketState`, and every tick and action is recorded in order,
+ * Deterministic multi-business Tico Town market. Every random draw comes from a named, seeded
+ * Mulberry32 stream stored in `MarketState`, and every tick and action is recorded in order,
  * so `MarketKernel.fromReplay(kernel.exportReplay())` rebuilds the exact same world.
+ *
+ * Hot state holds only live work: closed orders and their bids move to an archive
+ * `archiveAfterMinutes` after they close (legacy v1 states keep them, as v1 did). Lookups go
+ * through indexes kept in sync on every change.
  */
 export class MarketKernel {
   private readonly initialState: MarketState;
@@ -138,32 +242,89 @@ export class MarketKernel {
   private actions: MarketActionRecord[] = [];
   private events: MarketEvent[] = [];
   private timeline: MarketTimelineEntry[] = [];
+  private dailyStateHashes: MarketDailyHash[] = [];
+  private archivedOrders: B2BOrder[] = [];
+  private archivedBids: DeliveryBid[] = [];
   private actionSeq = 1;
   private eventSeq = 1;
+  /** False for legacy (v1) states, so their replays keep closed orders and give the same rejections. */
+  private readonly archiveTerminal: boolean;
+  /** Frozen copy of the state and its index, made on first read after a change and shared until the next one. */
+  private snapshot?: { state: ReadonlyMarketState; index: MarketIndex };
+  /** Closed bids never change again, so their frozen copies carry over from one snapshot to the next. */
+  private readonly frozenClosedBids = new WeakMap<DeliveryBid, ReadonlyDeliveryBid>();
+
+  private readonly entityById = new Map<string, BusinessEntity>();
+  private readonly orderById = new Map<string, B2BOrder>();
+  private readonly bidById = new Map<string, DeliveryBid>();
+  private readonly bidsByOrder = new Map<string, DeliveryBid[]>();
+  private readonly openOrdersByBuyer = new Map<string, number>();
+  private readonly inTransitByCourier = new Map<string, number>();
 
   constructor(initialState: MarketState) {
-    this.initialState = clone(initialState);
-    this.state = clone(initialState);
+    this.initialState = normalizeState(clone(initialState));
+    this.state = clone(this.initialState);
+    this.archiveTerminal = this.initialState.rngState === undefined;
+    this.rebuildIndexes();
   }
 
   static createTicoTown(seed = 1, options?: TicoTownMarketOptions): MarketKernel {
     return new MarketKernel(createTicoTownMarket(seed, options));
   }
 
+  /** Rebuilds a run from a version 1 or 2 log. Version 2 logs throw if a daily or the final state hash drifts. */
   static fromReplay(log: MarketReplayLog): MarketKernel {
-    if (log.kind !== "tico-town-market" || log.version !== 1) {
-      throw new Error("Not a Tico Town market replay (expected kind tico-town-market, version 1).");
+    if (log.kind !== "tico-town-market" || (log.version !== 1 && log.version !== 2)) {
+      throw new Error("Not a Tico Town market replay (expected kind tico-town-market, version 1 or 2).");
     }
     const kernel = new MarketKernel(log.initialState);
     for (const entry of log.timeline) {
       if (entry.type === "tick") kernel.tick(entry.minutes);
       else kernel.applyAction(entry.record.actorId, entry.record.action, { rationale: entry.record.rationale });
     }
+    if (log.version === 2) {
+      const expected = log.dailyStateHashes ?? [];
+      const actual = kernel.dailyStateHashes;
+      const drift = expected.find((h, i) => actual[i]?.minute !== h.minute || actual[i]?.hash !== h.hash);
+      if (drift || expected.length !== actual.length) {
+        throw new Error(`Replay drifted from the recorded run${drift ? ` on day ${drift.day}` : ""}.`);
+      }
+      if (kernel.state.minute !== log.finalMinute) throw new Error("Replay drifted from the recorded run: final minute differs.");
+      if (hashMarketState(kernel.state) !== log.finalStateHash) throw new Error("Replay drifted from the recorded run: final state differs.");
+    }
     return kernel;
   }
 
+  /** A safe deep copy for external callers. */
   getState(): MarketState {
     return clone(this.state);
+  }
+
+  /**
+   * A deep-frozen copy of the state: one copy per step, shared by every reader until the next
+   * tick or action, so no reader can change the kernel through it.
+   */
+  getReadOnlyView(): ReadonlyMarketState {
+    return this.readOnly().state;
+  }
+
+  /** O(1) lookups over `getReadOnlyView()` (same frozen objects). */
+  get index(): MarketIndex {
+    return this.readOnly().index;
+  }
+
+  private readOnly(): { state: ReadonlyMarketState; index: MarketIndex } {
+    if (!this.snapshot) {
+      const bids = this.state.bids.map((bid) => {
+        if (bid.status === "open") return frozenCopy(bid);
+        let frozen = this.frozenClosedBids.get(bid);
+        if (!frozen) this.frozenClosedBids.set(bid, (frozen = frozenCopy(bid)));
+        return frozen;
+      });
+      const state: ReadonlyMarketState = Object.freeze({ ...frozenCopy({ ...this.state, bids: [] }), bids: Object.freeze(bids) });
+      this.snapshot = { state, index: buildMarketIndex(state) };
+    }
+    return this.snapshot;
   }
 
   getEntity(id: string): BusinessEntity | undefined {
@@ -179,15 +340,29 @@ export class MarketKernel {
     return clone(this.events);
   }
 
-  exportReplay(): MarketReplayLog {
+  /** Recently closed orders and bids moved out of hot state (up to `2 × maxArchivedRecords`), oldest first. */
+  getArchivedOrders(): B2BOrder[] {
+    return clone(this.archivedOrders);
+  }
+
+  getArchivedBids(): DeliveryBid[] {
+    return clone(this.archivedBids);
+  }
+
+  getDailyStateHashes(): MarketDailyHash[] {
+    return clone(this.dailyStateHashes);
+  }
+
+  /** Version 2: initial state + timeline + daily and final state hashes. Actions and events are rebuilt on replay. */
+  exportReplay(): MarketReplayLogV2 {
     return {
       kind: "tico-town-market",
-      version: 1,
+      version: 2,
       initialState: clone(this.initialState),
       finalMinute: this.state.minute,
-      actions: clone(this.actions),
-      events: clone(this.events),
       timeline: clone(this.timeline),
+      dailyStateHashes: clone(this.dailyStateHashes),
+      finalStateHash: hashMarketState(this.state),
     };
   }
 
@@ -219,6 +394,7 @@ export class MarketKernel {
    * so an entity can only change its own listings, stock, orders, bids, and messages.
    */
   applyAction(actorId: string, rawAction: MarketAction, opts: MarketApplyOptions = {}): MarketActionRecord {
+    this.snapshot = undefined;
     // Work on the JSON form so the live run and a replay from saved JSON see identical input.
     const action = canonicalAction(rawAction) ?? ({ type: "invalid" } as unknown as MarketAction);
     const actor = this.findEntity(actorId);
@@ -267,10 +443,7 @@ export class MarketKernel {
         if (!listing || !listing.active || !BUSINESS_TYPE_RULES[seller.type].canList.includes(action.sku)) {
           return this.reject(actorId, action, `${seller.name} has no active listing for ${action.sku}.`, opts);
         }
-        const openOrders = this.state.orders.filter(
-          (o) => o.buyerId === actor.id && (o.status === "open_for_bids" || o.status === "in_transit"),
-        ).length;
-        if (openOrders >= MARKET_RULES.maxOpenOrdersPerBuyer) {
+        if ((this.openOrdersByBuyer.get(actor.id) ?? 0) >= MARKET_RULES.maxOpenOrdersPerBuyer) {
           return this.reject(actorId, action, `Too many open orders (max ${MARKET_RULES.maxOpenOrdersPerBuyer}).`, opts);
         }
         const stock = seller.inventory[action.sku] ?? 0;
@@ -298,6 +471,8 @@ export class MarketKernel {
           status: "open_for_bids",
         };
         this.state.orders.push(order);
+        this.orderById.set(order.id, order);
+        counter(this.openOrdersByBuyer, actor.id, 1);
         this.emit("order_placed", `${actor.name} ordered ${order.quantity} ${order.sku} from ${seller.name} ($${totalCost.toFixed(2)}).`, {
           orderId: order.id,
           buyerId: actor.id,
@@ -308,7 +483,7 @@ export class MarketKernel {
 
       case "bid_delivery": {
         if (!rules.canBidDelivery) return this.reject(actorId, action, "Only couriers can bid on deliveries.", opts);
-        const order = this.state.orders.find((o) => o.id === action.orderId);
+        const order = typeof action.orderId === "string" ? this.orderById.get(action.orderId) : undefined;
         if (!order) return this.reject(actorId, action, `Unknown order: ${String(action.orderId)}`, opts);
         if (order.status !== "open_for_bids") return this.reject(actorId, action, `Order ${order.id} is not open for bids.`, opts);
         if (!isPositiveFinite(action.fee) || action.fee > MARKET_RULES.maxDeliveryFee) {
@@ -321,8 +496,8 @@ export class MarketKernel {
         const fee = money(action.fee);
         if (fee <= 0) return this.reject(actorId, action, "Fee rounds to $0.00.", opts);
         // A courier may revise its offer: the new bid replaces its previous open one.
-        for (const old of this.state.bids) {
-          if (old.orderId === order.id && old.courierId === actor.id && old.status === "open") old.status = "replaced";
+        for (const old of this.bidsByOrder.get(order.id) ?? []) {
+          if (old.courierId === actor.id && old.status === "open") old.status = "replaced";
         }
         const bid: DeliveryBid = {
           id: this.allocId("bid"),
@@ -334,6 +509,10 @@ export class MarketKernel {
           placedAtMinute: this.state.minute,
         };
         this.state.bids.push(bid);
+        this.bidById.set(bid.id, bid);
+        const orderBids = this.bidsByOrder.get(order.id);
+        if (orderBids) orderBids.push(bid);
+        else this.bidsByOrder.set(order.id, [bid]);
         this.emit("bid_placed", `${actor.name} bids $${fee.toFixed(2)} / ${bid.etaMinutes} min on ${order.id}.`, {
           bidId: bid.id,
           orderId: order.id,
@@ -343,9 +522,9 @@ export class MarketKernel {
       }
 
       case "accept_delivery_bid": {
-        const bid = this.state.bids.find((b) => b.id === action.bidId);
+        const bid = typeof action.bidId === "string" ? this.bidById.get(action.bidId) : undefined;
         if (!bid) return this.reject(actorId, action, `Unknown bid: ${String(action.bidId)}`, opts);
-        const order = this.state.orders.find((o) => o.id === bid.orderId);
+        const order = this.orderById.get(bid.orderId);
         if (!order || order.buyerId !== actor.id) {
           return this.reject(actorId, action, "You can only accept bids on your own orders.", opts);
         }
@@ -353,8 +532,7 @@ export class MarketKernel {
         if (bid.status !== "open") return this.reject(actorId, action, `Bid ${bid.id} is ${bid.status}.`, opts);
         const courier = this.findEntity(bid.courierId);
         if (!courier) return this.reject(actorId, action, `Courier ${bid.courierId} is not in this market.`, opts);
-        const active = this.state.orders.filter((o) => o.status === "in_transit" && o.assignedCourierId === courier.id).length;
-        if (active >= MARKET_RULES.courierCapacity) {
+        if ((this.inTransitByCourier.get(courier.id) ?? 0) >= MARKET_RULES.courierCapacity) {
           return this.reject(actorId, action, `${courier.name} is at capacity (${MARKET_RULES.courierCapacity} deliveries).`, opts);
         }
         // The courier may have moved since bidding; an ETA it can no longer make is stale.
@@ -366,11 +544,12 @@ export class MarketKernel {
         actor.cash = money(actor.cash - bid.fee);
         actor.spend = money(actor.spend + bid.fee);
         bid.status = "accepted";
-        for (const other of this.state.bids) {
-          if (other.orderId === order.id && other.id !== bid.id && other.status === "open") other.status = "rejected";
+        for (const other of this.bidsByOrder.get(order.id) ?? []) {
+          if (other.id !== bid.id && other.status === "open") other.status = "rejected";
         }
         order.status = "in_transit";
         order.assignedCourierId = courier.id;
+        counter(this.inTransitByCourier, courier.id, 1);
         order.deliveryFee = bid.fee;
         order.deliverAtMinute = this.state.minute + bid.etaMinutes;
         this.emit("bid_accepted", `${actor.name} hired ${courier.name} for ${order.id} ($${bid.fee.toFixed(2)}).`, {
@@ -441,19 +620,94 @@ export class MarketKernel {
     if (!isPositiveInt(minutes, MARKET_RULES.maxTickMinutes)) {
       throw new Error(`tick minutes must be an integer from 1 to ${MARKET_RULES.maxTickMinutes}.`);
     }
+    this.snapshot = undefined;
     this.timeline.push({ type: "tick", minutes });
     for (let i = 0; i < minutes; i++) {
       this.state.minute += 1;
       const m = this.state.minute;
+      this.advanceSchedule();
       this.settleDeliveries();
       this.expireOrders();
-      if (m % MARKET_RULES.spoilageStepMinutes === 0) this.spoil();
+      if (m % MARKET_RULES.spoilageStepMinutes === 0) {
+        this.spoil();
+        if (this.archiveTerminal) this.archiveClosed();
+      }
       if (m % MARKET_RULES.restockStepMinutes === 0) {
         this.restock();
         this.payCitizens();
       }
       if (m % MARKET_RULES.citizenStepMinutes === 0) this.stepCitizens();
+      if (m % MARKET_RULES.dayMinutes === 0) {
+        this.dailyStateHashes.push({ day: m / MARKET_RULES.dayMinutes, minute: m, hash: hashMarketState(this.state) });
+      }
     }
+  }
+
+  /** Applies scheduled weather changes and starts/ends shocks; draws the next day when needed. */
+  private advanceSchedule(): void {
+    const schedule = this.state.schedule;
+    const m = this.state.minute;
+    if (!schedule.dynamicWeather && !schedule.shocksEnabled) return;
+    if (m >= schedule.generatedUntil) extendMarketSchedule(this.state);
+    while (schedule.weather.length > 0 && schedule.weather[0].minute <= m) {
+      const change = schedule.weather.shift()!;
+      if (change.weather === this.state.weather) continue;
+      const from = this.state.weather;
+      this.state.weather = change.weather;
+      this.emit("weather_changed", `Weather turns ${change.weather.replace("_", " ")}.`, { from, to: change.weather });
+    }
+    if (schedule.shocks.length === 0) return;
+    let ended = false;
+    for (const shock of schedule.shocks) {
+      if (shock.startMinute === m) this.emit("shock_started", shockSummary(shock), { ...shock });
+      if (shock.endMinute === m) {
+        this.emit("shock_ended", `${shock.kind.replace("_", " ")} on ${shock.sku} is over.`, { id: shock.id });
+        ended = true;
+      }
+    }
+    if (ended || schedule.shocks[0].endMinute <= m) schedule.shocks = schedule.shocks.filter((s) => s.endMinute > m);
+  }
+
+  /** Product of active shock multipliers on `sku` (1 when none). */
+  private shockMultiplier(sku: SkuId, kinds: ReadonlyArray<MarketShock["kind"]>): number {
+    let multiplier = 1;
+    for (const shock of this.state.schedule.shocks) {
+      if (shock.sku === sku && kinds.includes(shock.kind) && shock.startMinute <= this.state.minute && this.state.minute < shock.endMinute) {
+        multiplier *= shock.multiplier;
+      }
+    }
+    return multiplier;
+  }
+
+  /** Moves orders closed for `archiveAfterMinutes`, and all their bids, out of hot state. */
+  private archiveClosed(): void {
+    const cutoff = this.state.minute - MARKET_RULES.archiveAfterMinutes;
+    const closedAt = (o: B2BOrder) => (o.status === "delivered" ? (o.deliveredAtMinute ?? o.dueAtMinute) : o.dueAtMinute);
+    if (!this.state.orders.some((o) => isTerminal(o) && closedAt(o) <= cutoff)) return;
+    const keep: B2BOrder[] = [];
+    const archived = new Set<string>();
+    for (const order of this.state.orders) {
+      if (!isTerminal(order) || closedAt(order) > cutoff) {
+        keep.push(order);
+        continue;
+      }
+      archived.add(order.id);
+      this.archivedOrders.push(order);
+      this.orderById.delete(order.id);
+      for (const bid of this.bidsByOrder.get(order.id) ?? []) this.bidById.delete(bid.id);
+      this.bidsByOrder.delete(order.id);
+    }
+    this.state.orders = keep;
+    const hotBids: DeliveryBid[] = [];
+    for (const bid of this.state.bids) {
+      if (archived.has(bid.orderId)) this.archivedBids.push(bid);
+      else hotBids.push(bid);
+    }
+    this.state.bids = hotBids;
+    // Trim in batches so a long run never pays to shift the archive on every close.
+    const max = MARKET_RULES.maxArchivedRecords;
+    if (this.archivedOrders.length > 2 * max) this.archivedOrders = this.archivedOrders.slice(-max);
+    if (this.archivedBids.length > 2 * max) this.archivedBids = this.archivedBids.slice(-max);
   }
 
   private settleDeliveries(): void {
@@ -468,6 +722,8 @@ export class MarketKernel {
       const fee = order.deliveryFee ?? 0;
       order.status = "delivered";
       order.deliveredAtMinute = this.state.minute;
+      counter(this.openOrdersByBuyer, order.buyerId, -1);
+      counter(this.inTransitByCourier, courier.id, -1);
       buyer.inventory[order.sku] = (buyer.inventory[order.sku] ?? 0) + order.quantity;
       seller.cash = money(seller.cash + order.totalCost);
       seller.revenue = money(seller.revenue + order.totalCost);
@@ -493,25 +749,31 @@ export class MarketKernel {
       const buyer = this.findEntity(order.buyerId);
       const seller = this.findEntity(order.sellerId);
       order.status = "cancelled";
+      counter(this.openOrdersByBuyer, order.buyerId, -1);
       if (buyer) {
         buyer.cash = money(buyer.cash + order.totalCost);
         buyer.spend = money(buyer.spend - order.totalCost);
       }
       if (seller) seller.inventory[order.sku] = (seller.inventory[order.sku] ?? 0) + order.quantity;
-      for (const bid of this.state.bids) {
-        if (bid.orderId === order.id && bid.status === "open") bid.status = "rejected";
+      for (const bid of this.bidsByOrder.get(order.id) ?? []) {
+        if (bid.status === "open") bid.status = "rejected";
       }
       this.emit("order_cancelled", `${order.id} expired without a courier; buyer refunded.`, { orderId: order.id });
     }
   }
 
+  /**
+   * Each draw is keyed by (seed, entity, SKU, minute), not taken from a stream, so one SKU's
+   * stock (an emptied ice bin, say) never shifts another SKU's spoilage between paired runs.
+   */
   private spoil(): void {
-    const weather = this.state.weather;
+    const { weather, minute, seed } = this.state;
     for (const entity of this.state.entities) {
       for (const sku of ["ice", "lemons"] as const) {
         const qty = entity.inventory[sku] ?? 0;
         if (qty <= 0) continue;
-        const lost = Math.min(qty, Math.floor(qty * SPOILAGE_RATE[sku][weather] + this.random()));
+        const draw = this.state.rngState !== undefined ? this.random("spoilage") : hashUnit(seed, `spoilage:${entity.id}:${sku}:${minute}`);
+        const lost = Math.min(qty, Math.floor(qty * SPOILAGE_RATE[sku][weather] + draw));
         if (lost <= 0) continue;
         entity.inventory[sku] = qty - lost;
         entity.spoilageCount += lost;
@@ -533,7 +795,8 @@ export class MarketKernel {
         const profile = SUPPLY_PROFILES[sku];
         const have = entity.inventory[sku] ?? 0;
         const affordable = Math.floor(entity.cash / profile.unitCost);
-        const add = Math.min(profile.perHour[this.state.weather], profile.cap - have, affordable);
+        const perHour = Math.round(profile.perHour[this.state.weather] * this.shockMultiplier(sku, SUPPLY_SHOCKS));
+        const add = Math.min(perHour, profile.cap - have, affordable);
         if (add <= 0) continue;
         const cost = money(add * profile.unitCost);
         entity.inventory[sku] = have + add;
@@ -551,10 +814,18 @@ export class MarketKernel {
   private stepCitizens(): void {
     const weather = this.state.weather;
     const { width, height } = this.state.map;
+    const thirstRate = Math.round(THIRST_RATE[weather] * this.shockMultiplier("lemonade", DEMAND_SHOCKS));
+    const hungerRate = Math.round(HUNGER_RATE[weather] * this.shockMultiplier("hotdog", DEMAND_SHOCKS));
+    // Listings don't change during a citizen step; stock and reputation do, so those are read live.
+    const stands: Record<ProductSkuId, BusinessEntity[]> = { lemonade: [], hotdog: [] };
+    for (const e of this.state.entities) {
+      if (e.type !== "stand") continue;
+      for (const product of PRODUCT_SKU_IDS) if (e.listings[product]?.active) stands[product].push(e);
+    }
     for (const citizen of this.state.citizens) {
-      citizen.thirst = Math.min(100, citizen.thirst + THIRST_RATE[weather] + Math.floor(this.random() * 3));
-      citizen.hunger = Math.min(100, citizen.hunger + HUNGER_RATE[weather] + Math.floor(this.random() * 3));
-      const dir = DIRECTIONS[Math.floor(this.random() * DIRECTIONS.length)];
+      citizen.thirst = Math.min(100, citizen.thirst + thirstRate + Math.floor(this.random("demand") * 3));
+      citizen.hunger = Math.min(100, citizen.hunger + hungerRate + Math.floor(this.random("demand") * 3));
+      const dir = DIRECTIONS[Math.floor(this.random("citizens") * DIRECTIONS.length)];
       citizen.position = {
         x: clamp(citizen.position.x + dir.x, 0, width - 1),
         y: clamp(citizen.position.y + dir.y, 0, height - 1),
@@ -571,19 +842,26 @@ export class MarketKernel {
         continue;
       }
 
+      // Best-value stand overall (`top`) and best one with stock (`seller`): highest score, then lowest id.
       const willing = CITIZEN_WILLINGNESS[want][weather];
-      const candidates = this.state.entities
-        .filter((e) => {
-          const listing = e.listings[want];
-          return e.type === "stand" && listing?.active && listing.price <= willing && listing.price <= citizen.money;
-        })
-        .map((e) => ({
-          entity: e,
-          score: (0.5 + e.reputation / 100) * (willing - e.listings[want].price) - 0.12 * manhattan(e.location, citizen.position),
-        }))
-        .sort((a, b) => b.score - a.score || (a.entity.id < b.entity.id ? -1 : 1));
+      let top: BusinessEntity | undefined;
+      let topScore = 0;
+      let seller: BusinessEntity | undefined;
+      let sellerScore = 0;
+      for (const e of stands[want]) {
+        const price = e.listings[want].price;
+        if (price > willing || price > citizen.money) continue;
+        const score = (0.5 + e.reputation / 100) * (willing - price) - 0.12 * manhattan(e.location, citizen.position);
+        if (!top || score > topScore || (score === topScore && e.id < top.id)) {
+          top = e;
+          topScore = score;
+        }
+        if ((e.inventory[want] ?? 0) >= 1 && (!seller || score > sellerScore || (score === sellerScore && e.id < seller.id))) {
+          seller = e;
+          sellerScore = score;
+        }
+      }
 
-      const top = candidates[0]?.entity;
       if (top && (top.inventory[want] ?? 0) < 1) {
         top.stockoutCount += 1;
         top.reputation = money(clamp(top.reputation - 1, 0, 100));
@@ -593,7 +871,6 @@ export class MarketKernel {
           sku: want,
         });
       }
-      const seller = candidates.find((c) => (c.entity.inventory[want] ?? 0) >= 1)?.entity;
       if (!seller) {
         citizen.patience -= 10;
         if (citizen.patience <= 0) {
@@ -634,13 +911,33 @@ export class MarketKernel {
   }
 
   private findEntity(id: string): BusinessEntity | undefined {
-    return this.state.entities.find((e) => e.id === id);
+    return this.entityById.get(id);
   }
 
-  private random(): number {
-    const r = nextRandom(this.state.rngState);
-    this.state.rngState = r.state;
-    return r.value;
+  /** Rebuilds every index from `this.state` (constructor only; mutations keep them in sync after that). */
+  private rebuildIndexes(): void {
+    for (const e of this.state.entities) this.entityById.set(e.id, e);
+    for (const order of this.state.orders) {
+      this.orderById.set(order.id, order);
+      if (order.status === "open_for_bids" || order.status === "in_transit") counter(this.openOrdersByBuyer, order.buyerId, 1);
+      if (order.status === "in_transit" && order.assignedCourierId) counter(this.inTransitByCourier, order.assignedCourierId, 1);
+    }
+    for (const bid of this.state.bids) {
+      this.bidById.set(bid.id, bid);
+      const list = this.bidsByOrder.get(bid.orderId);
+      if (list) list.push(bid);
+      else this.bidsByOrder.set(bid.orderId, [bid]);
+    }
+  }
+
+  /** One draw from a named stream, so one system's draws never shift another's (legacy states share one stream). */
+  private random(stream: string): number {
+    if (this.state.rngState !== undefined) {
+      const r = nextRandom(this.state.rngState);
+      this.state.rngState = r.state;
+      return r.value;
+    }
+    return drawStream(this.state.rng, this.state.seed, stream);
   }
 
   private allocId(prefix: string): string {
@@ -664,7 +961,7 @@ export class MarketKernel {
       seq: this.actionSeq++,
       minute: this.state.minute,
       actorId,
-      action: clone(action),
+      action, // already a fresh canonical copy owned by the kernel
       accepted: true,
       ...(createdId ? { createdId } : {}),
       ...(opts.rationale !== undefined ? { rationale: opts.rationale } : {}),
@@ -676,7 +973,7 @@ export class MarketKernel {
       seq: this.actionSeq++,
       minute: this.state.minute,
       actorId,
-      action: clone(action),
+      action, // already a fresh canonical copy owned by the kernel
       accepted: false,
       reason,
       ...(opts.rationale !== undefined ? { rationale: opts.rationale } : {}),

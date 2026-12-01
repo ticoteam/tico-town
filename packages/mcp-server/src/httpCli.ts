@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Tico Town market over HTTP: one `POST /mcp` endpoint, scoped by bearer token.
- * Usage: tico-town-market-http [--port 8787] [--host 127.0.0.1] [--seed 1] [--weather mild]
+ * Usage: tico-town-market-http [--port 8787] [--host 127.0.0.1] [--seed 1] [--weather mild|sunny_hot|rainy|dynamic]
  *          [--entities a,b,...] [--mcp-entities a,b,...] [--tokens-file tokens.json]
  *          [--tokens-out tokens.json] [--admin-token-file <path> | --admin-token <t>]
  *          [--cors-origin http://localhost:5173]
@@ -54,14 +54,18 @@ const port = Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`Invalid --port: ${values.port}`);
 const seed = Number(values.seed);
 if (!Number.isInteger(seed)) fail(`Invalid --seed: ${values.seed}`);
-if (!(WEATHERS as readonly string[]).includes(values.weather)) {
-  fail(`Invalid --weather: ${values.weather} (expected ${WEATHERS.join("|")})`);
+const dynamicWeather = values.weather === "dynamic";
+if (!dynamicWeather && !(WEATHERS as readonly string[]).includes(values.weather)) {
+  fail(`Invalid --weather: ${values.weather} (expected ${WEATHERS.join("|")}|dynamic)`);
 }
 const list = (raw: string | undefined) => raw?.split(",").map((s) => s.trim()).filter(Boolean);
 
 let kernel: MarketKernel;
 try {
-  kernel = MarketKernel.createTicoTown(seed, { weather: values.weather as Weather, entityIds: list(values.entities) });
+  kernel = MarketKernel.createTicoTown(seed, {
+    ...(dynamicWeather ? {} : { weather: values.weather as Weather }),
+    entityIds: list(values.entities),
+  });
 } catch (err) {
   fail((err as Error).message);
 }

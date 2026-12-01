@@ -74,10 +74,21 @@ function weatherFor(option: MarketBenchWeather, index: number): Weather {
   return option === "rotate" ? WEATHERS[index % WEATHERS.length] : option;
 }
 
-/** Replays the JSON round-tripped log and demands bit-for-bit equality. */
+/**
+ * Replays the JSON round-tripped version 2 log (which re-checks every daily state hash and throws on
+ * drift) and demands bit-for-bit equality, including the actions and events the log no longer stores.
+ */
 export function verifyMarketReplay(kernel: MarketKernel): boolean {
-  const replayed = MarketKernel.fromReplay(JSON.parse(JSON.stringify(kernel.exportReplay())));
+  const log = JSON.parse(JSON.stringify(kernel.exportReplay()));
+  if (log.version !== 2 || "events" in log || "actions" in log) return false;
+  let replayed: MarketKernel;
+  try {
+    replayed = MarketKernel.fromReplay(log);
+  } catch {
+    return false;
+  }
   return (
+    isDeepStrictEqual(replayed.getDailyStateHashes(), kernel.getDailyStateHashes()) &&
     isDeepStrictEqual(replayed.getState(), kernel.getState()) &&
     isDeepStrictEqual(replayed.getLeaderboard(), kernel.getLeaderboard()) &&
     isDeepStrictEqual(replayed.getActions(), kernel.getActions()) &&

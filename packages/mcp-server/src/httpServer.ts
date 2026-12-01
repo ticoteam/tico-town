@@ -211,7 +211,7 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
   const notAllowed = (res: ServerResponse, allow: string) => send(res, 405, { error: "Method not allowed." }, { Allow: allow });
 
   /** Public projection only: no cash, inventory, bids, messages, or rngState. */
-  const snapshot = () => buildMarketObserverView(kernel.getState(), kernel.getLeaderboard());
+  const snapshot = () => buildMarketObserverView(kernel.getReadOnlyView(), kernel.getLeaderboard());
 
   async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== "POST") return notAllowed(res, "POST");
@@ -265,7 +265,7 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
         runMarketAgentTurn(kernel, scriptedAgents);
       }
     }
-    send(res, 200, { minute: kernel.getState().minute, leaderboard: kernel.getLeaderboard() });
+    send(res, 200, { minute: kernel.getReadOnlyView().minute, leaderboard: kernel.getLeaderboard() });
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -286,7 +286,7 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
       case "/health":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
-        return send(res, 200, { ok: true, entities: kernel.getState().entities.length, minute: kernel.getState().minute });
+        return send(res, 200, { ok: true, entities: kernel.getReadOnlyView().entities.length, minute: kernel.getReadOnlyView().minute });
       case "/api/state":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");

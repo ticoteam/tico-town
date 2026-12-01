@@ -1,13 +1,15 @@
-import { MARKET_RULES, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
+import { MARKET_RULES, buildMarketIndex, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
 import { SUPPLY_PROFILES } from "./preset.js";
 import {
   RAW_SKU_IDS,
   RECIPES,
   type BusinessEntity,
   type MarketAction,
-  type MarketState,
+  type MarketIndex,
   type ProductSkuId,
   type RawSkuId,
+  type ReadonlyBusinessEntity,
+  type ReadonlyMarketState,
   type SkuId,
 } from "./types.js";
 
@@ -16,27 +18,27 @@ export interface MarketAgentDecision {
   rationale: string;
 }
 
-/** One business's brain. Scripted baselines implement this; a real Tico drives the same entity over MCP instead. */
+/**
+ * One business's brain. Scripted baselines implement this; a real Tico drives the same entity over MCP instead.
+ * `state` is a deep-frozen snapshot shared by every agent in a step; `index` gives O(1) lookups into it.
+ */
 export interface MarketAgent {
   readonly entityId: string;
-  decide(state: MarketState): MarketAgentDecision[];
+  decide(state: ReadonlyMarketState, index?: MarketIndex): MarketAgentDecision[];
 }
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function me(state: MarketState, entityId: string): BusinessEntity | undefined {
-  return state.entities.find((e) => e.id === entityId);
-}
-
 /** Restocks are free to list; prices drift with stock: cut when overstocked, raise when scarce. */
 export class ScriptedMarketSupplierAgent implements MarketAgent {
   constructor(readonly entityId: string) {}
 
-  decide(state: MarketState): MarketAgentDecision[] {
-    const self = me(state, this.entityId);
-    if (!self || state.minute === 0 || state.minute % 60 !== 0) return [];
+  decide(state: ReadonlyMarketState, index?: MarketIndex): MarketAgentDecision[] {
+    if (state.minute === 0 || state.minute % 60 !== 0) return [];
+    const self = (index ?? buildMarketIndex(state)).entity(this.entityId);
+    if (!self) return [];
     const decisions: MarketAgentDecision[] = [];
     for (const sku of RAW_SKU_IDS) {
       const listing = self.listings[sku];
@@ -66,6 +68,18 @@ export interface StandAgentOptions {
   etaWeight?: number;
 }
 
+const courierCounts = new WeakMap<object, number>();
+
+/** Couriers in the market; the live roster never changes, so it is counted once per entities array. */
+function countCouriers(state: ReadonlyMarketState): number {
+  let count = courierCounts.get(state.entities);
+  if (count === undefined) {
+    count = state.entities.filter((e) => e.type === "courier").length;
+    courierCounts.set(state.entities, count);
+  }
+  return count;
+}
+
 /** Hires the best-value courier, crafts toward a target stock, and reorders ingredients from the cheapest supplier. */
 export class ScriptedMarketStandAgent implements MarketAgent {
   constructor(
@@ -73,15 +87,15 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     private readonly options: StandAgentOptions = {},
   ) {}
 
-  private target(state: MarketState, product: ProductSkuId): number {
+  private target(state: ReadonlyMarketState, product: ProductSkuId): number {
     const custom = this.options.targetStock?.[product];
     if (custom !== undefined) return custom;
     if (product === "hotdog") return 8;
     return state.weather === "sunny_hot" ? 14 : state.weather === "mild" ? 10 : 6;
   }
 
-  decide(state: MarketState): MarketAgentDecision[] {
-    const self = me(state, this.entityId);
+  decide(state: ReadonlyMarketState, index: MarketIndex = buildMarketIndex(state)): MarketAgentDecision[] {
+    const self = index.entity(this.entityId);
     if (!self) return [];
     const decisions: MarketAgentDecision[] = [];
     let cash = self.cash;
@@ -89,29 +103,26 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     const etaWeight = this.options.etaWeight ?? 0.05;
 
     // 1. Hire a courier for each of my orders once bids are in.
-    const courierCount = state.entities.filter((e) => e.type === "courier").length;
+    const myOrders = state.orders.filter((o) => o.buyerId === self.id);
     const busy = new Map<string, number>();
-    for (const o of state.orders) {
-      if (o.status === "in_transit" && o.assignedCourierId) busy.set(o.assignedCourierId, (busy.get(o.assignedCourierId) ?? 0) + 1);
-    }
-    for (const order of state.orders) {
-      if (order.buyerId !== self.id || order.status !== "open_for_bids") continue;
-      const seller = me(state, order.sellerId);
-      const bids = state.bids.filter((b) => {
-        if (b.orderId !== order.id || b.status !== "open") return false;
-        if ((busy.get(b.courierId) ?? 0) >= MARKET_RULES.courierCapacity) return false;
-        const courier = me(state, b.courierId);
+    const load = (courierId: string) => busy.get(courierId) ?? index.inTransitCount(courierId);
+    for (const order of myOrders) {
+      if (order.status !== "open_for_bids") continue;
+      const seller = index.entity(order.sellerId);
+      const bids = index.bidsForOrder(order.id).filter((b) => {
+        if (b.status !== "open" || load(b.courierId) >= MARKET_RULES.courierCapacity) return false;
+        const courier = index.entity(b.courierId);
         if (!courier || !seller) return false;
         return b.etaMinutes >= minDeliveryEtaMinutes(courier.location, seller.location, self.location);
       });
       const waited = state.minute - order.placedAtMinute >= 10;
-      if (bids.length === 0 || (bids.length < courierCount && !waited)) continue;
+      if (bids.length === 0 || (bids.length < countCouriers(state) && !waited)) continue;
       const best = [...bids].sort(
         (a, b) => a.fee + etaWeight * a.etaMinutes - (b.fee + etaWeight * b.etaMinutes) || (a.id < b.id ? -1 : 1),
       )[0];
       if (best.fee > cash) continue;
       cash = round2(cash - best.fee);
-      busy.set(best.courierId, (busy.get(best.courierId) ?? 0) + 1);
+      busy.set(best.courierId, load(best.courierId) + 1);
       decisions.push({
         action: { type: "accept_delivery_bid", bidId: best.id },
         rationale: `Best of ${bids.length} bids: $${best.fee.toFixed(2)} in ${best.etaMinutes} min.`,
@@ -156,9 +167,7 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     }
 
     // 4. Reorder ingredients that are running low (counting what is already on the way).
-    const openOrders = state.orders.filter(
-      (o) => o.buyerId === self.id && (o.status === "open_for_bids" || o.status === "in_transit"),
-    );
+    const openOrders = myOrders.filter((o) => o.status === "open_for_bids" || o.status === "in_transit");
     let openCount = openOrders.length;
     const ingredients = new Set<RawSkuId>();
     for (const product of products) {
@@ -170,9 +179,13 @@ export class ScriptedMarketStandAgent implements MarketAgent {
       const reorderPoint = sku === "hotdog_pack" ? 6 : 8;
       if ((inventory[sku] ?? 0) + incoming >= reorderPoint) continue;
       const quantity = sku === "ice" ? 20 : sku === "hotdog_pack" ? 16 : 30;
-      const supplier = state.entities
-        .filter((e) => e.id !== self.id && e.type === "supplier" && e.listings[sku]?.active && (e.inventory[sku] ?? 0) >= quantity)
-        .sort((a, b) => a.listings[sku].price - b.listings[sku].price || (a.id < b.id ? -1 : 1))[0];
+      let supplier: ReadonlyBusinessEntity | undefined;
+      for (const e of state.entities) {
+        if (e.id === self.id || e.type !== "supplier" || !e.listings[sku]?.active || (e.inventory[sku] ?? 0) < quantity) continue;
+        const better = !supplier || e.listings[sku].price < supplier.listings[sku].price;
+        const tie = supplier && e.listings[sku].price === supplier.listings[sku].price && e.id < supplier.id;
+        if (better || tie) supplier = e;
+      }
       if (!supplier) continue;
       const total = round2(supplier.listings[sku].price * quantity);
       const feeReserve = 10;
@@ -195,6 +208,11 @@ export interface CourierProfile {
   speedFactor: number;
 }
 
+/** New bids a scripted courier places per turn, nearest orders first. */
+export const COURIER_MAX_NEW_BIDS_PER_TURN = 6;
+/** A scripted courier skips orders that already have this many open bids from others. */
+export const COURIER_SKIP_CROWDED_BIDS = 4;
+
 /** Baseline courier personalities. Unknown courier ids get `DEFAULT_COURIER_PROFILE`. */
 export const COURIER_PROFILES: Record<string, CourierProfile> = {
   swiftwheel: { baseFee: 1.5, feePerTile: 0.15, speedFactor: 1 },
@@ -214,20 +232,25 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
     this.profile = profile ?? COURIER_PROFILES[entityId] ?? DEFAULT_COURIER_PROFILE;
   }
 
-  decide(state: MarketState): MarketAgentDecision[] {
-    const self = me(state, this.entityId);
-    if (!self) return [];
-    const active = state.orders.filter((o) => o.status === "in_transit" && o.assignedCourierId === self.id).length;
-    if (active >= MARKET_RULES.courierCapacity) return [];
-    const decisions: MarketAgentDecision[] = [];
+  decide(state: ReadonlyMarketState, index: MarketIndex = buildMarketIndex(state)): MarketAgentDecision[] {
+    const self = index.entity(this.entityId);
+    if (!self || index.inTransitCount(self.id) >= MARKET_RULES.courierCapacity) return [];
+    const candidates: Array<{ order: (typeof state.orders)[number]; minEta: number }> = [];
     for (const order of state.orders) {
       if (order.status !== "open_for_bids") continue;
-      const seller = me(state, order.sellerId);
-      const buyer = me(state, order.buyerId);
+      const seller = index.entity(order.sellerId);
+      const buyer = index.entity(order.buyerId);
       if (!seller || !buyer) continue;
       const minEta = minDeliveryEtaMinutes(self.location, seller.location, buyer.location);
-      const existing = state.bids.find((b) => b.orderId === order.id && b.courierId === self.id && b.status === "open");
+      const bids = index.bidsForOrder(order.id);
+      const existing = bids.find((b) => b.courierId === self.id && b.status === "open");
       if (existing && existing.etaMinutes >= minEta) continue;
+      if (!existing && bids.filter((b) => b.status === "open").length >= COURIER_SKIP_CROWDED_BIDS) continue;
+      candidates.push({ order, minEta });
+    }
+    candidates.sort((a, b) => a.minEta - b.minEta || (a.order.id < b.order.id ? -1 : 1));
+    const decisions: MarketAgentDecision[] = [];
+    for (const { order, minEta } of candidates.slice(0, COURIER_MAX_NEW_BIDS_PER_TURN)) {
       const tiles = minEta / MARKET_RULES.minutesPerTile;
       const etaMinutes = Math.min(MARKET_RULES.maxEtaMinutes, Math.ceil(minEta * this.profile.speedFactor));
       const fee = round2(Math.min(MARKET_RULES.maxDeliveryFee, this.profile.baseFee + this.profile.feePerTile * tiles + 0.05 * order.totalCost));
@@ -252,16 +275,22 @@ export function createScriptedMarketAgent(entity: Pick<BusinessEntity, "id" | "t
 }
 
 /** Scripted baselines for every entity except `exclude` (e.g. entities driven by real Tico instances over MCP). */
-export function createScriptedMarketAgents(state: MarketState, exclude: Iterable<string> = []): MarketAgent[] {
+export function createScriptedMarketAgents(state: ReadonlyMarketState, exclude: Iterable<string> = []): MarketAgent[] {
   const skip = new Set(exclude);
   return state.entities.filter((e) => !skip.has(e.id)).map(createScriptedMarketAgent);
 }
 
-/** Lets each agent act on a fresh snapshot, in order, so later agents see earlier agents' moves. */
+/**
+ * One simultaneous step: every agent decides on the same deep-frozen snapshot of the market (one copy
+ * per step, not per agent), then all decisions apply in `entityId` order, so no agent gains from its
+ * place in the list or can change another's view.
+ */
 export function runMarketAgentTurn(kernel: MarketKernel, agents: MarketAgent[]): void {
-  for (const agent of agents) {
-    for (const decision of agent.decide(kernel.getState())) {
-      kernel.applyAction(agent.entityId, decision.action, { rationale: decision.rationale });
-    }
+  const view = kernel.getReadOnlyView();
+  const index = kernel.index;
+  const decided = agents.map((agent) => ({ entityId: agent.entityId, decisions: agent.decide(view, index) }));
+  decided.sort((a, b) => (a.entityId < b.entityId ? -1 : a.entityId > b.entityId ? 1 : 0));
+  for (const { entityId, decisions } of decided) {
+    for (const decision of decisions) kernel.applyAction(entityId, decision.action, { rationale: decision.rationale });
   }
 }

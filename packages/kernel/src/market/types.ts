@@ -102,11 +102,51 @@ export interface MarketMap {
   height: 10;
 }
 
-export interface MarketState {
-  seed: number;
-  rngState: number;
+/** Weather switches to `weather` at `minute`. */
+export interface WeatherChange {
   minute: number;
   weather: Weather;
+}
+
+export type MarketShockKind = "supply_shortage" | "supply_glut" | "demand_surge";
+
+/**
+ * A market-wide shock active for `startMinute <= minute < endMinute`. Supply shocks scale a raw SKU's
+ * hourly restock; a demand surge scales how fast citizens want a product.
+ */
+export interface MarketShock {
+  id: string;
+  kind: MarketShockKind;
+  startMinute: number;
+  endMinute: number;
+  sku: RawSkuId | ProductSkuId;
+  multiplier: number;
+}
+
+/**
+ * Weather and shocks drawn ahead of time from their own RNG streams, never from anything an agent
+ * does, so paired A/B runs on one seed share them exactly (Common Random Numbers).
+ */
+export interface MarketSchedule {
+  dynamicWeather: boolean;
+  shocksEnabled: boolean;
+  /** Upcoming weather changes, oldest first (applied ones are dropped). */
+  weather: WeatherChange[];
+  /** Active and upcoming shocks, by start minute (ended ones are dropped). */
+  shocks: MarketShock[];
+  /** Schedule is drawn up to (not including) this minute; extended a day at a time. */
+  generatedUntil: number;
+}
+
+export interface MarketState {
+  seed: number;
+  /** Named RNG streams (stream name → Mulberry32 state), each seeded from `hash(seed, name)`. */
+  rng: Record<string, number>;
+  /** Legacy single stream from version 1 replays; when present every draw uses it, so old logs replay exactly. */
+  rngState?: number;
+  minute: number;
+  weather: Weather;
+  schedule: MarketSchedule;
   map: MarketMap;
   entities: BusinessEntity[];
   orders: B2BOrder[];
@@ -149,7 +189,10 @@ export type MarketEventType =
   | "spoilage"
   | "citizen_purchase"
   | "stockout"
-  | "action_rejected";
+  | "action_rejected"
+  | "weather_changed"
+  | "shock_started"
+  | "shock_ended";
 
 export interface MarketEvent {
   seq: number;
@@ -163,7 +206,15 @@ export type MarketTimelineEntry =
   | { type: "tick"; minutes: number }
   | { type: "action"; record: MarketActionRecord };
 
-export interface MarketReplayLog {
+/** State fingerprint at the end of each sim day, so a replay can prove it never drifted. */
+export interface MarketDailyHash {
+  day: number;
+  minute: number;
+  hash: string;
+}
+
+/** Version 1 logs (still readable): actions and events stored alongside the timeline. */
+export interface MarketReplayLogV1 {
   kind: "tico-town-market";
   version: 1;
   initialState: MarketState;
@@ -171,6 +222,42 @@ export interface MarketReplayLog {
   actions: MarketActionRecord[];
   events: MarketEvent[];
   timeline: MarketTimelineEntry[];
+}
+
+/** Version 2: actions and events are rebuilt by replaying `timeline`; daily hashes catch drift. */
+export interface MarketReplayLogV2 {
+  kind: "tico-town-market";
+  version: 2;
+  initialState: MarketState;
+  finalMinute: number;
+  timeline: MarketTimelineEntry[];
+  dailyStateHashes: MarketDailyHash[];
+  /** State hash at `finalMinute`, so edits after the last daily checkpoint (or in runs under a day) are caught. */
+  finalStateHash: string;
+}
+
+export type MarketReplayLog = MarketReplayLogV1 | MarketReplayLogV2;
+
+type DeepReadonly<T> = T extends (infer U)[]
+  ? ReadonlyArray<DeepReadonly<U>>
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;
+
+/** A read-only market (at runtime, a deep-frozen snapshot shared by every scripted agent in a step). */
+export type ReadonlyMarketState = DeepReadonly<MarketState>;
+export type ReadonlyBusinessEntity = DeepReadonly<BusinessEntity>;
+export type ReadonlyDeliveryBid = DeepReadonly<DeliveryBid>;
+
+/** O(1) lookups over the live market, kept in sync by the kernel on every change. */
+export interface MarketIndex {
+  entity(id: string): ReadonlyBusinessEntity | undefined;
+  /** Hot bids on an order, oldest first. */
+  bidsForOrder(orderId: string): readonly ReadonlyDeliveryBid[];
+  /** Orders a buyer has `open_for_bids` or `in_transit`. */
+  openOrderCount(buyerId: string): number;
+  /** Orders a courier has `in_transit`. */
+  inTransitCount(courierId: string): number;
 }
 
 export interface LeaderboardEntry {

@@ -43,8 +43,11 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Request ids are echoed in every response, so they are capped to keep replies within their byte budget. */
+export const MAX_REQUEST_ID_LENGTH = 128;
+
 function isRequestId(value: unknown): value is string | number {
-  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+  return (typeof value === "string" && value.length <= MAX_REQUEST_ID_LENGTH) || (typeof value === "number" && Number.isFinite(value));
 }
 
 function errorResponse(id: JsonRpcId, code: number, message: string): JsonRpcResponse {
@@ -208,7 +211,7 @@ export function handleJsonRpcMessage(
     return hasId ? errorResponse(id, JSON_RPC_ERROR.INVALID_REQUEST, "Notifications must not include an id.") : null;
   }
   if (!isRequestId(request.id)) {
-    return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, "Requests need a string or finite number id.");
+    return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, `Requests need a string (up to ${MAX_REQUEST_ID_LENGTH} characters) or finite number id.`);
   }
 
   const params = request.params;
