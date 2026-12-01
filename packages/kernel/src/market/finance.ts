@@ -61,6 +61,8 @@ export const OWNER_TOPICS: readonly OwnerTopic[] = ["credit_draw", "large_bill",
 export const OWNER_URGENCIES: readonly OwnerUrgency[] = ["low", "normal", "high"];
 /** Largest single draw or repayment accepted. */
 export const MAX_CREDIT_AMOUNT = 100_000;
+/** Largest stake amount accepted by `ask_owner` (covers the largest supported catering contract). */
+export const MAX_ASK_AMOUNT = 10_000_000;
 
 export interface FinancePolicyOverrides {
   credit?: Partial<CreditPolicy>;
@@ -94,7 +96,7 @@ export function resolveFinancePolicies(overrides: FinancePolicyOverrides = {}): 
   check(isRate(credit.limitRevenueFraction) && isRate(credit.interestRate) && isRate(credit.amortizationRate) && isRate(credit.lateFeeRate), "credit rates must be in 0..1.");
   check(isInt(credit.trailingDays, 1, 365), "credit.trailingDays must be an integer in 1..365.");
   check(isInt(credit.paymentIntervalMinutes, 1, MAX_POLICY_MINUTES) && isInt(credit.paymentDueAfterMinutes, 1, MAX_POLICY_MINUTES), `credit intervals must be integers in 1..${MAX_POLICY_MINUTES}.`);
-  check(credit.minPrincipalPayment > 0 && inRange(credit.minPrincipalPayment, 0, MAX_CREDIT_AMOUNT), `credit.minPrincipalPayment must be in (0, ${MAX_CREDIT_AMOUNT}].`);
+  check(inRange(credit.minPrincipalPayment, 0, MAX_CREDIT_AMOUNT) && money(credit.minPrincipalPayment) >= 0.01, `credit.minPrincipalPayment must round to at least $0.01 and be <= ${MAX_CREDIT_AMOUNT}.`);
   check(isRate(catering.offerChancePerDay) && isRate(catering.lateRate) && isRate(catering.defaultRate), "catering rates must be in 0..1.");
   check(catering.lateRate + catering.defaultRate <= 1, "catering lateRate + defaultRate must be <= 1.");
   check(isInt(catering.minQuantity, 1, 10_000) && isInt(catering.maxQuantity, catering.minQuantity, 10_000), "catering quantities need 1 <= min <= max <= 10000.");
@@ -239,7 +241,7 @@ export class FinanceEngine {
     for (const e of state.entities) {
       if (e.type !== "stand") continue;
       const [chance, at, qty, factor, buyer] = [draw(), draw(), draw(), draw(), draw()];
-      if (chance >= policy.offerChancePerDay) continue;
+      if (entityStatus(e) === "closed" || chance >= policy.offerChancePerDay) continue;
       const behavior = hashUnit(hiddenSeed(state), `catering:${e.id}:${from}`);
       const sku = PRODUCT_SKU_IDS[Math.floor(buyer * 997) % PRODUCT_SKU_IDS.length];
       const quantity = policy.minQuantity + Math.floor(qty * (policy.maxQuantity - policy.minQuantity + 1));
@@ -309,7 +311,7 @@ export class FinanceEngine {
         r.status = "overdue";
         this.bills.notify(creditor.id, "receivable_overdue", `${r.debtorName} missed the due date on ${r.id} ($${r.amount.toFixed(2)}). Send a collect_receivable notice.`, { refId: r.id });
       }
-      if (r.status === "overdue" && m >= r.dueAtMinute + policy.writeOffAfterMinutes) {
+      if ((r.status === "overdue" || r.status === "collecting") && m >= r.dueAtMinute + policy.writeOffAfterMinutes) {
         r.status = "written_off";
         const stats = this.stats(creditor.id);
         stats.receivablesWrittenOff += 1;
@@ -481,8 +483,8 @@ export class FinanceEngine {
     const { topic, question, amount, urgency = "normal" } = args;
     if (!(OWNER_TOPICS as readonly unknown[]).includes(topic)) return `topic must be one of ${OWNER_TOPICS.join(", ")}.`;
     if (typeof question !== "string" || question.trim() === "" || question.length > 500) return "question must be 1–500 characters.";
-    if (amount !== undefined && (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > MAX_CREDIT_AMOUNT)) {
-      return `amount must be a number from 0 to ${MAX_CREDIT_AMOUNT}.`;
+    if (amount !== undefined && (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > MAX_ASK_AMOUNT)) {
+      return `amount must be a number from 0 to ${MAX_ASK_AMOUNT}.`;
     }
     if (!(OWNER_URGENCIES as readonly unknown[]).includes(urgency)) return `urgency must be one of ${OWNER_URGENCIES.join(", ")}.`;
     const value = amount === undefined ? undefined : money(amount as number);

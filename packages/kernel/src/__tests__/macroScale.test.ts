@@ -225,8 +225,9 @@ describe("catering receivables", () => {
   });
 
   it("draws the same offers in paired arms whatever the listings", () => {
+    const noRent = { rent: { amountByType: { stand: 0, supplier: 0, courier: 0 } } };
     const offers = (edit: (kernel: MarketKernel) => void) => {
-      const kernel = kernelWith({ enableFinance: true, financePolicies: { catering: { offerChancePerDay: 1 } } });
+      const kernel = kernelWith({ enableFinance: true, billPolicies: noRent, financePolicies: { catering: { offerChancePerDay: 1 } } });
       edit(kernel);
       for (let i = 0; i < 3 * 24; i++) kernel.tick(60);
       return kernel.getState().finance!.offers.map(({ id: _id, status: _status, ...offer }) => offer);
@@ -518,10 +519,11 @@ describe("review hardening", () => {
     const closed = new MarketKernel(state);
     expect(closed.applyAction(STAND, { type: "accept_delivery_bid", bidId: bid.createdId! }).reason).toMatch(/closed/);
 
-    // Suspension withdraws the courier's open bids.
+    // Suspension withdraws the courier's open bids when finance is enabled; bills-only markets keep the
+    // open bid for pre-PR #8 replay compatibility while still blocking accept_delivery_bid.
     // Only couriers pay rent here, every 20 minutes: two unpaid rents suspend the courier within the order's deadline.
     const fast = { rent: { intervalMinutes: 20, dueAfterMinutes: 5, amountByType: { courier: 5, stand: 0, supplier: 0 } } };
-    const live = kernelWith({ enableBills: true, billPolicies: fast });
+    const live = kernelWith({ enableFinance: true, billPolicies: fast });
     const o2 = live.applyAction(STAND, { type: "place_b2b_order", sellerId: SUPPLIER, sku: "lemons", quantity: 10 });
     const b2 = live.applyAction(COURIER, { type: "bid_delivery", orderId: o2.createdId!, fee: 5, etaMinutes: 240 });
     expect(b2.accepted).toBe(true);
@@ -529,6 +531,14 @@ describe("review hardening", () => {
     expect(live.getState().orders.find((o) => o.id === o2.createdId)!.status).toBe("open_for_bids");
     expect(live.getState().bids.find((b) => b.id === b2.createdId)!.status).toBe("rejected");
     expect(live.applyAction(STAND, { type: "accept_delivery_bid", bidId: b2.createdId! }).reason).toMatch(/rejected/);
+
+    const billsOnly = kernelWith({ enableBills: true, billPolicies: fast });
+    const o3 = billsOnly.applyAction(STAND, { type: "place_b2b_order", sellerId: SUPPLIER, sku: "lemons", quantity: 10 });
+    const b3 = billsOnly.applyAction(COURIER, { type: "bid_delivery", orderId: o3.createdId!, fee: 5, etaMinutes: 240 });
+    expect(b3.accepted).toBe(true);
+    tickUntil(billsOnly, () => billsOnly.getEntity(COURIER)!.status === "suspended", 80);
+    expect(billsOnly.getState().bids.find((b) => b.id === b3.createdId)!.status).toBe("open");
+    expect(billsOnly.applyAction(STAND, { type: "accept_delivery_bid", bidId: b3.createdId! }).reason).toMatch(/suspended/);
   });
 
   it('keeps an entity named "constructor" in its own ledgers', () => {

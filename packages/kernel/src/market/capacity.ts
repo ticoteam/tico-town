@@ -87,21 +87,21 @@ function baseUnits(stand: CapacityView, policy: Readonly<CapacityPolicy>): numbe
 }
 
 /**
- * Units a stand can still make this hour. Regular staff go first; temps add at most their hourly rate
- * and draw down their shift budget, so a shift never yields more than `hours × units per staff-hour`.
+ * Units a stand can still make this hour. Regular staff go first (tracked via `baseProducedThisHour`);
+ * each active temp adds up to its hourly rate (`floor(uptime × baseUnitsPerHour) - usedThisHour`)
+ * capped by its remaining shift budget, so expired temps never deduct from regular capacity and
+ * multiple temps each respect their per-hour allowance.
  */
 export function unitsRemainingThisHour(stand: CapacityView, policy: Readonly<CapacityPolicy>, minute: number): number {
-  let temps = 0;
-  let budget = 0;
+  const uptime = stand.equipment === "ok" ? 1 : policy.brokenUptime;
+  const perTempHour = Math.floor(uptime * policy.baseUnitsPerHour);
+  const baseLeft = Math.max(0, baseUnits(stand, policy) - stand.baseProducedThisHour);
+  let tempLeft = 0;
   for (const shift of stand.tempShifts) {
     if (!onShift(shift, minute)) continue;
-    temps += 1;
-    budget += shift.unitsLeft;
+    tempLeft += Math.max(0, Math.min(shift.unitsLeft, perTempHour - (shift.usedThisHour ?? 0)));
   }
-  const uptime = stand.equipment === "ok" ? 1 : policy.brokenUptime;
-  const hourCap = Math.floor((stand.staffPresent + temps) * uptime * policy.baseUnitsPerHour);
-  const base = baseUnits(stand, policy);
-  return Math.max(0, Math.min(hourCap - stand.producedThisHour, Math.max(0, base - stand.baseProducedThisHour) + budget));
+  return baseLeft + tempLeft;
 }
 
 /**
@@ -138,7 +138,10 @@ export class CapacityEngine {
         cap.producedThisHour = 0;
         cap.baseProducedThisHour = 0;
         cap.staffPresent = policy.baseStaff - noShows;
-        if (cap.tempShifts.length > 0) cap.tempShifts = cap.tempShifts.filter((shift) => shift.endMinute > m && shift.unitsLeft > 0);
+        if (cap.tempShifts.length > 0) {
+          cap.tempShifts = cap.tempShifts.filter((shift) => shift.endMinute > m && shift.unitsLeft > 0);
+          for (const shift of cap.tempShifts) shift.usedThisHour = 0;
+        }
         if (entityStatus(e) === "closed") continue;
         if (noShows > 0) {
           this.bills.notify(e.id, "staff_no_show", `${noShows} of your staff didn't show up this hour: capacity is down unless you hire_temp_staff.`);
@@ -183,11 +186,16 @@ export class CapacityEngine {
     cap.producedThisHour += quantity;
     cap.baseProducedThisHour += fromBase;
     const m = this.host.state.minute;
+    const uptime = cap.equipment === "ok" ? 1 : this.capacity.policy.brokenUptime;
+    const perTempHour = Math.floor(uptime * this.capacity.policy.baseUnitsPerHour);
     for (const shift of [...cap.tempShifts].sort((a, b) => a.endMinute - b.endMinute)) {
       if (fromTemps <= 0) break;
       if (!onShift(shift, m)) continue;
-      const used = Math.min(shift.unitsLeft, fromTemps);
+      const shiftHourLeft = Math.max(0, perTempHour - (shift.usedThisHour ?? 0));
+      const used = Math.min(shift.unitsLeft, shiftHourLeft, fromTemps);
+      if (used <= 0) continue;
       shift.unitsLeft -= used;
+      shift.usedThisHour = (shift.usedThisHour ?? 0) + used;
       fromTemps -= used;
     }
     return undefined;

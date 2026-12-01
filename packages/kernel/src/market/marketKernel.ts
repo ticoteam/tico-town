@@ -332,8 +332,11 @@ export class MarketKernel {
         onBillOverdue: (bill, payer) => this.finance?.onBillOverdue(bill, payer),
         onBillPaid: (bill, payer) => this.finance?.onBillPaid(bill, payer),
         onEntityStopped: (entity) => {
-          // A suspended or closed courier can't deliver: its open bids are withdrawn.
-          for (const bid of this.state.bids) if (bid.courierId === entity.id && bid.status === "open") bid.status = "rejected";
+          // Withdraw open courier bids on closure (and on suspension when macro finance is active,
+          // preserving pre-PR #8 bills-only replay behavior on suspension).
+          if (entityStatus(entity) === "closed" || this.state.finance) {
+            for (const bid of this.state.bids) if (bid.courierId === entity.id && bid.status === "open") bid.status = "rejected";
+          }
           if (entityStatus(entity) === "closed") this.finance?.onEntityClosed(entity);
         },
       };

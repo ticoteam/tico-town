@@ -542,6 +542,8 @@ export interface CapacityPolicy {
 export interface TempShift {
   endMinute: number;
   unitsLeft: number;
+  /** Units already produced by this temp during the current clock hour. */
+  usedThisHour?: number;
 }
 
 export interface StandCapacity {

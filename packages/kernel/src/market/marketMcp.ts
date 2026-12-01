@@ -2,7 +2,7 @@ import { own } from "./own.js";
 import type { McpToolDefinition, McpToolResponse } from "../mcp.js";
 import { isUnpaid, publicBillView, totalDue } from "./bills.js";
 import { activeTemps, unitsRemainingThisHour } from "./capacity.js";
-import { MAX_CREDIT_AMOUNT, OWNER_TOPICS, OWNER_URGENCIES, clipId, creditLimit } from "./finance.js";
+import { MAX_ASK_AMOUNT, MAX_CREDIT_AMOUNT, OWNER_TOPICS, OWNER_URGENCIES, clipId, creditLimit } from "./finance.js";
 import { MARKET_RULES, manhattan, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
 import {
   PRODUCT_SKU_IDS,
@@ -283,7 +283,7 @@ export const MARKET_FINANCE_MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         topic: { type: "string", enum: [...OWNER_TOPICS] },
         question: { type: "string", minLength: 1, maxLength: 500 },
-        amount: { type: "number", minimum: 0, maximum: MAX_CREDIT_AMOUNT, description: "Dollars at stake, if any." },
+        amount: { type: "number", minimum: 0, maximum: MAX_ASK_AMOUNT, description: "Dollars at stake, if any." },
         urgency: { type: "string", enum: [...OWNER_URGENCIES] },
         rationale,
       },
