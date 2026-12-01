@@ -556,7 +556,7 @@ function drawCitizens(state: WorldState, now: number): void {
     } else {
       const c = center(citizen.position);
       const heading = Math.atan2(citizen.heading.y, citizen.heading.x);
-      const lane = laneOffset(tweens.get(citizen.id)?.angle ?? heading);
+      const lane = laneOffset(heading);
       target = { x: c.x + lane.x, y: c.y + lane.y };
     }
     const pos = tweened(citizen.id, target.x, target.y, now, Math.atan2(citizen.heading.y, citizen.heading.x));

@@ -359,7 +359,7 @@ export class CityKernel {
           }
           repair.status = "refunded";
           this.state.garage.cash -= goodwillCredit;
-          this.releaseCitizen(repair.citizenId, "refunded");
+          this.releaseCitizen(repair.citizenId, "refunded", -goodwillCredit);
           this.emit(
             "repair_refunded",
             `Refunded ${repair.customerName}'s repair (${repair.id}) with $${goodwillCredit} goodwill credit.`,

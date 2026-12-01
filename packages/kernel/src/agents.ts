@@ -35,7 +35,7 @@ export class ScriptedGarageAgent implements BusinessAgent {
     const quantity = Math.min(
       shortage,
       Math.floor(garage.policy.maxSpendPerOrder / unit),
-      Math.floor((garage.cash - reservedCash) / unit),
+      Math.floor((garage.cash - reservedCash - garage.policy.deliveryPayout) / unit),
       supplier.batteries,
     );
     if (shortage >= garage.policy.rushOrderThreshold && quantity >= 1) {

@@ -512,4 +512,17 @@ describe("PR #3 review fixes (Sol round 1)", () => {
     expect(metrics.repairsRefunded).toBe(1);
     expect(metrics.repairRevenue - metrics.operatingSpend).toBe(metrics.garageCash - 600);
   });
+
+  it("CodeRabbit: ScriptedGarageAgent reserves deliveryPayout when sizing rush orders", () => {
+    const state = CityKernel.createHarborFlats(1).getState();
+    state.garage.cash = 200;
+    state.garage.batteries = 0; // shortage = 3, rush unit = $90, deliveryPayout = $35 -> can afford 1 ($90 + $35), not 2 ($180 + $35 > $200)
+    const kernel = new CityKernel(state);
+    runAgentTurn(kernel, [new ScriptedGarageAgent(), new ScriptedSupplierAgent()]);
+
+    expect(kernel.getState().orders).toHaveLength(1);
+    expect(kernel.getState().orders[0].quantity).toBe(1);
+    expect(kernel.getState().jobs).toHaveLength(1);
+    expect(kernel.getState().jobs[0].status).toBe("open");
+  });
 });
