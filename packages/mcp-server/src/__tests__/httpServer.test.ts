@@ -1,0 +1,299 @@
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { MARKET_MCP_TOOLS, MarketKernel } from "@tico-town/kernel";
+import { afterEach, describe, expect, it } from "vitest";
+import { JSON_RPC_ERROR, createMarketHttpServer, type MarketHttpServerOptions } from "../index.js";
+
+const SQUEEZE_TOKEN = "tok-sunny-squeeze-0123456789abcdef";
+const CRAFT_TOKEN = "tok-craft-lemonade-0123456789abcdef";
+const SWIFT_TOKEN = "tok-swiftwheel-0123456789abcdef";
+const ADMIN_TOKEN = "admin-0123456789abcdef-secret";
+
+let server: Server | undefined;
+
+afterEach(async () => {
+  await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  server = undefined;
+});
+
+async function start(overrides: Partial<MarketHttpServerOptions> = {}) {
+  const kernel = MarketKernel.createTicoTown(9, { weather: "sunny_hot" });
+  server = createMarketHttpServer({
+    kernel,
+    tokens: new Map([
+      [SQUEEZE_TOKEN, "sunny-squeeze"],
+      [CRAFT_TOKEN, "craft-lemonade"],
+      [SWIFT_TOKEN, "swiftwheel"],
+    ]),
+    adminToken: ADMIN_TOKEN,
+    corsOrigin: "http://localhost:5173",
+    ...overrides,
+  });
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+  return { kernel, base };
+}
+
+let rpcId = 1;
+async function rpc(base: string, token: string | undefined, method: string, params?: unknown) {
+  const res = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, ...(params === undefined ? {} : { params }) }),
+  });
+  return { status: res.status, body: res.status === 202 ? null : await res.json() };
+}
+
+async function call(base: string, token: string, name: string, args: Record<string, unknown> = {}) {
+  const { status, body } = await rpc(base, token, "tools/call", { name, arguments: args });
+  expect(status).toBe(200);
+  const result = body.result as { content: Array<{ text: string }>; isError: boolean };
+  return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+}
+
+describe("market HTTP MCP server", () => {
+  it("returns 401 without a valid bearer token", async () => {
+    const { base } = await start();
+    expect((await rpc(base, undefined, "ping")).status).toBe(401);
+    expect((await rpc(base, "not-a-real-token-at-all", "ping")).status).toBe(401);
+    expect((await rpc(base, ADMIN_TOKEN, "ping")).status).toBe(401);
+    const res = await fetch(`${base}/mcp`, { method: "POST", headers: { Authorization: `Basic ${SQUEEZE_TOKEN}` }, body: "{}" });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toMatch(/^Bearer/);
+    expect((await fetch(`${base}/mcp`, { headers: { Authorization: `Bearer ${SQUEEZE_TOKEN}` } })).status).toBe(405);
+  });
+
+  it("speaks MCP on one /mcp endpoint: initialize, notifications, ping, tools/list", async () => {
+    const { base } = await start();
+    const init = await rpc(base, SQUEEZE_TOKEN, "initialize", { protocolVersion: "2025-03-26", capabilities: {} });
+    expect(init.status).toBe(200);
+    expect(init.body.result).toMatchObject({
+      // S7: only the single-message 2024-11-05 revision is advertised.
+      protocolVersion: "2024-11-05",
+      serverInfo: { name: "tico-town-market" },
+      capabilities: { tools: {} },
+    });
+    expect(init.body.result.instructions).toContain("Sunny Squeeze");
+
+    const note = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${SQUEEZE_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    expect(note.status).toBe(202);
+    expect(await note.text()).toBe("");
+
+    expect((await rpc(base, SQUEEZE_TOKEN, "ping")).body).toMatchObject({ result: {} });
+    const list = await rpc(base, SQUEEZE_TOKEN, "tools/list");
+    expect(list.body.result.tools).toEqual(MARKET_MCP_TOOLS);
+    expect((await rpc(base, SQUEEZE_TOKEN, "sim/tick", { minutes: 5 })).body.error.code).toBe(JSON_RPC_ERROR.METHOD_NOT_FOUND);
+  });
+
+  it("scopes every call to the token's entity", async () => {
+    const { base, kernel } = await start();
+    const mine = await call(base, SQUEEZE_TOKEN, "get_my_org");
+    expect(mine.payload.result.entity.id).toBe("sunny-squeeze");
+    const theirs = await call(base, CRAFT_TOKEN, "get_my_org");
+    expect(theirs.payload.result.entity.id).toBe("craft-lemonade");
+
+    const set = await call(base, SQUEEZE_TOKEN, "set_listing", { sku: "lemonade", price: 2.5 });
+    expect(set.isError).toBe(false);
+    expect(kernel.getEntity("sunny-squeeze")?.listings.lemonade.price).toBe(2.5);
+    expect(kernel.getEntity("craft-lemonade")?.listings.lemonade.price).toBe(4.5);
+
+    // Full B2B flow across three tenants.
+    const order = await call(base, SQUEEZE_TOKEN, "place_b2b_order", { sellerId: "suncrest-citrus", sku: "lemons", quantity: 10 });
+    expect(order.isError).toBe(false);
+    const orderId = order.payload.result.createdId;
+    const bid = await call(base, SWIFT_TOKEN, "bid_delivery", { orderId, fee: 3, etaMinutes: 30 });
+    expect(bid.isError).toBe(false);
+    const bidId = bid.payload.result.createdId;
+
+    // Craft Lemonade cannot hire a courier for Sunny Squeeze's order.
+    const stolen = await call(base, CRAFT_TOKEN, "accept_delivery_bid", { bidId });
+    expect(stolen.isError).toBe(true);
+    expect(stolen.payload.error).toBe("You can only accept bids on your own orders.");
+    // A stand cannot bid as a courier.
+    expect((await call(base, CRAFT_TOKEN, "bid_delivery", { orderId, fee: 1, etaMinutes: 60 })).isError).toBe(true);
+    // Smuggling an entity id is a schema error, not an impersonation.
+    const smuggled = await call(base, CRAFT_TOKEN, "accept_delivery_bid", { bidId, entityId: "sunny-squeeze" });
+    expect(smuggled).toMatchObject({ isError: true, payload: { ok: false, error: "Invalid arguments: Unknown argument: entityId" } });
+
+    const accepted = await call(base, SQUEEZE_TOKEN, "accept_delivery_bid", { bidId });
+    expect(accepted.isError).toBe(false);
+    expect(kernel.getState().orders[0]).toMatchObject({ status: "in_transit", assignedCourierId: "swiftwheel" });
+
+    // Each tenant sees only its own side.
+    const craftOrg = await call(base, CRAFT_TOKEN, "get_my_org");
+    expect(craftOrg.payload.result.orders).toEqual([]);
+    expect(craftOrg.payload.result.bids).toEqual([]);
+    const swiftOrg = await call(base, SWIFT_TOKEN, "get_my_org");
+    expect(swiftOrg.payload.result.orders.map((o: { id: string }) => o.id)).toEqual([orderId]);
+  });
+
+  it("validates tool arguments against inputSchema", async () => {
+    const { base } = await start();
+    const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+      ["set_listing", { sku: "lemonade" }, /Missing required argument: price/],
+      ["set_listing", { sku: "lemonade", price: "cheap" }, /price must be of type number/],
+      ["set_listing", { sku: "caviar", price: 2 }, /sku must be one of/],
+      ["set_listing", { sku: "lemonade", price: 0 }, /price must be >= 0.01/],
+      ["place_b2b_order", { sellerId: "suncrest-citrus", sku: "lemons", quantity: 1.5 }, /quantity must be of type integer/],
+      ["send_message", { toId: "craft-lemonade", body: "x".repeat(501) }, /at most 500 characters/],
+      ["send_message", { toId: "craft-lemonade", body: "" }, /at least 1 characters/],
+    ];
+    for (const [name, args, error] of cases) {
+      const res = await call(base, SQUEEZE_TOKEN, name, args);
+      expect(res.isError).toBe(true);
+      expect(res.payload.error).toMatch(error);
+    }
+    const unknown = await rpc(base, SQUEEZE_TOKEN, "tools/call", { name: "drop_tables", arguments: {} });
+    expect(unknown.body.error.code).toBe(JSON_RPC_ERROR.INVALID_PARAMS);
+    const badArgs = await rpc(base, SQUEEZE_TOKEN, "tools/call", { name: "get_my_org", arguments: [] });
+    expect(badArgs.body.error.code).toBe(JSON_RPC_ERROR.INVALID_PARAMS);
+  });
+
+  it("rejects malformed JSON-RPC, wrong content types, and oversized bodies", async () => {
+    const { base } = await start({ maxBodyBytes: 1024 });
+    const post = (body: string, contentType = "application/json") =>
+      fetch(`${base}/mcp`, { method: "POST", headers: { "Content-Type": contentType, Authorization: `Bearer ${SQUEEZE_TOKEN}` }, body });
+
+    const parse = await post("{nope");
+    expect(parse.status).toBe(400);
+    expect((await parse.json()).error.code).toBe(JSON_RPC_ERROR.PARSE_ERROR);
+    const noId = await post(JSON.stringify({ jsonrpc: "2.0", id: { bad: true }, method: "ping" }));
+    expect(noId.status).toBe(400);
+    expect((await noId.json()).error.code).toBe(JSON_RPC_ERROR.INVALID_REQUEST);
+    const badParams = await post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: [1] }));
+    expect((await badParams.json()).error.code).toBe(JSON_RPC_ERROR.INVALID_PARAMS);
+    expect((await post("{}", "text/plain")).status).toBe(415);
+
+    const big = await post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(4096) } }));
+    expect(big.status).toBe(413);
+  });
+
+  it("enforces the default 256 KB body limit", async () => {
+    const { base } = await start();
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(300 * 1024) } });
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${SQUEEZE_TOKEN}` },
+      body,
+    });
+    expect(res.status).toBe(413);
+    expect((await res.json()).error).toMatch(/too large/);
+  });
+
+  it("serves health and a token-free state snapshot to observers", async () => {
+    const { base } = await start();
+    const health = await fetch(`${base}/health`);
+    expect(await health.json()).toEqual({ ok: true, entities: 10, minute: 0 });
+
+    const res = await fetch(`${base}/api/state`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+    const text = await res.text();
+    for (const secret of [SQUEEZE_TOKEN, CRAFT_TOKEN, SWIFT_TOKEN, ADMIN_TOKEN]) expect(text).not.toContain(secret);
+    const body = JSON.parse(text);
+    expect(body.entities).toHaveLength(10);
+    expect(body.map.name).toBe("Tico Town");
+    expect(body.leaderboard).toHaveLength(10);
+
+    const preflight = await fetch(`${base}/api/state`, { method: "OPTIONS" });
+    expect(preflight.status).toBe(204);
+    expect((await fetch(`${base}/api/state`, { method: "POST" })).status).toBe(405);
+    expect((await fetch(`${base}/nope`)).status).toBe(404);
+  });
+
+  it("gates POST /api/tick behind the admin token and runs scripted others", async () => {
+    const { base, kernel } = await start();
+    const tick = (token: string | undefined, body: unknown) =>
+      fetch(`${base}/api/tick`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body),
+      });
+
+    expect((await tick(undefined, { minutes: 5 })).status).toBe(401);
+    expect((await tick(SQUEEZE_TOKEN, { minutes: 5 })).status).toBe(401);
+    expect(kernel.getState().minute).toBe(0);
+    expect((await tick(ADMIN_TOKEN, { minutes: 0 })).status).toBe(400);
+    expect((await tick(ADMIN_TOKEN, { minutes: 5, entityId: "x" })).status).toBe(400);
+    expect((await tick(ADMIN_TOKEN, { runScriptedOthers: "yes" })).status).toBe(400);
+
+    const ok = await tick(ADMIN_TOKEN, { minutes: 15 });
+    expect(ok.status).toBe(200);
+    const body = await ok.json();
+    expect(body.minute).toBe(15);
+    expect(body.leaderboard).toHaveLength(10);
+    // Scripted baselines acted for untokened entities only.
+    const actors = new Set(kernel.getActions().map((a) => a.actorId));
+    expect(actors.has("sunny-squeeze") || actors.has("craft-lemonade") || actors.has("swiftwheel")).toBe(false);
+    expect([...actors].length).toBeGreaterThan(0);
+
+    const quiet = await tick(ADMIN_TOKEN, { minutes: 5, runScriptedOthers: false });
+    expect((await quiet.json()).minute).toBe(20);
+
+    // Without an admin token configured, the endpoint is closed.
+    server!.close();
+    const { base: base2 } = await start({ adminToken: undefined });
+    const closed = await fetch(`${base2}/api/tick`, { method: "POST", headers: { Authorization: `Bearer ${ADMIN_TOKEN}` }, body: "{}" });
+    expect(closed.status).toBe(401);
+  });
+
+  it("refuses weak tokens and tokens for unknown entities", () => {
+    const kernel = MarketKernel.createTicoTown(1);
+    expect(() => createMarketHttpServer({ kernel, tokens: new Map([["short", "sunny-squeeze"]]) })).toThrow(/at least 16/);
+    expect(() => createMarketHttpServer({ kernel, tokens: new Map([[SQUEEZE_TOKEN, "ghost"]]) })).toThrow(/unknown entity/);
+    expect(() =>
+      createMarketHttpServer({ kernel, tokens: new Map([[SQUEEZE_TOKEN, "sunny-squeeze"]]), adminToken: SQUEEZE_TOKEN }),
+    ).toThrow(/differ/);
+  });
+
+  describe("Sol round 1 regressions", () => {
+    it("S1: GET /api/state is a public projection with no messages, bids, cash, inventory, or rngState", async () => {
+      const { base } = await start();
+      const secret = "Psst: undercut Craft Lemonade at $2.10 tomorrow";
+      expect((await call(base, SQUEEZE_TOKEN, "send_message", { toId: "suncrest-citrus", body: secret })).isError).toBe(false);
+      const order = await call(base, SQUEEZE_TOKEN, "place_b2b_order", { sellerId: "suncrest-citrus", sku: "lemons", quantity: 10 });
+      const orderId = order.payload.result.createdId;
+      const bid = await call(base, SWIFT_TOKEN, "bid_delivery", { orderId, fee: 3.33, etaMinutes: 30 });
+      expect((await call(base, SQUEEZE_TOKEN, "accept_delivery_bid", { bidId: bid.payload.result.createdId })).isError).toBe(false);
+
+      const text = await (await fetch(`${base}/api/state`)).text();
+      expect(text).not.toContain(secret);
+      expect(text).not.toContain("3.33");
+      const body = JSON.parse(text);
+      for (const key of ["messages", "bids", "orders", "rngState", "seed", "nextId"]) expect(body).not.toHaveProperty(key);
+      for (const entity of body.entities) {
+        expect(Object.keys(entity).sort()).toEqual(["id", "listings", "location", "name", "reputation", "type"]);
+      }
+      // Wholesale prices are private; only retail stand prices are public.
+      expect(body.entities.find((e: { id: string }) => e.id === "suncrest-citrus").listings).toEqual([]);
+      for (const row of body.leaderboard) {
+        for (const key of ["cash", "revenue", "spend"]) expect(row).not.toHaveProperty(key);
+      }
+      expect(body.transits).toEqual([
+        { orderId, courierId: "swiftwheel", sellerId: "suncrest-citrus", buyerId: "sunny-squeeze", sku: "lemons", quantity: 10, deliverAtMinute: 30 },
+      ]);
+    });
+
+    it("S2: a long admin tick steps in 5-minute turns so scripted orders get couriers and deliver", async () => {
+      const { base, kernel } = await start({ tokens: new Map() });
+      const res = await fetch(`${base}/api/tick`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${ADMIN_TOKEN}` },
+        body: JSON.stringify({ minutes: 90, runScriptedOthers: true }),
+      });
+      expect(res.status).toBe(200);
+      expect((await res.json()).minute).toBe(90);
+      const events = kernel.getEvents();
+      expect(events.filter((e) => e.type === "bid_accepted").length).toBeGreaterThan(0);
+      expect(events.filter((e) => e.type === "order_delivered").length).toBeGreaterThan(0);
+      expect(events.filter((e) => e.type === "order_cancelled")).toHaveLength(0);
+      // Agents acted at every 5-minute step, not once at the end.
+      const turnMinutes = new Set(kernel.getActions().map((a) => a.minute));
+      expect(turnMinutes.size).toBeGreaterThan(5);
+    });
+  });
+});

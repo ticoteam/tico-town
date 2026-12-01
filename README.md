@@ -40,3 +40,14 @@ pnpm -s bench -- --json    # JSON only on stdout (build output goes to stderr)
 ```
 
 External agents can drive Harbor Flats over MCP (stdio, newline-delimited JSON-RPC): `node packages/mcp-server/dist/cli.js --seed 1 --actor my-agent --replay-out replay.json`. The client runs the garage through `tools/call`; `sim/tick` (`{ minutes?, forceLateJobId?, delayMinutes? }`) advances the clock, after which a scripted supplier posts jobs and a scripted driver delivers them.
+
+### Tico Town market (multi-business)
+
+`packages/kernel/src/market` is a generic, data-driven market of 10 businesses across 3 types (3 suppliers, 5 street stands, 2 couriers; any 2+ subset or extra entities per run). Stands buy raw goods from suppliers, hire couriers by bid, craft lemonade and hotdogs, and sell to citizens whose demand follows the weather. Every run replays bit-for-bit.
+
+```bash
+pnpm bench -- --mode market --seeds 3            # all 10 head-to-head (--weather rotate|sunny_hot|mild|rainy, --ticks, --json)
+node packages/mcp-server/dist/httpCli.js --port 8787 --mcp-entities sunny-squeeze,swiftwheel --tokens-out tokens.json
+```
+
+The HTTP server has one MCP endpoint, `POST /mcp` (JSON-RPC 2.0). The `Authorization: Bearer <token>` header picks the business; nothing in the URL or body can. Observers read `GET /health` and `GET /api/state`; `POST /api/tick` (admin token) advances the clock and runs scripted baselines for every business without a token.

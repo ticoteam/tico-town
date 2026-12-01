@@ -30,7 +30,7 @@ export interface McpRequestHandlerOptions {
   onTick?: (kernel: CityKernel) => void;
 }
 
-class RpcError extends Error {
+export class RpcError extends Error {
   constructor(
     readonly code: number,
     message: string,
@@ -39,7 +39,7 @@ class RpcError extends Error {
   }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -59,13 +59,19 @@ interface PropertySchema {
   type?: "string" | "number" | "integer" | "boolean";
   minimum?: number;
   maximum?: number;
+  minLength?: number;
+  maxLength?: number;
   enum?: unknown[];
 }
 
 /** Checks tool arguments against the subset of JSON Schema the Tico Town tools use. */
-function validateToolArguments(tool: McpToolDefinition, args: Record<string, unknown>): string | null {
+export function validateToolArguments(tool: McpToolDefinition, args: Record<string, unknown>): string | null {
   for (const key of tool.inputSchema.required ?? []) {
     if (args[key] === undefined) return `Missing required argument: ${key}`;
+  }
+  if (tool.inputSchema.additionalProperties === false) {
+    const unknown = Object.keys(args).find((key) => !Object.hasOwn(tool.inputSchema.properties, key));
+    if (unknown !== undefined) return `Unknown argument: ${unknown}`;
   }
   for (const [key, raw] of Object.entries(tool.inputSchema.properties)) {
     const value = args[key];
@@ -85,6 +91,12 @@ function validateToolArguments(tool: McpToolDefinition, args: Record<string, unk
     if (schema.maximum !== undefined && (value as number) > schema.maximum) {
       return `Argument ${key} must be <= ${schema.maximum}.`;
     }
+    if (schema.minLength !== undefined && (value as string).length < schema.minLength) {
+      return `Argument ${key} must be at least ${schema.minLength} characters.`;
+    }
+    if (schema.maxLength !== undefined && (value as string).length > schema.maxLength) {
+      return `Argument ${key} must be at most ${schema.maxLength} characters.`;
+    }
     if (schema.enum && !schema.enum.includes(value)) {
       return `Argument ${key} must be one of: ${schema.enum.join(", ")}.`;
     }
@@ -92,7 +104,7 @@ function validateToolArguments(tool: McpToolDefinition, args: Record<string, unk
   return null;
 }
 
-function toolResult(res: McpToolResponse) {
+export function toolResult(res: McpToolResponse) {
   return { content: [{ type: "text", text: JSON.stringify(res) }], isError: !res.ok };
 }
 
@@ -162,44 +174,51 @@ export function createMcpRequestHandler(
     }
   }
 
-  return (message) => {
-    let request: unknown = message;
-    if (typeof message === "string") {
-      try {
-        request = JSON.parse(message);
-      } catch {
-        return errorResponse(null, JSON_RPC_ERROR.PARSE_ERROR, "Parse error");
-      }
-    }
+  return (message) => handleJsonRpcMessage(message, callMethod);
+}
 
-    if (Array.isArray(request)) {
-      return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, "Batch requests are not supported.");
-    }
-    const id = isObject(request) && isRequestId(request.id) ? request.id : null;
-    if (!isObject(request) || request.jsonrpc !== "2.0" || typeof request.method !== "string") {
-      return errorResponse(id, JSON_RPC_ERROR.INVALID_REQUEST, "Invalid Request");
-    }
-
-    const hasId = "id" in request;
-    if (request.method.startsWith(NOTIFICATION_PREFIX)) {
-      // Notifications never get a response; unknown ones are ignored.
-      return hasId
-        ? errorResponse(id, JSON_RPC_ERROR.INVALID_REQUEST, "Notifications must not include an id.")
-        : null;
-    }
-    if (!isRequestId(request.id)) {
-      return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, "Requests need a string or finite number id.");
-    }
-
-    const params = request.params;
-    if (params !== undefined && !isObject(params)) {
-      return errorResponse(request.id, JSON_RPC_ERROR.INVALID_PARAMS, "`params` must be an object.");
-    }
+/**
+ * JSON-RPC 2.0 envelope shared by the stdio and HTTP servers: parses, validates the request
+ * shape and id, drops notifications (returns `null`), and maps `RpcError`s to error responses.
+ */
+export function handleJsonRpcMessage(
+  message: unknown,
+  callMethod: (method: string, params: Record<string, unknown>) => unknown,
+): JsonRpcResponse | null {
+  let request: unknown = message;
+  if (typeof message === "string") {
     try {
-      return { jsonrpc: "2.0", id: request.id, result: callMethod(request.method, params ?? {}) };
-    } catch (err) {
-      if (!(err instanceof RpcError)) throw err;
-      return errorResponse(request.id, err.code, err.message);
+      request = JSON.parse(message);
+    } catch {
+      return errorResponse(null, JSON_RPC_ERROR.PARSE_ERROR, "Parse error");
     }
-  };
+  }
+
+  if (Array.isArray(request)) {
+    return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, "Batch requests are not supported.");
+  }
+  const id = isObject(request) && isRequestId(request.id) ? request.id : null;
+  if (!isObject(request) || request.jsonrpc !== "2.0" || typeof request.method !== "string") {
+    return errorResponse(id, JSON_RPC_ERROR.INVALID_REQUEST, "Invalid Request");
+  }
+
+  const hasId = "id" in request;
+  if (request.method.startsWith(NOTIFICATION_PREFIX)) {
+    // Notifications never get a response; unknown ones are ignored.
+    return hasId ? errorResponse(id, JSON_RPC_ERROR.INVALID_REQUEST, "Notifications must not include an id.") : null;
+  }
+  if (!isRequestId(request.id)) {
+    return errorResponse(null, JSON_RPC_ERROR.INVALID_REQUEST, "Requests need a string or finite number id.");
+  }
+
+  const params = request.params;
+  if (params !== undefined && !isObject(params)) {
+    return errorResponse(request.id, JSON_RPC_ERROR.INVALID_PARAMS, "`params` must be an object.");
+  }
+  try {
+    return { jsonrpc: "2.0", id: request.id, result: callMethod(request.method, params ?? {}) };
+  } catch (err) {
+    if (!(err instanceof RpcError)) throw err;
+    return errorResponse(request.id, err.code, err.message);
+  }
 }
