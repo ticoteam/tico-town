@@ -245,7 +245,14 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
       const bids = index.bidsForOrder(order.id);
       const existing = bids.find((b) => b.courierId === self.id && b.status === "open");
       if (existing && existing.etaMinutes >= minEta) continue;
-      if (!existing && bids.filter((b) => b.status === "open").length >= COURIER_SKIP_CROWDED_BIDS) continue;
+      if (!existing) {
+        const usableBids = bids.filter((b) => {
+          if (b.status !== "open" || index.inTransitCount(b.courierId) >= MARKET_RULES.courierCapacity) return false;
+          const courier = index.entity(b.courierId);
+          return Boolean(courier && b.etaMinutes >= minDeliveryEtaMinutes(courier.location, seller.location, buyer.location));
+        }).length;
+        if (usableBids >= COURIER_SKIP_CROWDED_BIDS) continue;
+      }
       candidates.push({ order, minEta });
     }
     candidates.sort((a, b) => a.minEta - b.minEta || (a.order.id < b.order.id ? -1 : 1));

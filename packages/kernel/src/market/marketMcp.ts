@@ -518,7 +518,7 @@ export function dispatchMarketMcpTool(
   toolName: string,
   args: Record<string, unknown> = {},
 ): McpToolResponse {
-  if (!kernel.index.entity(actorEntityId)) return { ok: false, error: `Unknown entity: ${actorEntityId}` };
+  if (!kernel.getEntity(actorEntityId)) return { ok: false, error: `Unknown entity: ${actorEntityId}` };
   const opts = { rationale: str(args.rationale) ? args.rationale : undefined };
   const act = (action: MarketAction) => fromRecord(kernel.applyAction(actorEntityId, action, opts));
   const invalid = (message: string): McpToolResponse => ({ ok: false, error: `Invalid arguments: ${message}` });

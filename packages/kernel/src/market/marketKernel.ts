@@ -283,9 +283,10 @@ export class MarketKernel {
       else kernel.applyAction(entry.record.actorId, entry.record.action, { rationale: entry.record.rationale });
     }
     if (log.version === 2) {
-      const expected = log.dailyStateHashes ?? [];
+      if (!Array.isArray(log.dailyStateHashes)) throw new Error("Invalid v2 replay: dailyStateHashes must be an array.");
+      const expected = log.dailyStateHashes;
       const actual = kernel.dailyStateHashes;
-      const drift = expected.find((h, i) => actual[i]?.minute !== h.minute || actual[i]?.hash !== h.hash);
+      const drift = expected.find((h, i) => actual[i]?.day !== h.day || actual[i]?.minute !== h.minute || actual[i]?.hash !== h.hash);
       if (drift || expected.length !== actual.length) {
         throw new Error(`Replay drifted from the recorded run${drift ? ` on day ${drift.day}` : ""}.`);
       }
