@@ -164,7 +164,7 @@ export function buildMarketPublicView(state: MarketState, viewerId: string) {
 
 /**
  * What a live observer (the web view) may see: positions, public prices, couriers on the road,
- * citizens, and a scoreboard. Never cash, inventory, wholesale prices, bids, messages, or rngState.
+ * citizens, and a scoreboard. Never cash, profit, inventory, wholesale prices, bids, messages, or rngState.
  */
 export function buildMarketObserverView(state: MarketState, leaderboard: LeaderboardEntry[]) {
   return {
@@ -193,16 +193,14 @@ export function buildMarketObserverView(state: MarketState, leaderboard: Leaderb
         deliverAtMinute: o.deliverAtMinute,
       })),
     citizens: state.citizens.map((c) => ({ id: c.id, name: c.name, position: c.position, thirst: c.thirst, hunger: c.hunger })),
+    // No money figures: with public prices, net profit per tick would reveal a business's exact cash.
     leaderboard: leaderboard.map((e) => ({
       rank: e.rank,
       entityId: e.entityId,
       name: e.name,
       type: e.type,
-      netProfit: e.netProfit,
       reputation: e.reputation,
       deliveriesCompleted: e.deliveriesCompleted,
-      stockoutCount: e.stockoutCount,
-      spoilageCount: e.spoilageCount,
     })),
   };
 }

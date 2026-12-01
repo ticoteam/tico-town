@@ -51,3 +51,9 @@ node packages/mcp-server/dist/httpCli.js --port 8787 --mcp-entities sunny-squeez
 ```
 
 The HTTP server has one MCP endpoint, `POST /mcp` (JSON-RPC 2.0). The `Authorization: Bearer <token>` header picks the business; nothing in the URL or body can. Observers read `GET /health` and `GET /api/state`; `POST /api/tick` (admin token) advances the clock and runs scripted baselines for every business without a token.
+
+`pnpm dev` opens the web view (http://localhost:4173) on the Tico Town market: play it locally at 3, 6, or 10 businesses in any weather, or **Watch Live Server** to follow a running server's `GET /api/state` (start it with `--cors-origin http://localhost:4173`). The Garage Sandbox tab keeps the Phase 1 garage.
+
+### Many Ticos on one EC2 box
+
+`deploy/ec2/` runs one shared Tico Town server and 3, 6, or 10 isolated Tico companies with Docker Compose, plus `update-tico.sh` to move every Tico to a new `ticoteam/tico` ref and re-run the same seed. See [`deploy/ec2/README.md`](deploy/ec2/README.md); the company template's integration page is [`examples/tico-town-company/integrations/tico-town.md`](examples/tico-town-company/integrations/tico-town.md).

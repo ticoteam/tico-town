@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tico Town — Harbor Flats (Phase 1)</title>
+    <title>Tico Town</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
@@ -11,20 +11,81 @@
       <div class="brand">
         <span class="dot"></span>
         <strong>Tico Town</strong>
-        <span class="tag">Harbor Flats · Phase 1</span>
       </div>
-      <div class="clock" id="clock">08:00</div>
-      <div class="controls">
-        <button id="btn-play" class="primary">Play</button>
-        <button id="btn-step">Step +5m</button>
-        <button id="btn-accept" disabled>Accept Job (Driver)</button>
-        <button id="btn-delay" class="warn" disabled>Force Late Delivery</button>
-        <button id="btn-reset">Reset</button>
-      </div>
+      <nav class="tabs" role="tablist" aria-label="Mode">
+        <button role="tab" id="tab-market" aria-controls="market-mode" aria-selected="true">Tico Town Market</button>
+        <button role="tab" id="tab-garage" aria-controls="garage-mode" aria-selected="false">Garage Sandbox</button>
+      </nav>
     </header>
 
-    <main class="layout">
+    <main id="market-mode" class="layout" role="tabpanel" aria-labelledby="tab-market">
       <section class="stage">
+        <div class="toolbar">
+          <div class="clock" id="mk-clock">T+00:00</div>
+          <div class="controls">
+            <button id="mk-play" class="primary">Play</button>
+            <button id="mk-step">Step +5m</button>
+            <button id="mk-reset">Reset</button>
+            <select id="mk-weather" aria-label="Weather">
+              <option value="sunny_hot">Sunny &amp; hot</option>
+              <option value="mild" selected>Mild</option>
+              <option value="rainy">Rainy</option>
+            </select>
+            <select id="mk-scale" aria-label="Scale">
+              <option value="3">3 Entities</option>
+              <option value="6">6 Entities</option>
+              <option value="10" selected>10 Entities</option>
+            </select>
+            <button id="mk-export">Export Replay JSON</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label class="server">
+            Watch Live Server
+            <input id="mk-server" type="url" value="http://localhost:8787" spellcheck="false" />
+          </label>
+          <button id="mk-connect">Connect</button>
+          <span id="mk-status" class="status muted" role="status">Local simulation</span>
+        </div>
+
+        <canvas id="mk-canvas" class="map" width="840" height="600" aria-label="Tico Town map: click a business to inspect it"></canvas>
+
+        <div class="replay-bar">
+          <label for="mk-replay" class="replay-label">Replay Scrubber</label>
+          <input type="range" id="mk-replay" min="0" max="0" value="0" />
+          <span id="mk-replay-counter">Live</span>
+        </div>
+      </section>
+
+      <aside class="phone">
+        <h3>Leaderboard</h3>
+        <table class="board">
+          <thead>
+            <tr><th>#</th><th>Business</th><th>Type</th><th class="num">Rep</th><th class="num" id="mk-board-metric">Net Profit</th></tr>
+          </thead>
+          <tbody id="mk-board"></tbody>
+        </table>
+
+        <h3 id="mk-inspector-title">Inspector</h3>
+        <div id="mk-inspector"></div>
+
+        <h3>Event Feed</h3>
+        <ul id="mk-feed" class="list events"></ul>
+      </aside>
+    </main>
+
+    <main id="garage-mode" class="layout" role="tabpanel" aria-labelledby="tab-garage" hidden>
+      <section class="stage">
+        <div class="toolbar">
+          <div class="clock" id="clock">08:00</div>
+          <div class="controls">
+            <button id="btn-play" class="primary">Play</button>
+            <button id="btn-step">Step +5m</button>
+            <button id="btn-accept" disabled>Accept Job (Driver)</button>
+            <button id="btn-delay" class="warn" disabled>Force Late Delivery</button>
+            <button id="btn-reset">Reset</button>
+          </div>
+        </div>
         <div class="toolbar">
           <label>
             Garage late-delivery policy:
@@ -44,10 +105,11 @@
 
         <canvas
           id="map-canvas"
+          class="map"
           width="768"
           height="512"
           tabindex="0"
-          aria-label="Harbor Flats map: click a tile or use WASD to drive the van"
+          aria-label="Garage sandbox map: click a tile or use WASD to drive the van"
         ></canvas>
 
         <div class="replay-bar">

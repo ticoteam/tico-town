@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+# Tico Town market server: one token-scoped `POST /mcp` endpoint shared by every Tico instance.
+FROM node:22-slim AS build
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/kernel/package.json packages/kernel/
+COPY packages/mcp-server/package.json packages/mcp-server/
+COPY packages/bench/package.json packages/bench/
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile --filter "@tico-town/mcp-server..."
+COPY packages/kernel packages/kernel
+COPY packages/mcp-server packages/mcp-server
+RUN pnpm --filter "@tico-town/mcp-server..." build && rm -rf packages/*/dist/__tests__
+
+# Runtime: compiled JS only. The server has no third-party runtime dependencies.
+FROM node:22-slim
+ENV NODE_ENV=production \
+    TICO_TOWN_ALLOW_INSECURE_BIND=1
+WORKDIR /app
+COPY --from=build /app/packages/kernel/package.json node_modules/@tico-town/kernel/package.json
+COPY --from=build /app/packages/kernel/dist node_modules/@tico-town/kernel/dist
+COPY --from=build /app/packages/mcp-server/package.json packages/mcp-server/package.json
+COPY --from=build /app/packages/mcp-server/dist packages/mcp-server/dist
+RUN mkdir -p /data/replays /data/tokens && chown -R node:node /data && chmod 700 /data/tokens
+USER node
+EXPOSE 8787
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8787/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+# Tokens go to 0600 files under /data/tokens (tokens.json and tokens.json.admin), never to the log.
+CMD ["node", "packages/mcp-server/dist/httpCli.js", "--host", "0.0.0.0", "--port", "8787", "--tokens-out", "/data/tokens/tokens.json"]
