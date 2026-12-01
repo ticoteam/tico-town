@@ -1,5 +1,10 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { MARKET_MCP_TOOLS, MarketKernel } from "@tico-town/kernel";
 import { afterEach, describe, expect, it } from "vitest";
 import { JSON_RPC_ERROR, createMarketHttpServer, type MarketHttpServerOptions } from "../index.js";
@@ -271,8 +276,9 @@ describe("market HTTP MCP server", () => {
       // Wholesale prices are private; only retail stand prices are public.
       expect(body.entities.find((e: { id: string }) => e.id === "suncrest-citrus").listings).toEqual([]);
       for (const row of body.leaderboard) {
-        for (const key of ["cash", "revenue", "spend"]) expect(row).not.toHaveProperty(key);
+        expect(Object.keys(row).sort()).toEqual(["deliveriesCompleted", "entityId", "name", "rank", "reputation", "type"]);
       }
+      expect(text).not.toContain("netProfit");
       expect(body.transits).toEqual([
         { orderId, courierId: "swiftwheel", sellerId: "suncrest-citrus", buyerId: "sunny-squeeze", sku: "lemons", quantity: 10, deliverAtMinute: 30 },
       ]);
@@ -295,5 +301,55 @@ describe("market HTTP MCP server", () => {
       const turnMinutes = new Set(kernel.getActions().map((a) => a.minute));
       expect(turnMinutes.size).toBeGreaterThan(5);
     });
+  });
+});
+
+const HTTP_CLI = fileURLToPath(new URL("../../dist/httpCli.js", import.meta.url));
+
+/** Starts the HTTP CLI and resolves once it listens (or exits), with its stderr so far. */
+function startCli(args: string[]) {
+  const child = spawn(process.execPath, [HTTP_CLI, "--port", "0", ...args]);
+  let stderr = "";
+  const ready = new Promise<{ port?: number; code?: number | null }>((resolve) => {
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+      const port = /on http:\/\/127\.0\.0\.1:(\d+)\/mcp/.exec(stderr)?.[1];
+      if (port) resolve({ port: Number(port) });
+    });
+    child.on("close", (code) => resolve({ code }));
+  });
+  return { child, ready, stderr: () => stderr };
+}
+
+describe("HTTP CLI", () => {
+  it("S3: reads the admin token from --admin-token-file and never echoes it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tico-town-http-"));
+    const adminFile = join(dir, "admin.token");
+    writeFileSync(adminFile, `${ADMIN_TOKEN}\n`, { mode: 0o600 });
+    const cli = startCli(["--admin-token-file", adminFile, "--tokens-out", join(dir, "tokens.json")]);
+    try {
+      const { port } = await cli.ready;
+      expect(port).toBeGreaterThan(0);
+      const tick = (token: string) =>
+        fetch(`http://127.0.0.1:${port}/api/tick`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: "{}",
+        });
+      expect((await tick(ADMIN_TOKEN)).status).toBe(200);
+      expect((await tick("not-the-admin-token-0123456789")).status).toBe(401);
+      expect(cli.stderr()).not.toContain(ADMIN_TOKEN);
+    } finally {
+      cli.child.kill();
+    }
+  });
+
+  it("S3: rejects a short --admin-token-file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tico-town-http-"));
+    const adminFile = join(dir, "admin.token");
+    writeFileSync(adminFile, "short\n");
+    const cli = startCli(["--admin-token-file", adminFile]);
+    expect((await cli.ready).code).toBe(2);
+    expect(cli.stderr()).toMatch(/at least/);
   });
 });

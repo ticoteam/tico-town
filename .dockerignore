@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.git
+.github
+docs
+deploy
+examples
+apps/web/src

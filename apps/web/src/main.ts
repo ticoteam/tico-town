@@ -11,6 +11,9 @@ import {
   type WorldState,
 } from "@tico-town/kernel";
 import { BANNER_TONES, MAP_H, MAP_W, drawMap, resetTweens } from "./map.js";
+import { initMarketView } from "./marketView.js";
+
+const garageSection = document.getElementById("garage-mode")!;
 
 const canvas = document.getElementById("map-canvas") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
@@ -169,7 +172,7 @@ function playerAct(act: () => void): void {
 }
 
 function loop(now: number): void {
-  if (view) drawMap(ctx, view.state, { banner: view.banner, waypoint, hover: hoverTile }, now);
+  if (view && !garageSection.hidden) drawMap(ctx, view.state, { banner: view.banner, waypoint, hover: hoverTile }, now);
   requestAnimationFrame(loop);
 }
 
@@ -259,7 +262,7 @@ const KEY_MOVES: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = {
 window.addEventListener("keydown", (e) => {
   const move = KEY_MOVES[e.key.toLowerCase()];
   const typing = e.target instanceof Element && e.target.closest("input, select, textarea");
-  if (!move || e.metaKey || e.ctrlKey || e.altKey || typing) return;
+  if (!move || garageSection.hidden || e.metaKey || e.ctrlKey || e.altKey || typing) return;
   e.preventDefault();
   if (scrubbingIndex !== null) return;
   waypoint = null;
@@ -319,3 +322,27 @@ btnExport.addEventListener("click", () => {
 
 resetWorld();
 requestAnimationFrame(loop);
+
+// Modes: the Tico Town market is the default; `#garage` opens the Garage Sandbox.
+const market = initMarketView();
+const tabs = { market: document.getElementById("tab-market")!, garage: document.getElementById("tab-garage")! };
+const sections = { market: document.getElementById("market-mode")!, garage: garageSection };
+type Mode = keyof typeof tabs;
+
+function setMode(mode: Mode): void {
+  for (const key of Object.keys(tabs) as Mode[]) {
+    tabs[key].setAttribute("aria-selected", String(key === mode));
+    sections[key].hidden = key !== mode;
+  }
+  if (mode === "market") {
+    stopLoop();
+    market.show();
+  } else {
+    market.hide();
+  }
+  window.history.replaceState(null, "", mode === "garage" ? "#garage" : location.pathname + location.search);
+}
+
+tabs.market.addEventListener("click", () => setMode("market"));
+tabs.garage.addEventListener("click", () => setMode("garage"));
+setMode(location.hash === "#garage" ? "garage" : "market");

@@ -3,11 +3,13 @@
  * Tico Town market over HTTP: one `POST /mcp` endpoint, scoped by bearer token.
  * Usage: tico-town-market-http [--port 8787] [--host 127.0.0.1] [--seed 1] [--weather mild]
  *          [--entities a,b,...] [--mcp-entities a,b,...] [--tokens-file tokens.json]
- *          [--tokens-out tokens.json] [--admin-token <t>] [--cors-origin http://localhost:5173]
+ *          [--tokens-out tokens.json] [--admin-token-file <path> | --admin-token <t>]
+ *          [--cors-origin http://localhost:5173]
  *          [--replay-out replay.json]
  * Token files map entity id → token: { "sunny-squeeze": "<token>", ... }.
  * Without --tokens-file, tokens are generated for --mcp-entities (default: all) and printed to stderr
  * (or written to --tokens-out with mode 0600). Entities without a token run scripted baselines on /api/tick.
+ * Prefer --admin-token-file over --admin-token: a value on the command line is visible in the process list.
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -34,6 +36,7 @@ const { values } = parseArgs({
     "tokens-file": { type: "string" },
     "tokens-out": { type: "string" },
     "admin-token": { type: "string" },
+    "admin-token-file": { type: "string" },
     "cors-origin": { type: "string" },
     "replay-out": { type: "string" },
     "allow-insecure-bind": { type: "boolean", default: false },
@@ -89,7 +92,21 @@ for (const [entityId, token] of Object.entries(byEntity)) {
   tokens.set(token, entityId);
 }
 
-const adminToken = values["admin-token"] ?? randomBytes(24).toString("base64url");
+if (values["admin-token"] !== undefined && values["admin-token-file"] !== undefined) {
+  fail("Use --admin-token or --admin-token-file, not both.");
+}
+let givenAdminToken = values["admin-token"];
+if (values["admin-token-file"] !== undefined) {
+  try {
+    givenAdminToken = readFileSync(values["admin-token-file"], "utf8").trim();
+  } catch (err) {
+    fail(`Cannot read --admin-token-file: ${(err as Error).message}`);
+  }
+  if (givenAdminToken.length < MIN_TOKEN_LENGTH) {
+    fail(`--admin-token-file must hold a token of at least ${MIN_TOKEN_LENGTH} characters.`);
+  }
+}
+const adminToken = givenAdminToken ?? randomBytes(24).toString("base64url");
 
 if (!values["tokens-file"]) {
   if (values["tokens-out"]) {
@@ -103,7 +120,7 @@ if (!values["tokens-file"]) {
     process.stderr.write(`Entity tokens (Authorization: Bearer <token>):\n${JSON.stringify(byEntity, null, 2)}\n`);
   }
 }
-if (!values["admin-token"]) {
+if (givenAdminToken === undefined) {
   if (values["tokens-out"]) {
     const adminOut = `${values["tokens-out"]}.admin`;
     try {

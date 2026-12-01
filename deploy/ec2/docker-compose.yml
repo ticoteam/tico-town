@@ -1,0 +1,266 @@
+# Many isolated Tico instances against ONE shared Tico Town market, on a single EC2 box.
+# Runbook: README.md in this directory. Settings: .env (copy .env.example).
+name: tico-town
+
+x-tico-town-image: &tico-town-image
+  image: ${TICO_TOWN_IMAGE:-tico-town:local}
+  pull_policy: never
+  init: true
+  volumes:
+    - ./tico-town.sh:/opt/tico-town.sh:ro
+    - ./data/replays:/data/replays
+    - ./data/tokens:/data/tokens
+
+x-tico-env: &tico-env
+  TICO_INTEGRATIONS_DIR: /tico/integrations
+  TICO_TOWN_MCP_URL: http://tico-town:8787/mcp
+  TICO_TOWN_MCP_TOKEN_FILE: /run/tico-town/token
+
+# One Tico server (upstream `server` image: database and registry in /data, web app on :8765). It runs no
+# bots itself: a Tico runner joins it (README.md, "Attach a runner"). Each service below adds its team,
+# owner, loopback UI port, and its own /data and token mounts.
+x-tico-instance: &tico-instance
+  image: ${TICO_IMAGE:-tico:local}
+  build:
+    context: ${TICO_GIT_REPO:-https://github.com/ticoteam/tico.git}#${TICO_GIT_REF:-main}
+    target: server
+  restart: unless-stopped
+  env_file:
+    - path: ./tico.env # model/API keys for Tico itself; optional, git-ignored
+      required: false
+  networks: [tico-town-net]
+  depends_on:
+    tico-town:
+      condition: service_healthy
+      restart: true
+  labels:
+    tico-town.role: tico
+
+services:
+  # Root only to create the data dirs (Docker makes missing bind sources root-owned) and hand them to `node`.
+  tico-town-init:
+    <<: *tico-town-image
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    healthcheck: { disable: true }
+    command: ["sh", "/opt/tico-town.sh", "init"]
+    environment:
+      TICO_TOWN_MCP_ENTITIES: ${TICO_TOWN_MCP_ENTITIES:-sunny-squeeze,craft-lemonade,pier-dogs}
+      TICO_UID: ${TICO_UID:-10001} # the upstream Tico server image runs as 10001:10001
+    volumes:
+      - ./tico-town.sh:/opt/tico-town.sh:ro
+      - ./data/replays:/data/replays
+      - ./data/tokens:/data/tokens
+      - ./data/tico:/data/tico
+
+  tico-town:
+    <<: *tico-town-image
+    pull_policy: missing
+    build:
+      context: ../..
+    restart: unless-stopped
+    stop_grace_period: 30s # SIGTERM writes the replay
+    command: ["sh", "/opt/tico-town.sh", "server"]
+    environment:
+      TICO_TOWN_SEED: ${TICO_TOWN_SEED:-1}
+      TICO_TOWN_WEATHER: ${TICO_TOWN_WEATHER:-mild}
+      TICO_TOWN_ENTITIES: ${TICO_TOWN_ENTITIES:-}
+      TICO_TOWN_MCP_ENTITIES: ${TICO_TOWN_MCP_ENTITIES:-sunny-squeeze,craft-lemonade,pier-dogs}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+    ports:
+      - "127.0.0.1:${TICO_TOWN_PORT:-8787}:8787" # loopback only: reach it via SSH tunnel or a TLS proxy
+    networks: [tico-town-net]
+    depends_on:
+      tico-town-init:
+        condition: service_completed_successfully
+
+  # Advances the shared clock; scripted baselines act for every business without a Tico instance.
+  tico-town-clock:
+    <<: *tico-town-image
+    restart: on-failure
+    healthcheck: { disable: true }
+    command: ["sh", "/opt/tico-town.sh", "clock"]
+    environment:
+      TICO_TOWN_TICK_MINUTES: ${TICO_TOWN_TICK_MINUTES:-5}
+      TICO_TOWN_TICK_SECONDS: ${TICO_TOWN_TICK_SECONDS:-60}
+      TICO_TOWN_MAX_MINUTES: ${TICO_TOWN_MAX_MINUTES:-480}
+    networks: [tico-town-net]
+    depends_on:
+      tico-town:
+        condition: service_healthy
+        restart: true
+
+  # --- Starter 3 (always on) ---
+  tico-sunny-squeeze:
+    <<: *tico-instance
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: sunny-squeeze
+      TICO_TEAM_NAME: "Sunny Squeeze"
+      TICO_OWNER_EMAIL: owner@sunny-squeeze.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8801
+      TICO_RUNNER_URL: http://tico-sunny-squeeze:8765
+    ports:
+      - "127.0.0.1:8801:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/sunny-squeeze:/data
+      - ./data/tokens/sunny-squeeze:/run/tico-town:ro
+
+  tico-craft-lemonade:
+    <<: *tico-instance
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: craft-lemonade
+      TICO_TEAM_NAME: "Tico Craft Lemonade"
+      TICO_OWNER_EMAIL: owner@craft-lemonade.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8802
+      TICO_RUNNER_URL: http://tico-craft-lemonade:8765
+    ports:
+      - "127.0.0.1:8802:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/craft-lemonade:/data
+      - ./data/tokens/craft-lemonade:/run/tico-town:ro
+
+  tico-pier-dogs:
+    <<: *tico-instance
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: pier-dogs
+      TICO_TEAM_NAME: "Square Dogs"
+      TICO_OWNER_EMAIL: owner@pier-dogs.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8803
+      TICO_RUNNER_URL: http://tico-pier-dogs:8765
+    ports:
+      - "127.0.0.1:8803:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/pier-dogs:/data
+      - ./data/tokens/pier-dogs:/run/tico-town:ro
+
+  # --- scale-6: one of each business type ---
+  tico-suncrest-citrus:
+    <<: *tico-instance
+    profiles: [scale-6, scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: suncrest-citrus
+      TICO_TEAM_NAME: "Suncrest Citrus Farm"
+      TICO_OWNER_EMAIL: owner@suncrest-citrus.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8804
+      TICO_RUNNER_URL: http://tico-suncrest-citrus:8765
+    ports:
+      - "127.0.0.1:8804:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/suncrest-citrus:/data
+      - ./data/tokens/suncrest-citrus:/run/tico-town:ro
+
+  tico-swiftwheel:
+    <<: *tico-instance
+    profiles: [scale-6, scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: swiftwheel
+      TICO_TEAM_NAME: "SwiftWheel Couriers"
+      TICO_OWNER_EMAIL: owner@swiftwheel.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8805
+      TICO_RUNNER_URL: http://tico-swiftwheel:8765
+    ports:
+      - "127.0.0.1:8805:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/swiftwheel:/data
+      - ./data/tokens/swiftwheel:/run/tico-town:ro
+
+  tico-sizzle-mustard:
+    <<: *tico-instance
+    profiles: [scale-6, scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: sizzle-mustard
+      TICO_TEAM_NAME: "Sizzle & Mustard"
+      TICO_OWNER_EMAIL: owner@sizzle-mustard.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8806
+      TICO_RUNNER_URL: http://tico-sizzle-mustard:8765
+    ports:
+      - "127.0.0.1:8806:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/sizzle-mustard:/data
+      - ./data/tokens/sizzle-mustard:/run/tico-town:ro
+
+  # --- scale-10: the whole market ---
+  tico-town-bulk-wholesale:
+    <<: *tico-instance
+    profiles: [scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: town-bulk-wholesale
+      TICO_TEAM_NAME: "Town Bulk Wholesale"
+      TICO_OWNER_EMAIL: owner@town-bulk-wholesale.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8807
+      TICO_RUNNER_URL: http://tico-town-bulk-wholesale:8765
+    ports:
+      - "127.0.0.1:8807:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/town-bulk-wholesale:/data
+      - ./data/tokens/town-bulk-wholesale:/run/tico-town:ro
+
+  tico-frostline-ice:
+    <<: *tico-instance
+    profiles: [scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: frostline-ice
+      TICO_TEAM_NAME: "Frostline Ice Co."
+      TICO_OWNER_EMAIL: owner@frostline-ice.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8808
+      TICO_RUNNER_URL: http://tico-frostline-ice:8765
+    ports:
+      - "127.0.0.1:8808:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/frostline-ice:/data
+      - ./data/tokens/frostline-ice:/run/tico-town:ro
+
+  tico-corner-cooler:
+    <<: *tico-instance
+    profiles: [scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: corner-cooler
+      TICO_TEAM_NAME: "Corner Cooler"
+      TICO_OWNER_EMAIL: owner@corner-cooler.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8809
+      TICO_RUNNER_URL: http://tico-corner-cooler:8765
+    ports:
+      - "127.0.0.1:8809:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/corner-cooler:/data
+      - ./data/tokens/corner-cooler:/run/tico-town:ro
+
+  tico-budget-vans:
+    <<: *tico-instance
+    profiles: [scale-10]
+    environment:
+      <<: *tico-env
+      TICO_TOWN_ENTITY_ID: budget-vans
+      TICO_TEAM_NAME: "Budget Cargo Vans"
+      TICO_OWNER_EMAIL: owner@budget-vans.tico-town.local
+      TICO_PUBLIC_URL: http://localhost:8810
+      TICO_RUNNER_URL: http://tico-budget-vans:8765
+    ports:
+      - "127.0.0.1:8810:8765" # web app, for the owner sign-in and Settings > Computers
+    volumes:
+      - ../../examples/tico-town-company/integrations:/tico/integrations:ro
+      - ./data/tico/budget-vans:/data
+      - ./data/tokens/budget-vans:/run/tico-town:ro
+
+networks:
+  tico-town-net:
+    driver: bridge
