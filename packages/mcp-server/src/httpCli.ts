@@ -36,8 +36,16 @@ const { values } = parseArgs({
     "admin-token": { type: "string" },
     "cors-origin": { type: "string" },
     "replay-out": { type: "string" },
+    "allow-insecure-bind": { type: "boolean", default: false },
   },
 });
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+if (!LOOPBACK_HOSTS.has(values.host) && !values["allow-insecure-bind"] && process.env.TICO_TOWN_ALLOW_INSECURE_BIND !== "1") {
+  fail(
+    `Refusing plaintext HTTP bind on non-loopback host "${values.host}". Use TLS termination and pass --allow-insecure-bind (or TICO_TOWN_ALLOW_INSECURE_BIND=1) on trusted private networks.`,
+  );
+}
 
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`Invalid --port: ${values.port}`);
@@ -95,7 +103,19 @@ if (!values["tokens-file"]) {
     process.stderr.write(`Entity tokens (Authorization: Bearer <token>):\n${JSON.stringify(byEntity, null, 2)}\n`);
   }
 }
-if (!values["admin-token"]) process.stderr.write(`Admin token for POST /api/tick: ${adminToken}\n`);
+if (!values["admin-token"]) {
+  if (values["tokens-out"]) {
+    const adminOut = `${values["tokens-out"]}.admin`;
+    try {
+      writePrivateFileAtomic(adminOut, `${adminToken}\n`);
+    } catch (err) {
+      fail(`Cannot write ${adminOut}: ${(err as Error).message}`, 1);
+    }
+    process.stderr.write(`Wrote admin token to ${adminOut} (mode 0600)\n`);
+  } else {
+    process.stderr.write(`Admin token for POST /api/tick: ${adminToken}\n`);
+  }
+}
 
 let server: Server;
 try {

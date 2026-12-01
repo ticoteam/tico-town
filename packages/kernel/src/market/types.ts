@@ -199,14 +199,14 @@ export interface BusinessTypeRules {
   canBidDelivery: boolean;
 }
 
-export const BUSINESS_TYPE_RULES: Record<BusinessType, BusinessTypeRules> = {
-  supplier: { canList: RAW_SKU_IDS, canBuy: [], canProduce: false, canBidDelivery: false },
-  stand: { canList: PRODUCT_SKU_IDS, canBuy: RAW_SKU_IDS, canProduce: true, canBidDelivery: false },
-  courier: { canList: [], canBuy: [], canProduce: false, canBidDelivery: true },
-};
+export const BUSINESS_TYPE_RULES: Readonly<Record<BusinessType, Readonly<BusinessTypeRules>>> = Object.freeze({
+  supplier: Object.freeze({ canList: Object.freeze([...RAW_SKU_IDS]), canBuy: Object.freeze([]), canProduce: false, canBidDelivery: false }),
+  stand: Object.freeze({ canList: Object.freeze([...PRODUCT_SKU_IDS]), canBuy: Object.freeze([...RAW_SKU_IDS]), canProduce: true, canBidDelivery: false }),
+  courier: Object.freeze({ canList: Object.freeze([]), canBuy: Object.freeze([]), canProduce: false, canBidDelivery: true }),
+});
 
 /** Ingredients for one unit of each finished product. */
-export const RECIPES: Record<ProductSkuId, Partial<Record<RawSkuId, number>>> = {
-  lemonade: { lemons: 1, sugar: 1, ice: 1, cups: 1 },
-  hotdog: { hotdog_pack: 1 },
-};
+export const RECIPES: Readonly<Record<ProductSkuId, Readonly<Partial<Record<RawSkuId, number>>>>> = Object.freeze({
+  lemonade: Object.freeze({ lemons: 1, sugar: 1, ice: 1, cups: 1 }),
+  hotdog: Object.freeze({ hotdog_pack: 1 }),
+});
