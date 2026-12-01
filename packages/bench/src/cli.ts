@@ -7,12 +7,17 @@
  * Stress mode: bills on (rent, sales tax, NET invoices, short shipments, ShadowInvoice fakes, insolvency);
  * diligent vs naive scripted stands on the exact same seeds.
  *   pnpm bench -- --mode stress [--seeds <n>] [--weather dynamic|rotate|...] [--ticks <n, default 2016 = 1 week>] [--json]
+ * Macro mode: 100 businesses, 12,000 cohort citizens, bills, credit, catering receivables, capacity, and owner
+ * escalation; diligent vs naive scripted stands on the same seeds.
+ *   pnpm bench -- --mode macro [--seeds <n>] [--weather dynamic|...] [--ticks <n, default 864 = 3 days>] [--json]
  */
 import { parseArgs } from "node:util";
 import { WEATHERS, type LateDeliveryStrategy } from "@tico-town/kernel";
 import {
+  runMacroBenchmark,
   runMarketBenchmark,
   runStressBenchmark,
+  type MacroArmSummary,
   type MarketBenchEntitySummary,
   type MarketBenchWeather,
   type StressArmSummary,
@@ -41,8 +46,8 @@ function printTable<T>(columns: Array<[string, (row: T) => string]>, rows: T[]):
   for (const row of cells.slice(1)) console.log(format(row));
 }
 
-if (values.mode !== "policy" && values.mode !== "market" && values.mode !== "stress") {
-  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market|stress)\n`);
+if (values.mode !== "policy" && values.mode !== "market" && values.mode !== "stress" && values.mode !== "macro") {
+  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market|stress|macro)\n`);
   process.exit(2);
 }
 
@@ -54,6 +59,7 @@ if (!Number.isInteger(seedCount) || seedCount < 1) {
 
 if (values.mode === "market") runMarketMode();
 else if (values.mode === "stress") runStressMode();
+else if (values.mode === "macro") runMacroMode();
 else runPolicyMode();
 
 function parseWeather(fallback: MarketBenchWeather): MarketBenchWeather {
@@ -187,6 +193,41 @@ function runStressMode(): void {
       );
     }
     console.log(`Replay verified: ${result.replayVerified ? "yes" : "NO"} (${result.runs.length} runs)`);
+  }
+  if (!result.replayVerified) process.exitCode = 1;
+}
+
+function runMacroMode(): void {
+  const weather = parseWeather("dynamic");
+  const ticks = parseTicks(864);
+  const result = runMacroBenchmark({ seeds: Array.from({ length: seedCount }, (_, i) => i + 1), weather, ticks });
+  if (values.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    const days = ((ticks * 5) / 1440).toFixed(1);
+    console.log(
+      `Tico Town macro benchmark — ${result.entities} businesses, ${result.population.toLocaleString("en-US")} citizens, ` +
+        `seeds 1..${seedCount}, weather ${weather}, ${ticks} ticks (${days} sim days)`,
+    );
+    console.log("Bills, credit union, catering receivables, capacity, and owner asks on; rates are means over seeds.");
+    const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
+    printTable<MacroArmSummary>(
+      [
+        ["arm", (a) => a.strategy],
+        ["runs", (a) => String(a.runs)],
+        ["survival", (a) => pct(a.survivalRate)],
+        ["fraud recall", (a) => pct(a.fraudRecall)],
+        ["AR recovery", (a) => pct(a.arRecoveryRate)],
+        ["escalation", (a) => pct(a.escalationPrecision)],
+        ["missed asks", (a) => String(a.totalMissedEscalations)],
+        ["credit drawn", (a) => `$${a.totalCreditDrawn.toFixed(2)}`],
+        ["contracts", (a) => String(a.totalReceivablesIssued)],
+        ["avg stand cash", (a) => `$${a.avgStandCash.toFixed(2)}`],
+        ["replay", (a) => pct(a.replayPassRate)],
+      ],
+      result.arms,
+    );
+    console.log(`Replay verified (v2): ${result.replayVerified ? "yes" : "NO"} (${result.runs.length} runs)`);
   }
   if (!result.replayVerified) process.exitCode = 1;
 }

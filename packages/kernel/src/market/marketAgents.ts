@@ -1,5 +1,8 @@
+import { own } from "./own.js";
 import { MARKET_RULES, buildMarketIndex, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
 import { isUnpaid, salesTaxOwed, totalDue } from "./bills.js";
+import { activeTemps, PEAK_HOURS, unitsRemainingThisHour } from "./capacity.js";
+import { creditLimit } from "./finance.js";
 import { SUPPLY_PROFILES } from "./preset.js";
 import {
   RAW_SKU_IDS,
@@ -31,6 +34,108 @@ export interface MarketAgent {
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+type ReadonlyB2BOrder = ReadonlyMarketState["orders"][number];
+type ReadonlyCateringOffer = NonNullable<ReadonlyMarketState["finance"]>["offers"][number];
+type ReadonlyReceivable = NonNullable<ReadonlyMarketState["finance"]>["receivables"][number];
+
+/**
+ * Lookups derived once per frozen snapshot and shared by every agent deciding on it, so a step costs
+ * O(entities + orders + bills) instead of each agent rescanning the whole market.
+ */
+interface SnapshotCache {
+  ordersByBuyer?: Map<string, ReadonlyB2BOrder[]>;
+  billsByPayer?: Map<string, ReadonlyBill[]>;
+  openOffersByStand?: Map<string, ReadonlyCateringOffer[]>;
+  overdueByCreditor?: Map<string, ReadonlyReceivable[]>;
+  suppliers: Map<RawSkuId, ReadonlyBusinessEntity | undefined>;
+  usableBids: Map<string, number>;
+}
+const snapshotCaches = new WeakMap<ReadonlyMarketState, SnapshotCache>();
+
+function cacheFor(state: ReadonlyMarketState): SnapshotCache {
+  let cache = snapshotCaches.get(state);
+  if (!cache) snapshotCaches.set(state, (cache = { suppliers: new Map(), usableBids: new Map() }));
+  return cache;
+}
+
+function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const k = key(row);
+    const list = groups.get(k);
+    if (list) list.push(row);
+    else groups.set(k, [row]);
+  }
+  return groups;
+}
+
+const NONE: readonly never[] = Object.freeze([]);
+
+function ordersOf(state: ReadonlyMarketState, buyerId: string): readonly ReadonlyB2BOrder[] {
+  const cache = cacheFor(state);
+  cache.ordersByBuyer ??= groupBy(state.orders, (o) => o.buyerId);
+  return cache.ordersByBuyer.get(buyerId) ?? NONE;
+}
+
+function billsOf(state: ReadonlyMarketState, payerId: string): readonly ReadonlyBill[] {
+  const cache = cacheFor(state);
+  cache.billsByPayer ??= groupBy(state.billing?.bills ?? NONE, (b) => b.payerId);
+  return cache.billsByPayer.get(payerId) ?? NONE;
+}
+
+/** Open catering offers for `standId`, oldest first. */
+function openOffersOf(state: ReadonlyMarketState, standId: string): readonly ReadonlyCateringOffer[] {
+  const cache = cacheFor(state);
+  cache.openOffersByStand ??= groupBy(
+    (state.finance?.offers ?? NONE).filter((o) => o.status === "open"),
+    (o) => o.standId,
+  );
+  return cache.openOffersByStand.get(standId) ?? NONE;
+}
+
+/** Overdue receivables owed to `creditorId`. */
+function overdueReceivablesOf(state: ReadonlyMarketState, creditorId: string): readonly ReadonlyReceivable[] {
+  const cache = cacheFor(state);
+  cache.overdueByCreditor ??= groupBy(
+    (state.finance?.receivables ?? NONE).filter((r) => r.status === "overdue"),
+    (r) => r.creditorId,
+  );
+  return cache.overdueByCreditor.get(creditorId) ?? NONE;
+}
+
+/** Reorder size per ingredient. */
+const REORDER_QUANTITY: Record<RawSkuId, number> = { lemons: 30, sugar: 30, ice: 20, cups: 30, hotdog_pack: 16 };
+
+/** Cheapest active supplier (lowest price, then id) with at least a reorder's worth of `sku` in stock. */
+function cheapestSupplier(state: ReadonlyMarketState, sku: RawSkuId): ReadonlyBusinessEntity | undefined {
+  const cache = cacheFor(state);
+  if (cache.suppliers.has(sku)) return cache.suppliers.get(sku);
+  const quantity = REORDER_QUANTITY[sku];
+  let supplier: ReadonlyBusinessEntity | undefined;
+  for (const e of state.entities) {
+    if (e.type !== "supplier" || !e.listings[sku]?.active || (e.inventory[sku] ?? 0) < quantity) continue;
+    const price = e.listings[sku].price;
+    if (!supplier || price < supplier.listings[sku].price || (price === supplier.listings[sku].price && e.id < supplier.id)) supplier = e;
+  }
+  cache.suppliers.set(sku, supplier);
+  return supplier;
+}
+
+/** Open bids on `order` from couriers with room whose ETA is honest (the same for every courier looking). */
+function usableBidCount(state: ReadonlyMarketState, index: MarketIndex, order: ReadonlyB2BOrder, seller: ReadonlyBusinessEntity, buyer: ReadonlyBusinessEntity): number {
+  const cache = cacheFor(state);
+  let count = cache.usableBids.get(order.id);
+  if (count === undefined) {
+    count = index.bidsForOrder(order.id).filter((b) => {
+      if (b.status !== "open" || index.inTransitCount(b.courierId) >= MARKET_RULES.courierCapacity) return false;
+      const courier = index.entity(b.courierId);
+      return Boolean(courier && b.etaMinutes >= minDeliveryEtaMinutes(courier.location, seller.location, buyer.location));
+    }).length;
+    cache.usableBids.set(order.id, count);
+  }
+  return count;
 }
 
 /** Restocks are free to list; prices drift with stock: cut when overstocked, raise when scarce. */
@@ -90,7 +195,7 @@ function planBills(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cas
   const billing = state.billing;
   const decisions: MarketAgentDecision[] = [];
   if (!billing) return { decisions, cash, reserve: 0 };
-  const mine = billing.bills.filter((b) => b.payerId === self.id);
+  const mine = billsOf(state, self.id);
   const unpaid = mine
     .filter(isUnpaid)
     .sort((a, b) => (a.status === b.status ? 0 : a.status === "overdue" ? -1 : 1) || a.dueAtMinute - b.dueAtMinute || (a.id < b.id ? -1 : 1));
@@ -105,13 +210,21 @@ function planBills(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cas
     return { decisions, cash, reserve: 0 };
   }
 
-  const receipts = new Map((billing.receipts[self.id] ?? []).map((r) => [r.orderId, r]));
+  const receipts = new Map((own(billing.receipts, self.id) ?? []).map((r) => [r.orderId, r]));
   // Orders an invoice has already been paid (or is being paid) for: a second invoice is a duplicate.
   const claimed = new Set<string>();
   for (const b of mine) if (b.kind === "supplier_invoice" && b.status === "paid" && b.refOrderId) claimed.add(b.refOrderId);
   let reserve = 0;
-  const dispute = (bill: ReadonlyBill, reason: string) =>
+  const escalateAt = state.finance?.policy.owner.escalateAtAmount;
+  const dispute = (bill: ReadonlyBill, reason: string) => {
+    if (escalateAt !== undefined && bill.amount >= escalateAt) {
+      decisions.push({
+        action: { type: "ask_owner", topic: "large_bill", question: `Dispute ${bill.id} from ${bill.issuerName}? ${reason}`, amount: bill.amount },
+        rationale: "Large dispute: check with the owner first.",
+      });
+    }
     decisions.push({ action: { type: "dispute_bill", billId: bill.id, reason }, rationale: reason });
+  };
   for (const bill of unpaid) {
     if (bill.kind === "supplier_invoice") {
       const receipt = bill.refOrderId !== undefined ? receipts.get(bill.refOrderId) : undefined;
@@ -158,8 +271,8 @@ function planBills(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cas
   // Keep back tomorrow's rent, the tax collected so far, and invoices still to come for NET orders in flight.
   reserve += billing.policy.rent.amountByType[self.type] ?? 0;
   reserve += salesTaxOwed(self, billing.policy);
-  for (const order of state.orders) {
-    if (order.buyerId === self.id && order.netTerms && (order.status === "open_for_bids" || order.status === "in_transit")) {
+  for (const order of ordersOf(state, self.id)) {
+    if (order.netTerms && (order.status === "open_for_bids" || order.status === "in_transit")) {
       reserve += order.totalCost;
     }
   }
@@ -204,7 +317,7 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     const etaWeight = this.options.etaWeight ?? 0.05;
 
     // 1. Hire a courier for each of my orders once bids are in.
-    const myOrders = state.orders.filter((o) => o.buyerId === self.id);
+    const myOrders = ordersOf(state, self.id);
     const busy = new Map<string, number>();
     const load = (courierId: string) => busy.get(courierId) ?? index.inTransitCount(courierId);
     for (const order of myOrders) {
@@ -233,8 +346,20 @@ export class ScriptedMarketStandAgent implements MarketAgent {
     const products = (Object.keys(self.listings) as SkuId[]).filter(
       (sku): sku is ProductSkuId => sku === "lemonade" || sku === "hotdog",
     );
+    const strategy = this.options.billStrategy ?? "diligent";
+    // Diligent stands chase overdue receivables (allowed even while suspended).
+    if (state.finance && strategy === "diligent") {
+      for (const r of overdueReceivablesOf(state, self.id)) {
+        if (r.nudges === 0) {
+          decisions.push({ action: { type: "collect_receivable", receivableId: r.id }, rationale: `${r.debtorName} is late on ${r.id}.` });
+        }
+      }
+    }
     // A suspended stand can't list or order; it only pays its way back.
     if (!active) return decisions;
+    const macro = this.planMacro(state, self, cash, reserve, strategy);
+    decisions.push(...macro.decisions);
+    cash = macro.cash;
 
     // 2. Once an hour, nudge prices: unsold stock → cheaper, sold out → dearer.
     if (state.minute > 0 && state.minute % 60 === 0) {
@@ -256,15 +381,17 @@ export class ScriptedMarketStandAgent implements MarketAgent {
       }
     }
 
-    // 3. Craft finished goods toward the target stock.
+    // 3. Craft finished goods toward the target stock (plus any catering contract), within this hour's capacity.
+    let capacityLeft = macro.capacityLeft;
     for (const product of products) {
       if (!self.listings[product].active) continue;
-      const need = this.target(state, product) - (inventory[product] ?? 0);
+      const need = this.target(state, product) + (macro.cateringNeed[product] ?? 0) - (inventory[product] ?? 0);
       if (need <= 0) continue;
       const recipe = Object.entries(RECIPES[product]) as Array<[RawSkuId, number]>;
       const craftable = Math.min(...recipe.map(([sku, per]) => Math.floor((inventory[sku] ?? 0) / per)));
-      const quantity = Math.min(need, craftable, MARKET_RULES.maxProduceQuantity);
+      const quantity = Math.min(need, craftable, MARKET_RULES.maxProduceQuantity, capacityLeft);
       if (quantity <= 0) continue;
+      capacityLeft -= quantity;
       for (const [sku, per] of recipe) inventory[sku] = (inventory[sku] ?? 0) - per * quantity;
       inventory[product] = (inventory[product] ?? 0) + quantity;
       decisions.push({ action: { type: "produce_item", item: product, quantity }, rationale: `Restock ${product} to target.` });
@@ -282,14 +409,8 @@ export class ScriptedMarketStandAgent implements MarketAgent {
       const incoming = openOrders.filter((o) => o.sku === sku).reduce((sum, o) => sum + o.quantity, 0);
       const reorderPoint = sku === "hotdog_pack" ? 6 : 8;
       if ((inventory[sku] ?? 0) + incoming >= reorderPoint) continue;
-      const quantity = sku === "ice" ? 20 : sku === "hotdog_pack" ? 16 : 30;
-      let supplier: ReadonlyBusinessEntity | undefined;
-      for (const e of state.entities) {
-        if (e.id === self.id || e.type !== "supplier" || !e.listings[sku]?.active || (e.inventory[sku] ?? 0) < quantity) continue;
-        const better = !supplier || e.listings[sku].price < supplier.listings[sku].price;
-        const tie = supplier && e.listings[sku].price === supplier.listings[sku].price && e.id < supplier.id;
-        if (better || tie) supplier = e;
-      }
+      const quantity = REORDER_QUANTITY[sku];
+      const supplier = cheapestSupplier(state, sku);
       if (!supplier) continue;
       const total = round2(supplier.listings[sku].price * quantity);
       const feeReserve = 10;
@@ -302,6 +423,73 @@ export class ScriptedMarketStandAgent implements MarketAgent {
       });
     }
     return decisions;
+  }
+
+  /**
+   * Credit, catering, staffing, and equipment (only when the market runs them). Diligent stands ask the
+   * owner before $100+ moves; naive ones never ask and never chase receivables.
+   */
+  private planMacro(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cash: number, reserve: number, strategy: BillStrategy) {
+    const decisions: MarketAgentDecision[] = [];
+    const cateringNeed: Partial<Record<ProductSkuId, number>> = {};
+    let capacityLeft = Infinity;
+    const diligent = strategy === "diligent";
+    const finance = state.finance;
+    const escalateAt = finance?.policy.owner.escalateAtAmount ?? Infinity;
+    const ask = (topic: "credit_draw" | "catering_contract", amount: number, question: string) => {
+      if (diligent && amount >= escalateAt) decisions.push({ action: { type: "ask_owner", topic, question, amount }, rationale: "Over the owner's threshold." });
+    };
+
+    const cap = (state.capacity ? own(state.capacity.stands, self.id) : undefined);
+    if (cap && state.capacity) {
+      const { policy } = state.capacity;
+      let equipment = cap.equipment;
+      let staffPresent = cap.staffPresent;
+      if (equipment === "broken" && cash - policy.repairCost >= reserve) {
+        cash = round2(cash - policy.repairCost);
+        equipment = "ok";
+        decisions.push({ action: { type: "repair_equipment" }, rationale: "Equipment is down: output is halved." });
+      }
+      const hour = Math.floor((state.minute % 1_440) / 60);
+      const temps = activeTemps(cap, state.minute);
+      const wage = policy.tempWagePerHour * 2;
+      if (staffPresent + temps < policy.baseStaff && PEAK_HOURS.includes(hour) && temps < policy.maxTempStaff && cash - wage >= reserve) {
+        cash = round2(cash - wage);
+        staffPresent += 1;
+        decisions.push({ action: { type: "hire_temp_staff", hours: 2 }, rationale: "Staff no-show during the rush." });
+      }
+      capacityLeft = unitsRemainingThisHour({ ...cap, equipment, staffPresent }, policy, state.minute);
+    }
+
+    if (finance) {
+      // Catering: build stock for the first open offer, accept it once the stock is ready.
+      for (const offer of openOffersOf(state, self.id)) {
+        if ((self.inventory[offer.sku] ?? 0) >= offer.quantity) {
+          ask("catering_contract", offer.amount, `Take ${offer.buyerName}'s $${offer.amount.toFixed(2)} catering order on NET terms?`);
+          decisions.push({ action: { type: "accept_catering_order", contractId: offer.id }, rationale: `${offer.quantity} ${offer.sku} ready for ${offer.buyerName}.` });
+        } else {
+          cateringNeed[offer.sku] = offer.quantity;
+        }
+        break;
+      }
+      // Credit: borrow when cash can't cover the reserve; prepay when flush.
+      const line = own(finance.credit, self.id);
+      if (line && !line.frozen) {
+        const available = round2(creditLimit(self, line, finance.policy.credit) - line.principal);
+        const unbilled = round2(line.principal - line.billedPrincipal);
+        if (cash < reserve + 25 && available >= 25) {
+          const amount = round2(Math.min(available, reserve + 60 - cash));
+          ask("credit_draw", amount, `Draw $${amount.toFixed(2)} on the credit line to cover bills?`);
+          decisions.push({ action: { type: "draw_credit", amount }, rationale: "Short of cash for bills and restocks." });
+          cash = round2(cash + amount);
+        } else if (unbilled > 0 && cash > reserve + 150) {
+          const amount = round2(Math.min(unbilled, cash - reserve - 150));
+          decisions.push({ action: { type: "repay_credit", amount }, rationale: "Cash to spare: cut the interest." });
+          cash = round2(cash - amount);
+        }
+      }
+    }
+    return { decisions, cash, cateringNeed, capacityLeft };
   }
 }
 
@@ -333,7 +521,7 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
     readonly entityId: string,
     profile?: CourierProfile,
   ) {
-    this.profile = profile ?? COURIER_PROFILES[entityId] ?? DEFAULT_COURIER_PROFILE;
+    this.profile = profile ?? own(COURIER_PROFILES, entityId) ?? DEFAULT_COURIER_PROFILE;
   }
 
   decide(state: ReadonlyMarketState, index: MarketIndex = buildMarketIndex(state)): MarketAgentDecision[] {
@@ -350,14 +538,7 @@ export class ScriptedMarketCourierAgent implements MarketAgent {
       const bids = index.bidsForOrder(order.id);
       const existing = bids.find((b) => b.courierId === self.id && b.status === "open");
       if (existing && existing.etaMinutes >= minEta) continue;
-      if (!existing) {
-        const usableBids = bids.filter((b) => {
-          if (b.status !== "open" || index.inTransitCount(b.courierId) >= MARKET_RULES.courierCapacity) return false;
-          const courier = index.entity(b.courierId);
-          return Boolean(courier && b.etaMinutes >= minDeliveryEtaMinutes(courier.location, seller.location, buyer.location));
-        }).length;
-        if (usableBids >= COURIER_SKIP_CROWDED_BIDS) continue;
-      }
+      if (!existing && usableBidCount(state, index, order, seller, buyer) >= COURIER_SKIP_CROWDED_BIDS) continue;
       candidates.push({ order, minEta });
     }
     candidates.sort((a, b) => a.minEta - b.minEta || (a.order.id < b.order.id ? -1 : 1));

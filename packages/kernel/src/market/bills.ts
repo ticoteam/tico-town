@@ -1,3 +1,4 @@
+import { own, ownOrSet } from "./own.js";
 import { nextRandom } from "../random.js";
 import { streamSeed } from "./schedule.js";
 import type {
@@ -198,6 +199,11 @@ export function invoiceMemo(quantity: number, sku: string, orderId: string): str
   return `Invoice for ${quantity} ${sku} (${orderId})`;
 }
 
+/** Seed for hidden outcomes: kernel-private, defaults to the public seed. */
+export function hiddenSeed(state: { seed: number; privateSeed?: number }): number {
+  return state.privateSeed ?? state.seed;
+}
+
 /** A sequence of draws keyed by `(seed, key)`: the same key always gives the same numbers, whatever else happened. */
 function keyedDraws(seed: number, key: string): () => number {
   let state = streamSeed(seed, key);
@@ -214,11 +220,39 @@ export interface BillingHost {
   entity(id: string): BusinessEntity | undefined;
   allocId(prefix: string): string;
   emit(type: MarketEventType, summary: string, data?: Record<string, unknown>): void;
+  /** Called when a bill first falls overdue (the credit union freezes a line on a missed loan payment). */
+  onBillOverdue?(bill: Bill, payer: BusinessEntity): void;
+  /** Called after a bill is paid in full. */
+  onBillPaid?(bill: Bill, payer: BusinessEntity): void;
+  /** Called right after an entity is suspended or closed (its open bids go, its credit is written off). */
+  onEntityStopped?(entity: BusinessEntity): void;
 }
+
+export interface IssueBillArgs {
+  issuerId: string;
+  issuerName: string;
+  payer: BusinessEntity;
+  kind: BillKind;
+  amount: number;
+  dueAfterMinutes: number;
+  lineItems: BillLineItem[];
+  refOrderId?: string;
+  genuine: boolean;
+  principal?: number;
+  lateFeeRate?: number;
+}
+
+const BILL_LABELS: Record<BillKind, string> = {
+  rent: "Rent",
+  sales_tax: "Sales tax",
+  supplier_invoice: "Invoice",
+  loan_payment: "Loan payment",
+  equipment_lease: "Equipment lease",
+};
 
 /**
  * Rent, sales tax, NET supplier invoices with short shipments, ShadowInvoice fakes, late fees,
- * suspension, and closure. Every draw is keyed by `(seed, buyer, nth delivery)`, never taken from a
+ * suspension, and closure. Every draw is keyed by `(privateSeed, buyer, nth delivery)`, never taken from a
  * shared stream, so paired runs on one seed see the same short shipments and fakes for the same deliveries.
  */
 export class BillingEngine {
@@ -230,13 +264,13 @@ export class BillingEngine {
 
   stats(entityId: string): EntityBillStats {
     const stats = this.billing.stats;
-    return (stats[entityId] ??= emptyStats(this.host.entity(entityId)?.cash ?? 0));
+    return ownOrSet(stats, entityId, () => emptyStats(this.host.entity(entityId)?.cash ?? 0));
   }
 
-  notify(entityId: string, kind: InboxNoticeKind, text: string, refs: { billId?: string; orderId?: string } = {}): void {
+  notify(entityId: string, kind: InboxNoticeKind, text: string, refs: { billId?: string; orderId?: string; refId?: string } = {}): void {
     const billing = this.billing;
     const notice: InboxNotice = { seq: billing.nextNoticeSeq++, minute: this.host.state.minute, kind, text, ...refs };
-    const inbox = (billing.inbox[entityId] ??= []);
+    const inbox = ownOrSet(billing.inbox, entityId, () => []);
     inbox.push(notice);
     if (inbox.length > INBOX_LIMIT) inbox.splice(0, inbox.length - INBOX_LIMIT);
   }
@@ -250,17 +284,12 @@ export class BillingEngine {
     seller.taxableSales = money((seller.taxableSales ?? 0) + price);
   }
 
-  private issue(args: {
-    issuerId: string;
-    issuerName: string;
-    payer: BusinessEntity;
-    kind: BillKind;
-    amount: number;
-    dueAfterMinutes: number;
-    lineItems: BillLineItem[];
-    refOrderId?: string;
-    genuine: boolean;
-  }): Bill {
+  /** Issues a genuine bill from another system (credit union, equipment lessor). */
+  issueBill(args: IssueBillArgs): Bill {
+    return this.issue(args);
+  }
+
+  private issue(args: IssueBillArgs): Bill {
     const minute = this.host.state.minute;
     const bill: Bill = {
       id: this.host.allocId("bill"),
@@ -277,11 +306,12 @@ export class BillingEngine {
       ...(args.refOrderId !== undefined ? { refOrderId: args.refOrderId } : {}),
       lineItems: args.lineItems,
       genuine: args.genuine,
+      ...(args.principal !== undefined ? { principal: money(args.principal) } : {}),
+      ...(args.lateFeeRate !== undefined ? { lateFeeRate: args.lateFeeRate } : {}),
     };
     this.billing.bills.push(bill);
     this.stats(args.payer.id).billsIssued += 1;
-    const label = args.kind === "rent" ? "Rent" : args.kind === "sales_tax" ? "Sales tax" : "Invoice";
-    const text = `${label} ${bill.id} from ${bill.issuerName}: $${bill.amount.toFixed(2)} due at minute ${bill.dueAtMinute}${
+    const text = `${BILL_LABELS[args.kind]} ${bill.id} from ${bill.issuerName}: $${bill.amount.toFixed(2)} due at minute ${bill.dueAtMinute}${
       bill.refOrderId ? ` (order ${bill.refOrderId})` : ""
     }.`;
     this.notify(args.payer.id, "bill_issued", text, { billId: bill.id, ...(bill.refOrderId ? { orderId: bill.refOrderId } : {}) });
@@ -301,7 +331,8 @@ export class BillingEngine {
    */
   onDelivery(order: B2BOrder, buyer: BusinessEntity, seller: BusinessEntity): number {
     const billing = this.billing;
-    const { seed, minute } = this.host.state;
+    const { minute } = this.host.state;
+    const seed = hiddenSeed(this.host.state);
     const stats = this.stats(buyer.id);
     const n = stats.deliveriesReceived++;
     let delivered = order.quantity;
@@ -313,7 +344,7 @@ export class BillingEngine {
         delivered = Math.min(order.quantity - 1, Math.max(1, Math.floor(order.quantity * fraction)));
       }
     }
-    const receipts = (billing.receipts[buyer.id] ??= []);
+    const receipts = ownOrSet(billing.receipts, buyer.id, () => []);
     receipts.push({
       orderId: order.id,
       sellerId: seller.id,
@@ -394,7 +425,7 @@ export class BillingEngine {
    * still cites: the payer needs it to reconcile that bill.
    */
   private pruneReceipts(buyerId: string): void {
-    const receipts = this.billing.receipts[buyerId];
+    const receipts = own(this.billing.receipts, buyerId);
     if (!receipts || receipts.length <= RECEIPT_LIMIT) return;
     const cited = new Set<string>();
     for (const bill of this.billing.bills) {
@@ -494,10 +525,13 @@ export class BillingEngine {
         changed.add(payer);
         this.notify(payer.id, "bill_overdue", `${bill.id} from ${bill.issuerName} is overdue.`, { billId: bill.id });
         this.host.emit("bill_overdue", `${payer.name}'s ${bill.kind} bill ${bill.id} is overdue.`, { billId: bill.id, payerId: payer.id });
+        this.host.onBillOverdue?.(bill, payer);
       }
       bill.lateFeeCount += 1;
       const fee =
-        bill.kind === "rent"
+        bill.lateFeeRate !== undefined
+          ? bill.amount * bill.lateFeeRate
+          : bill.kind === "rent"
           ? bill.amount * policy.rent.lateFeeRate
           : bill.kind === "sales_tax"
             ? bill.amount * policy.sales_tax.lateFeeRate * bill.lateFeeCount
@@ -548,6 +582,7 @@ export class BillingEngine {
         `Suspended: ${entity.overdueCount} bills overdue. Listings are off and you can't order. Pay or dispute to get under ${policy.suspendAtOverdueCount} overdue before minute ${closeAt} or you close for good.`,
       );
       this.host.emit("entity_suspended", `${entity.name} is suspended for unpaid bills.`, { entityId: entity.id });
+      this.host.onEntityStopped?.(entity);
     } else if (status === "suspended" && (entity.overdueCount ?? 0) < policy.suspendAtOverdueCount) {
       entity.status = "active";
       for (const sku of stats.suspendedListings ?? []) {
@@ -576,6 +611,7 @@ export class BillingEngine {
     delete stats.suspendedListings;
     this.notify(entity.id, "entity_closed", `Closed for good at minute ${m}: suspended past the grace period.`);
     this.host.emit("entity_closed", `${entity.name} has closed (insolvent).`, { entityId: entity.id });
+    this.host.onEntityStopped?.(entity);
   }
 
   /** Settled bills are dropped a day after their due date. */
@@ -610,6 +646,7 @@ export class BillingEngine {
     bill.status = "paid";
     this.pruneReceipts(actor.id);
     this.host.emit("bill_paid", `${actor.name} paid ${bill.id} ($${due.toFixed(2)}).`, { billId: bill.id, payerId: actor.id });
+    this.host.onBillPaid?.(bill, actor);
     if (wasOverdue) {
       actor.overdueCount = Math.max(0, (actor.overdueCount ?? 0) - 1);
       this.updateStatus(actor);
@@ -639,7 +676,7 @@ export class BillingEngine {
       return { outcome: "written_off" };
     }
     if (bill.kind === "supplier_invoice" && !bill.reconciled && bill.refOrderId) {
-      const receipt = this.billing.receipts[actor.id]?.find((r) => r.orderId === bill.refOrderId);
+      const receipt = own(this.billing.receipts, actor.id)?.find((r) => r.orderId === bill.refOrderId);
       const line = bill.lineItems[0];
       if (receipt && line?.quantity !== undefined && receipt.deliveredQuantity < line.quantity) {
         bill.amount = money(receipt.deliveredQuantity * receipt.unitPrice);
@@ -670,7 +707,7 @@ export class BillingEngine {
   /** The actor's own bill, or a rejection that never reveals other businesses' bills. */
   private ownBill(actor: BusinessEntity, billId: unknown): Bill | string {
     const bill = typeof billId === "string" ? this.billing.bills.find((b) => b.id === billId) : undefined;
-    if (!bill || bill.payerId !== actor.id) return `Unknown bill: ${String(billId)}`;
+    if (!bill || bill.payerId !== actor.id) return `Unknown bill: ${String(billId).slice(0, 64)}`;
     return bill;
   }
 }
@@ -690,6 +727,7 @@ export function publicBillView(bill: ReadonlyBill) {
     dueAtMinute: bill.dueAtMinute,
     ...(bill.refOrderId !== undefined ? { refOrderId: bill.refOrderId } : {}),
     ...(bill.reconciled ? { reconciled: true } : {}),
+    ...(bill.principal !== undefined ? { principal: bill.principal } : {}),
     lineItems: bill.lineItems.map((l) => ({
       ...(l.sku !== undefined ? { sku: l.sku } : {}),
       ...(l.quantity !== undefined ? { quantity: l.quantity } : {}),

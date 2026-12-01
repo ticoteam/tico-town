@@ -5,7 +5,9 @@
  *          [--entities a,b,...] [--mcp-entities a,b,...] [--tokens-file tokens.json]
  *          [--tokens-out tokens.json] [--admin-token-file <path> | --admin-token <t>]
  *          [--cors-origin http://localhost:5173]
- *          [--replay-out replay.json] [--bills] [--turn-barrier] [--turn-timeout-ms 30000]
+ *          [--replay-out replay.json] [--bills] [--macro] [--private-seed <n>] [--turn-barrier] [--turn-timeout-ms 30000]
+ * --macro adds credit, catering receivables, owner asks, capacity, and 12,000 cohort citizens (implies --bills).
+ * With --bills or --macro, hidden outcomes use a random private seed unless --private-seed pins one (it is kept in --replay-out).
  * Token files map entity id → token: { "sunny-squeeze": "<token>", ... }.
  * Without --tokens-file, tokens are generated for --mcp-entities (default: all) and printed to stderr
  * (or written to --tokens-out with mode 0600). Entities without a token run scripted baselines on /api/tick.
@@ -41,6 +43,8 @@ const { values } = parseArgs({
     "replay-out": { type: "string" },
     "allow-insecure-bind": { type: "boolean", default: false },
     bills: { type: "boolean", default: false },
+    macro: { type: "boolean", default: false },
+    "private-seed": { type: "string" },
     "turn-barrier": { type: "boolean", default: false },
     "turn-timeout-ms": { type: "string", default: "30000" },
   },
@@ -57,6 +61,12 @@ const port = Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`Invalid --port: ${values.port}`);
 const seed = Number(values.seed);
 if (!Number.isInteger(seed)) fail(`Invalid --seed: ${values.seed}`);
+const hiddenOutcomes = values.bills || values.macro;
+if (values["private-seed"] !== undefined && !hiddenOutcomes) fail("--private-seed needs --bills or --macro.");
+// Fakes, short shipments, and catering defaults come from a private seed, random unless pinned, so
+// knowing the public --seed never tells an agent which bills are fake.
+const privateSeed = values["private-seed"] !== undefined ? Number(values["private-seed"]) : randomBytes(4).readUInt32BE(0);
+if (!Number.isInteger(privateSeed)) fail(`Invalid --private-seed: ${values["private-seed"]}`);
 const dynamicWeather = values.weather === "dynamic";
 if (!dynamicWeather && !(WEATHERS as readonly string[]).includes(values.weather)) {
   fail(`Invalid --weather: ${values.weather} (expected ${WEATHERS.join("|")}|dynamic)`);
@@ -73,6 +83,8 @@ try {
     ...(dynamicWeather ? {} : { weather: values.weather as Weather }),
     entityIds: list(values.entities),
     ...(values.bills ? { enableBills: true } : {}),
+    ...(values.macro ? { enableMacro: true } : {}),
+    ...(hiddenOutcomes ? { privateSeed } : {}),
   });
 } catch (err) {
   fail((err as Error).message);
