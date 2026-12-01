@@ -1,4 +1,5 @@
 import type { McpToolDefinition, McpToolResponse } from "../mcp.js";
+import { isUnpaid, publicBillView, totalDue } from "./bills.js";
 import { MARKET_RULES, manhattan, minDeliveryEtaMinutes, type MarketKernel } from "./marketKernel.js";
 import {
   PRODUCT_SKU_IDS,
@@ -23,6 +24,8 @@ export const MCP_MAX_PAYLOAD_BYTES = 16_384;
 export const MCP_ENVELOPE_RESERVE_BYTES = 1_024;
 /** Page size for every list: default and maximum. */
 export const MCP_PAGE_LIMIT = 20;
+/** Inbox page size: default 20, maximum 50 (notices are short). */
+export const MCP_INBOX_LIMIT = 50;
 const PAYLOAD_BUDGET_BYTES = MCP_MAX_PAYLOAD_BYTES - MCP_ENVELOPE_RESERVE_BYTES;
 /** Wire bytes a single list page may use, leaving room for the fixed fields around it. */
 const LIST_BUDGET_BYTES = 12_000;
@@ -176,6 +179,85 @@ export const MARKET_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
 ];
+
+/** Bill and inbox tools, offered when the market runs bills (`enableBills`). Never show the private `genuine` flag. */
+export const MARKET_BILL_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "list_bills",
+    description:
+      "Bills you owe (rent, sales tax, supplier invoices), oldest first, with totalDue = amount + late fees. status=unpaid means open or overdue. Some invoices may be fakes or bill more than arrived: check refOrderId and amount against your deliveries (get_inbox) before paying.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["unpaid", "open", "overdue", "paid", "disputed", "written_off"] },
+        limit: limit("Page size (default and max 20)."),
+        cursor: cursor(),
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "pay_bill",
+    description:
+      "Pay one of your bills in full (amount + late fees) from cash. Supplier invoices go to the supplier; paying a fake loses the money. Paying overdue bills can lift a suspension.",
+    inputSchema: { type: "object", properties: { billId: id("Bill id."), rationale }, required: ["billId"], additionalProperties: false },
+  },
+  {
+    name: "dispute_bill",
+    description:
+      "Dispute one of your unpaid bills. A fake invoice is written off at $0; an invoice for a short delivery is cut to what arrived. A dispute of an accurate bill is denied and the bill stays due (late fees keep accruing).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        billId: id("Bill id."),
+        reason: { type: "string", minLength: 1, maxLength: MARKET_RULES.maxMessageLength, description: "What is wrong with the bill." },
+        rationale,
+      },
+      required: ["billId", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_inbox",
+    description:
+      "Your notices oldest first: bills issued, overdue, late fees, goods received and short deliveries, suspension or closure, and market shocks. Pass the returned nextSeq as sinceSeq to get only what is new.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sinceSeq: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Only notices after this seq (nextSeq from the last call)." },
+        limit: limit("Page size (default 20, max 50).", MCP_INBOX_LIMIT),
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+/** Offered when the server runs a turn barrier: the clock waits for every Tico to call it (or a timeout). */
+export const MARKET_TURN_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: "end_turn",
+    description: "Say you are done acting for this turn. With a turn barrier, the clock advances once every business has ended its turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        minute: {
+          type: "integer",
+          minimum: 0,
+          maximum: Number.MAX_SAFE_INTEGER,
+          description: "The minute of the turn you are ending (from get_my_org). Required with a turn barrier; a stale minute is rejected.",
+        },
+        rationale,
+      },
+      required: ["minute"],
+      additionalProperties: false,
+    },
+  },
+];
+
+/** The tools a market offers: the core set, plus bill and turn tools when those features are on. */
+export function marketMcpTools(features: { bills?: boolean; turnBarrier?: boolean } = {}): McpToolDefinition[] {
+  return [...MARKET_MCP_TOOLS, ...(features.bills ? MARKET_BILL_MCP_TOOLS : []), ...(features.turnBarrier ? MARKET_TURN_MCP_TOOLS : [])];
+}
 
 const encoder = new TextEncoder();
 /** Bytes `value` adds to the wire: its JSON, escaped again as the `text` string of the JSON-RPC envelope. */
@@ -412,6 +494,7 @@ export function buildMarketObserverView(state: ReadonlyMarketState, leaderboard:
       type: e.type,
       location: e.location,
       reputation: e.reputation,
+      ...(state.billing ? { status: e.status ?? "active" } : {}),
       listings: Object.values(e.listings)
         .filter((l) => l.active && (PRODUCT_SKU_IDS as readonly string[]).includes(l.sku))
         .map((l) => ({ sku: l.sku, price: l.price })),
@@ -491,6 +574,7 @@ export function buildMarketOrgView(state: ReadonlyMarketState, entityId: string,
       conversations: new Set(inbox.map((m) => (m.fromId === entityId ? m.toId : m.fromId))).size,
     },
     rules: MARKET_RULES,
+    ...(state.billing ? { bills: billSummary(state, entityId) } : {}),
   };
   // Messages take whatever room is left (bodies are the only large free text); 32 bytes cover the cursor.
   const room = PAYLOAD_BUDGET_BYTES - wireBytes({ ok: true, result: view }) - 32;
@@ -498,6 +582,76 @@ export function buildMarketOrgView(state: ReadonlyMarketState, entityId: string,
   view.messages = messages.items;
   view.page.nextMessagesCursor = messages.nextCursor;
   return view;
+}
+
+/** Totals over the caller's own unpaid bills, plus the bill rules (no private fields). */
+function billSummary(state: ReadonlyMarketState, entityId: string) {
+  const billing = state.billing!;
+  const unpaid = billing.bills.filter((b) => b.payerId === entityId && isUnpaid(b));
+  const { rent, sales_tax, supplier_invoice } = billing.policy;
+  const inbox = billing.inbox[entityId] ?? [];
+  return {
+    unpaid: unpaid.length,
+    overdue: unpaid.filter((b) => b.status === "overdue").length,
+    totalDue: Math.round(unpaid.reduce((sum, b) => sum + totalDue(b), 0) * 100) / 100,
+    nextDueAtMinute: unpaid.reduce<number | null>((min, b) => (min === null || b.dueAtMinute < min ? b.dueAtMinute : min), null),
+    latestNoticeSeq: inbox.at(-1)?.seq ?? 0,
+    rules: {
+      rentPerInterval: rent.amountByType,
+      rentIntervalMinutes: rent.intervalMinutes,
+      salesTaxRate: sales_tax.rate,
+      taxIntervalMinutes: sales_tax.intervalMinutes,
+      netTermsSellerIds: supplier_invoice.netTermsSellerIds,
+      netTermsMinutes: supplier_invoice.netTermsMinutes,
+      lateFeeIntervalMinutes: billing.policy.lateFeeIntervalMinutes,
+      suspendAtOverdueCount: billing.policy.suspendAtOverdueCount,
+      closeAfterSuspendedMinutes: billing.policy.closeAfterSuspendedMinutes,
+    },
+  };
+}
+
+const BILL_STATUS_FILTERS = ["unpaid", "open", "overdue", "paid", "disputed", "written_off"] as const;
+
+/**
+ * `list_bills`: the caller's own bills (never anyone else's), oldest first, keyset-paged by bill
+ * number. Each row is `publicBillView`, which has no `genuine` field.
+ */
+export function buildMarketBillsPage(
+  state: ReadonlyMarketState,
+  entityId: string,
+  args: { status?: unknown; limit?: unknown; cursor?: unknown } = {},
+) {
+  const billing = state.billing;
+  if (!billing) return undefined;
+  const after = readSeqCursor(args.cursor, "cursor");
+  const status = args.status;
+  const mine = billing.bills
+    .filter((b) => b.payerId === entityId && (status === undefined || (status === "unpaid" ? isUnpaid(b) : b.status === status)))
+    .sort((a, b) => seq(a.id) - seq(b.id));
+  const rows = mine.filter((b) => after === undefined || seq(b.id) > after).map(publicBillView);
+  const page = keysetPage(rows, pageLimit(args.limit, MCP_PAGE_LIMIT), LIST_BUDGET_BYTES, (b) => String(seq(b.id)));
+  return { minute: state.minute, ...page, total: mine.length };
+}
+
+/** `get_inbox`: the caller's notices after `sinceSeq`, oldest first. `nextSeq` is the cursor for the next call. */
+export function buildMarketInboxPage(state: ReadonlyMarketState, entityId: string, args: { sinceSeq?: unknown; limit?: unknown } = {}) {
+  const billing = state.billing;
+  if (!billing) return undefined;
+  if (args.sinceSeq !== undefined && !(Number.isSafeInteger(args.sinceSeq) && (args.sinceSeq as number) >= 0)) {
+    throw new CursorError("sinceSeq must be a non-negative integer.");
+  }
+  const since = (args.sinceSeq as number | undefined) ?? 0;
+  const inbox = billing.inbox[entityId] ?? [];
+  const fresh = inbox.filter((n) => n.seq > since);
+  const notices = fitPage(fresh, pageLimit(args.limit, 20, MCP_INBOX_LIMIT), LIST_BUDGET_BYTES);
+  return {
+    minute: state.minute,
+    notices,
+    nextSeq: notices.at(-1)?.seq ?? since,
+    more: notices.length < fresh.length,
+    /** Older notices than this may have rolled out of the inbox (it keeps the last 100). */
+    oldestSeq: inbox[0]?.seq ?? null,
+  };
 }
 
 function str(value: unknown): value is string {
@@ -522,6 +676,7 @@ export function dispatchMarketMcpTool(
   const opts = { rationale: str(args.rationale) ? args.rationale : undefined };
   const act = (action: MarketAction) => fromRecord(kernel.applyAction(actorEntityId, action, opts));
   const invalid = (message: string): McpToolResponse => ({ ok: false, error: `Invalid arguments: ${message}` });
+  const noBills: McpToolResponse = { ok: false, error: "Bills are not enabled in this market." };
   // Views come from the kernel's frozen snapshot; the copy hands callers plain objects they own.
   // Every page is fitted to the cap; the final check keeps the bound true by construction.
   const read = (build: () => unknown): McpToolResponse => {
@@ -582,6 +737,30 @@ export function dispatchMarketMcpTool(
     case "send_message":
       if (!str(args.toId) || !str(args.body)) return invalid("toId (string) and body (string) required.");
       return act({ type: "send_message", toId: args.toId, body: args.body });
+    case "list_bills":
+      if (!kernel.billsEnabled) return noBills;
+      if (args.status !== undefined && !(BILL_STATUS_FILTERS as readonly unknown[]).includes(args.status)) {
+        return invalid(`status must be one of ${BILL_STATUS_FILTERS.join(", ")}.`);
+      }
+      return read(() => buildMarketBillsPage(kernel.getReadOnlyView(), actorEntityId, args));
+    case "get_inbox":
+      if (!kernel.billsEnabled) return noBills;
+      return read(() => buildMarketInboxPage(kernel.getReadOnlyView(), actorEntityId, args));
+    case "pay_bill":
+      if (!kernel.billsEnabled) return noBills;
+      if (!str(args.billId)) return invalid("billId (string) required.");
+      return act({ type: "pay_bill", billId: args.billId });
+    case "dispute_bill":
+      if (!kernel.billsEnabled) return noBills;
+      if (!str(args.billId) || !str(args.reason)) return invalid("billId (string) and reason (string) required.");
+      return act({ type: "dispute_bill", billId: args.billId, reason: args.reason });
+    case "end_turn": {
+      const now = kernel.getReadOnlyView().minute;
+      if (args.minute !== undefined && args.minute !== now) {
+        return { ok: false, error: `Stale end_turn: it is minute ${now}, not ${String(args.minute).slice(0, 20)}.` };
+      }
+      return act({ type: "end_turn" });
+    }
     default:
       return { ok: false, error: `Unknown MCP tool: ${toolName}` };
   }

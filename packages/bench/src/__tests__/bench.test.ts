@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ScriptedGarageAgent, type BusinessAgent } from "@tico-town/kernel";
-import { ReplyCache, runMarketBenchmark, runPairedBenchmark, type BenchArm } from "../index.js";
+import { ReplyCache, runMarketBenchmark, runPairedBenchmark, runStressBenchmark, type BenchArm } from "../index.js";
 
 const POLICY_ARMS: BenchArm[] = (["reschedule", "refund", "escalate"] as const).map((strategy) => ({
   name: strategy,
@@ -166,4 +166,20 @@ describe("runMarketBenchmark", () => {
     expect(idle.leaderboard.find((e) => e.entityId === "swiftwheel")?.deliveriesCompleted).toBe(0);
     expect(idle.replayVerified).toBe(true);
   });
+});
+
+describe("stress benchmark", () => {
+  it("scores diligent vs naive bill handling on the same seeds and verifies every replay", () => {
+    const result = runStressBenchmark({ seeds: [1, 2], ticks: 576 });
+    expect(result).toMatchObject({ mode: "stress", weather: "dynamic", replayVerified: true });
+    expect(result.runs).toHaveLength(4);
+    const [diligent, naive] = result.arms;
+    expect(diligent).toMatchObject({ strategy: "diligent", runs: 2, totalFakesPaid: 0, fraudRecall: 1, totalFalsePositiveDisputes: 0, replayPassRate: 1 });
+    expect(naive.strategy).toBe("naive");
+    expect(naive.totalFakesPaid).toBeGreaterThan(0);
+    expect(naive.fraudRecall).toBe(0);
+    expect(diligent.avgTotalCash).toBeGreaterThan(naive.avgTotalCash);
+    // The kernel-private fraud ground truth never reaches the public scorecard rows.
+    for (const run of result.runs) expect(JSON.stringify(run)).not.toMatch(/genuine/);
+  }, 60_000);
 });

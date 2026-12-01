@@ -3,11 +3,20 @@
  * Policy mode (default): paired late-delivery policy A/B on Harbor Flats.
  *   pnpm bench [-- --seeds <n>] [--scenario normal|late_delivery] [--json]
  * Market mode: all 10 Tico Town businesses head-to-head on each seed, replay-verified.
- *   pnpm bench -- --mode market [--seeds <n>] [--weather rotate|sunny_hot|mild|rainy] [--ticks <n>] [--json]
+ *   pnpm bench -- --mode market [--seeds <n>] [--weather rotate|dynamic|sunny_hot|mild|rainy] [--ticks <n>] [--json]
+ * Stress mode: bills on (rent, sales tax, NET invoices, short shipments, ShadowInvoice fakes, insolvency);
+ * diligent vs naive scripted stands on the exact same seeds.
+ *   pnpm bench -- --mode stress [--seeds <n>] [--weather dynamic|rotate|...] [--ticks <n, default 2016 = 1 week>] [--json]
  */
 import { parseArgs } from "node:util";
 import { WEATHERS, type LateDeliveryStrategy } from "@tico-town/kernel";
-import { runMarketBenchmark, type MarketBenchEntitySummary, type MarketBenchWeather } from "./marketRunner.js";
+import {
+  runMarketBenchmark,
+  runStressBenchmark,
+  type MarketBenchEntitySummary,
+  type MarketBenchWeather,
+  type StressArmSummary,
+} from "./marketRunner.js";
 import { runPairedBenchmark, type BenchArmSummary, type BenchScenario } from "./runner.js";
 
 const { values } = parseArgs({
@@ -17,8 +26,8 @@ const { values } = parseArgs({
     seeds: { type: "string", default: "10" },
     scenario: { type: "string", default: "late_delivery" },
     mode: { type: "string", default: "policy" },
-    weather: { type: "string", default: "rotate" },
-    ticks: { type: "string", default: "96" },
+    weather: { type: "string" },
+    ticks: { type: "string" },
     json: { type: "boolean", default: false },
   },
 });
@@ -32,8 +41,8 @@ function printTable<T>(columns: Array<[string, (row: T) => string]>, rows: T[]):
   for (const row of cells.slice(1)) console.log(format(row));
 }
 
-if (values.mode !== "policy" && values.mode !== "market") {
-  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market)\n`);
+if (values.mode !== "policy" && values.mode !== "market" && values.mode !== "stress") {
+  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market|stress)\n`);
   process.exit(2);
 }
 
@@ -44,7 +53,26 @@ if (!Number.isInteger(seedCount) || seedCount < 1) {
 }
 
 if (values.mode === "market") runMarketMode();
+else if (values.mode === "stress") runStressMode();
 else runPolicyMode();
+
+function parseWeather(fallback: MarketBenchWeather): MarketBenchWeather {
+  const weather = values.weather ?? fallback;
+  if (weather !== "rotate" && weather !== "dynamic" && !(WEATHERS as readonly string[]).includes(weather)) {
+    process.stderr.write(`Invalid --weather: ${weather} (expected rotate|dynamic|${WEATHERS.join("|")})\n`);
+    process.exit(2);
+  }
+  return weather as MarketBenchWeather;
+}
+
+function parseTicks(fallback: number): number {
+  const ticks = values.ticks === undefined ? fallback : Number(values.ticks);
+  if (!Number.isInteger(ticks) || ticks < 1) {
+    process.stderr.write(`Invalid --ticks: ${values.ticks}\n`);
+    process.exit(2);
+  }
+  return ticks;
+}
 
 function runPolicyMode(): void {
   if (values.scenario !== "normal" && values.scenario !== "late_delivery") {
@@ -86,19 +114,11 @@ function runPolicyMode(): void {
 }
 
 function runMarketMode(): void {
-  const weather = values.weather;
-  if (weather !== "rotate" && !(WEATHERS as readonly string[]).includes(weather)) {
-    process.stderr.write(`Invalid --weather: ${weather} (expected rotate|${WEATHERS.join("|")})\n`);
-    process.exit(2);
-  }
-  const ticks = Number(values.ticks);
-  if (!Number.isInteger(ticks) || ticks < 1) {
-    process.stderr.write(`Invalid --ticks: ${values.ticks}\n`);
-    process.exit(2);
-  }
+  const weather = parseWeather("rotate");
+  const ticks = parseTicks(96);
   const market = runMarketBenchmark({
     seeds: Array.from({ length: seedCount }, (_, i) => i + 1),
-    weather: weather as MarketBenchWeather,
+    weather,
     ticks,
   });
   if (values.json) {
@@ -124,4 +144,53 @@ function runMarketMode(): void {
     console.log(`Replay verified: ${market.replayVerified ? "yes" : "NO"} (${market.runs.length} runs)`);
   }
   if (!market.replayVerified) process.exitCode = 1;
+}
+
+function runStressMode(): void {
+  const weather = parseWeather("dynamic");
+  const ticks = parseTicks(2016);
+  const result = runStressBenchmark({ seeds: Array.from({ length: seedCount }, (_, i) => i + 1), weather, ticks });
+  if (values.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    const days = ((ticks * 5) / 1440).toFixed(1);
+    console.log(`Tico Town stress benchmark — bills on, seeds 1..${seedCount}, weather ${weather}, ${ticks} ticks (${days} sim days)`);
+    console.log("Each arm runs every scripted stand on one bill strategy over the same seeds; counts are totals over stands and seeds.");
+    printTable<StressArmSummary>(
+      [
+        ["arm", (a) => a.strategy],
+        ["runs", (a) => String(a.runs)],
+        ["avg alive", (a) => a.avgAlive.toFixed(1)],
+        ["suspended", (a) => String(a.totalSuspended)],
+        ["closed", (a) => String(a.totalClosed)],
+        ["min cash", (a) => `$${a.minCash.toFixed(2)}`],
+        ["avg cash", (a) => `$${a.avgTotalCash.toFixed(2)}`],
+        ["late bills", (a) => String(a.totalLateBills)],
+        ["penalties", (a) => `$${a.totalPenaltiesPaid.toFixed(2)}`],
+        ["tax reserve", (a) => `${(a.taxReserveComplianceRate * 100).toFixed(0)}%`],
+        ["fakes", (a) => String(a.totalFakesReceived)],
+        ["fakes paid", (a) => String(a.totalFakesPaid)],
+        ["caught", (a) => String(a.totalFakesCaught)],
+        ["recall", (a) => `${(a.fraudRecall * 100).toFixed(0)}%`],
+        ["false +", (a) => String(a.totalFalsePositiveDisputes)],
+        ["short fixed", (a) => String(a.totalMisPicksReconciled)],
+        ["replay", (a) => `${(a.replayPassRate * 100).toFixed(0)}%`],
+      ],
+      result.arms,
+    );
+    const [first, second] = result.arms;
+    if (first && second) {
+      console.log(
+        `Gap (${first.strategy} − ${second.strategy}): avg stand cash ${signed(first.avgTotalCash - second.avgTotalCash)}, ` +
+          `closed ${second.totalClosed - first.totalClosed} fewer, fakes paid ${second.totalFakesPaid - first.totalFakesPaid} fewer, ` +
+          `fraud recall ${((first.fraudRecall - second.fraudRecall) * 100).toFixed(0)} pts.`,
+      );
+    }
+    console.log(`Replay verified: ${result.replayVerified ? "yes" : "NO"} (${result.runs.length} runs)`);
+  }
+  if (!result.replayVerified) process.exitCode = 1;
+}
+
+function signed(value: number): string {
+  return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(2)}`;
 }

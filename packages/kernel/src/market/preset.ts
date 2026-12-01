@@ -1,10 +1,12 @@
 import type { Point } from "../types.js";
+import { createBillingState, resolveBillPolicies, resolveFraudProfile, type BillPolicyOverrides } from "./bills.js";
 import { createMarketSchedule, drawStream, extendMarketSchedule } from "./schedule.js";
 import {
   BUSINESS_TYPE_RULES,
   RAW_SKU_IDS,
   type BusinessEntity,
   type BusinessType,
+  type FraudProfile,
   type MarketCitizen,
   type MarketListing,
   type MarketState,
@@ -166,7 +168,19 @@ export interface TicoTownMarketOptions {
   scaleCount?: number;
   /** Number of citizens walking Tico Town. Default 24, or 2 per business (max 500) with `scaleCount`. */
   citizenCount?: number;
+  /**
+   * Rent, sales tax, NET-terms supplier invoices with short shipments, ShadowInvoice fakes, inboxes,
+   * and insolvency. Off by default so earlier runs replay unchanged.
+   */
+  enableBills?: boolean;
+  /** Overrides on `BILL_POLICIES` (needs `enableBills`). */
+  billPolicies?: BillPolicyOverrides;
+  /** Overrides on `FRAUD_PROFILE` (needs `enableBills`). */
+  fraudProfile?: Partial<FraudProfile>;
 }
+
+/** Market creation options (alias of `TicoTownMarketOptions`). */
+export type MarketOptions = TicoTownMarketOptions;
 
 const SCALE_PATTERN: readonly BusinessType[] = ["supplier", "stand", "stand", "courier", "stand", "supplier", "stand", "stand", "courier", "supplier"];
 const SUPPLIER_KITS: ReadonlyArray<Partial<Record<RawSkuId, number>>> = [
@@ -307,6 +321,12 @@ export function createTicoTownMarket(seed = 1, options: TicoTownMarketOptions = 
     messages: [],
     nextId: 1,
   };
+  if (options.enableBills) {
+    for (const entity of state.entities) Object.assign(entity, { status: "active", taxableSales: 0, overdueCount: 0 });
+    state.billing = createBillingState(state.entities, resolveBillPolicies(options.billPolicies), resolveFraudProfile(options.fraudProfile));
+  } else if (options.billPolicies || options.fraudProfile) {
+    throw new Error("billPolicies and fraudProfile need enableBills: true.");
+  }
   extendMarketSchedule(state);
   return state;
 }

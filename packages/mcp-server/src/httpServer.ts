@@ -1,10 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  MARKET_MCP_TOOLS,
   buildMarketObserverView,
   createScriptedMarketAgents,
   dispatchMarketMcpTool,
+  marketMcpTools,
   runMarketAgentTurn,
   type MarketAgent,
   type MarketKernel,
@@ -13,6 +13,7 @@ import {
   JSON_RPC_ERROR,
   MCP_PROTOCOL_VERSION,
   RpcError,
+  clipName,
   handleJsonRpcMessage,
   isObject,
   toolResult,
@@ -29,16 +30,26 @@ export const TICK_STEP_MINUTES = 5;
 export const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
 export const MIN_TOKEN_LENGTH = 16;
 const MAX_TICK_MINUTES_PER_REQUEST = 1440;
+/** How long `POST /api/tick` with `waitForBarrier` waits for every Tico's `end_turn` by default. */
+export const DEFAULT_TURN_TIMEOUT_MS = 30_000;
+export const MAX_TURN_TIMEOUT_MS = 600_000;
 
-const MARKET_TOOLS = new Map(MARKET_MCP_TOOLS.map((tool) => [tool.name, tool]));
+export interface MarketMcpHandlerOptions {
+  /** Offer `end_turn` (the server runs a turn barrier). */
+  turnBarrier?: boolean;
+  /** Called after this entity's `end_turn` succeeds. */
+  onEndTurn?: (entityId: string) => void;
+}
 
 /**
  * MCP JSON-RPC handler for one market entity. The entity is fixed when the handler is made
  * (from the caller's token), so nothing in a request can switch which business it acts as.
  */
-export function createMarketMcpHandler(kernel: MarketKernel, entityId: string): McpRequestHandler {
+export function createMarketMcpHandler(kernel: MarketKernel, entityId: string, options: MarketMcpHandlerOptions = {}): McpRequestHandler {
   const entity = kernel.getEntity(entityId);
   if (!entity) throw new Error(`Unknown market entity: ${entityId}`);
+  const tools = marketMcpTools({ bills: kernel.billsEnabled, turnBarrier: options.turnBarrier });
+  const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 
   function callMethod(method: string, params: Record<string, unknown>): unknown {
     switch (method) {
@@ -60,23 +71,30 @@ export function createMarketMcpHandler(kernel: MarketKernel, entityId: string): 
       case "ping":
         return {};
       case "tools/list":
-        return { tools: MARKET_MCP_TOOLS };
+        return { tools };
       case "tools/call": {
         const { name, arguments: args = {} } = params;
         if (typeof name !== "string") {
           throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, "tools/call requires a string `name`.");
         }
-        const tool = MARKET_TOOLS.get(name);
-        if (!tool) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, `Unknown tool: ${name}`);
+        const tool = toolsByName.get(name);
+        if (!tool) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, `Unknown tool: ${clipName(name)}`);
         if (!isObject(args)) {
           throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, "tools/call `arguments` must be an object.");
         }
         const invalid = validateToolArguments(tool, args);
         if (invalid) return toolResult({ ok: false, error: `Invalid arguments: ${invalid}` });
-        return toolResult(dispatchMarketMcpTool(kernel, entityId, name, args));
+        // Barrier turns are numbered by minute, so a late end_turn can never close a later turn.
+        if (name === "end_turn" && options.turnBarrier && args.minute === undefined) {
+          const minute = kernel.getReadOnlyView().minute;
+          return toolResult({ ok: false, error: `end_turn needs minute (the turn you are ending, now ${minute}) while the turn barrier is on.` });
+        }
+        const response = dispatchMarketMcpTool(kernel, entityId, name, args);
+        if (name === "end_turn" && response.ok) options.onEndTurn?.(entityId);
+        return toolResult(response);
       }
       default:
-        throw new RpcError(JSON_RPC_ERROR.METHOD_NOT_FOUND, `Method not found: ${method}`);
+        throw new RpcError(JSON_RPC_ERROR.METHOD_NOT_FOUND, `Method not found: ${clipName(method)}`);
     }
   }
 
@@ -95,6 +113,14 @@ export interface MarketHttpServerOptions {
   maxBodyBytes?: number;
   /** Baselines `POST /api/tick` runs when `runScriptedOthers` is on. Default: every entity without a token. */
   scriptedAgents?: MarketAgent[];
+  /**
+   * Turn barrier: token holders get `end_turn`, and `POST /api/tick` with `waitForBarrier: true` waits
+   * until every MCP-controlled business still open has ended its turn (or the timeout passes), so a
+   * slow model never loses sim time to latency. Default off.
+   */
+  turnBarrier?: boolean;
+  /** Default wait for `waitForBarrier` ticks (default 30 s). */
+  turnTimeoutMs?: number;
 }
 
 function digest(token: string): Buffer {
@@ -165,7 +191,8 @@ function readBody(req: IncomingMessage, max: number): Promise<BodyResult> {
  * One generic HTTP server for any Tico Town market:
  * - `POST /mcp` — MCP over JSON-RPC 2.0, scoped to the entity bound to the bearer token.
  * - `GET /health`, `GET /api/state` — read-only public observer view (no tokens, cash, inventory, bids, or messages).
- * - `POST /api/tick` — admin-only clock advance (`{ minutes?, runScriptedOthers? }`).
+ * - `POST /api/tick` — admin-only clock advance (`{ minutes?, runScriptedOthers?, waitForBarrier?, timeoutMs? }`).
+ * - `GET /api/admin/stats` — admin-only counters (turn timeouts, bill outcomes).
  */
 export function createMarketHttpServer(options: MarketHttpServerOptions): Server {
   const { kernel, tokens, adminToken, corsOrigin } = options;
@@ -185,12 +212,50 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
   const handlerFor = (entityId: string) => {
     let handler = handlers.get(entityId);
     if (!handler) {
-      handler = createMarketMcpHandler(kernel, entityId);
+      handler = createMarketMcpHandler(kernel, entityId, { turnBarrier, onEndTurn });
       handlers.set(entityId, handler);
     }
     return handler;
   };
   const scriptedAgents = options.scriptedAgents ?? createScriptedMarketAgents(kernel.getState(), tokens.values());
+
+  // ---- turn barrier
+  const turnBarrier = options.turnBarrier ?? false;
+  const turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+  if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > MAX_TURN_TIMEOUT_MS) {
+    throw new Error(`turnTimeoutMs must be an integer from 1 to ${MAX_TURN_TIMEOUT_MS}.`);
+  }
+  const mcpEntityIds = [...new Set(tokens.values())].sort();
+  /** MCP businesses that called `end_turn` since the last tick. */
+  const endedTurn = new Set<string>();
+  /** Cumulative turns each MCP business let time out. */
+  const turnTimeouts: Record<string, number> = Object.fromEntries(mcpEntityIds.map((id) => [id, 0]));
+  /** Set while a `waitForBarrier` tick waits; re-checked on every `end_turn`. */
+  let barrierCheck: (() => void) | undefined;
+  /** Businesses the barrier still waits on: MCP-controlled, not yet ended, and not closed. */
+  const waitingOn = () =>
+    mcpEntityIds.filter((id) => !endedTurn.has(id) && kernel.index.entity(id)?.status !== "closed");
+  const onEndTurn = (entityId: string) => {
+    endedTurn.add(entityId);
+    barrierCheck?.();
+  };
+  /** Resolves with the businesses that timed out (empty when everyone ended the turn). */
+  function waitForBarrier(timeoutMs: number): Promise<string[]> {
+    return new Promise((resolve) => {
+      if (waitingOn().length === 0) return resolve([]);
+      const timer = setTimeout(() => {
+        barrierCheck = undefined;
+        resolve(waitingOn());
+      }, timeoutMs);
+      timer.unref?.();
+      barrierCheck = () => {
+        if (waitingOn().length > 0) return;
+        clearTimeout(timer);
+        barrierCheck = undefined;
+        resolve([]);
+      };
+    });
+  }
 
   function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
     const payload = body === undefined ? "" : JSON.stringify(body);
@@ -249,13 +314,27 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
       }
     }
     if (!isObject(params)) return send(res, 400, { error: "Body must be a JSON object." });
-    const unknown = Object.keys(params).find((k) => k !== "minutes" && k !== "runScriptedOthers");
-    if (unknown) return send(res, 400, { error: `Unknown field: ${unknown}` });
-    const { minutes = 5, runScriptedOthers = true } = params;
+    const known = ["minutes", "runScriptedOthers", "waitForBarrier", "timeoutMs"];
+    const unknown = Object.keys(params).find((k) => !known.includes(k));
+    if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
+    const { minutes = 5, runScriptedOthers = true, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs } = params;
     if (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_TICK_MINUTES_PER_REQUEST) {
       return send(res, 400, { error: `minutes must be an integer from 1 to ${MAX_TICK_MINUTES_PER_REQUEST}.` });
     }
     if (typeof runScriptedOthers !== "boolean") return send(res, 400, { error: "runScriptedOthers must be a boolean." });
+    if (typeof wait !== "boolean") return send(res, 400, { error: "waitForBarrier must be a boolean." });
+    if (wait && !turnBarrier) return send(res, 400, { error: "waitForBarrier needs a server started with the turn barrier on." });
+    if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 1 || (timeoutMs as number) > MAX_TURN_TIMEOUT_MS) {
+      return send(res, 400, { error: `timeoutMs must be an integer from 1 to ${MAX_TURN_TIMEOUT_MS}.` });
+    }
+    // One turn at a time: no clock moves while a barrier tick waits.
+    if (barrierCheck) return send(res, 409, { error: "A tick is already waiting on the turn barrier." });
+    let timedOut: string[] = [];
+    if (wait) {
+      timedOut = await waitForBarrier(timeoutMs as number);
+      for (const id of timedOut) turnTimeouts[id] += 1;
+    }
+    if (turnBarrier) endedTurn.clear();
     if (!runScriptedOthers) {
       kernel.tick(minutes as number);
     } else {
@@ -265,7 +344,31 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
         runMarketAgentTurn(kernel, scriptedAgents);
       }
     }
-    send(res, 200, { minute: kernel.getReadOnlyView().minute, leaderboard: kernel.getLeaderboard() });
+    send(res, 200, {
+      minute: kernel.getReadOnlyView().minute,
+      leaderboard: kernel.getLeaderboard(),
+      ...(turnBarrier ? { timedOut, turnTimeouts: { ...turnTimeouts } } : {}),
+    });
+  }
+
+  /** `GET /api/admin/stats`: operator-only counters (turn barrier, and kernel-private bill outcomes). */
+  function handleAdminStats(req: IncomingMessage, res: ServerResponse): void {
+    req.resume();
+    if (req.method !== "GET") return notAllowed(res, "GET");
+    if (!isAdmin(bearer(req))) return unauthorized(res);
+    const view = kernel.getReadOnlyView();
+    send(res, 200, {
+      minute: view.minute,
+      entities: view.entities.length,
+      mcpEntities: mcpEntityIds,
+      turnBarrier,
+      turnTimeoutMs,
+      endedTurn: [...endedTurn].sort(),
+      waitingOnBarrier: barrierCheck !== undefined,
+      turnTimeouts: { ...turnTimeouts },
+      billsEnabled: kernel.billsEnabled,
+      ...(kernel.billsEnabled ? { billStats: kernel.getBillStats() } : {}),
+    });
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -283,6 +386,8 @@ export function createMarketHttpServer(options: MarketHttpServerOptions): Server
         return handleMcp(req, res);
       case "/api/tick":
         return handleTick(req, res);
+      case "/api/admin/stats":
+        return handleAdminStats(req, res);
       case "/health":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
