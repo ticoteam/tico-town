@@ -608,6 +608,7 @@ export class BillingEngine {
     }
     const wasOverdue = bill.status === "overdue";
     bill.status = "paid";
+    this.pruneReceipts(actor.id);
     this.host.emit("bill_paid", `${actor.name} paid ${bill.id} ($${due.toFixed(2)}).`, { billId: bill.id, payerId: actor.id });
     if (wasOverdue) {
       actor.overdueCount = Math.max(0, (actor.overdueCount ?? 0) - 1);
@@ -628,6 +629,7 @@ export class BillingEngine {
     const wasOverdue = bill.status === "overdue";
     if (!bill.genuine) {
       bill.status = "written_off";
+      this.pruneReceipts(actor.id);
       stats.fakesCaught += 1;
       this.host.emit("bill_disputed", `${actor.name} disputed ${bill.id}: written off.`, { billId: bill.id, payerId: actor.id });
       if (wasOverdue) {
@@ -641,8 +643,9 @@ export class BillingEngine {
       const line = bill.lineItems[0];
       if (receipt && line?.quantity !== undefined && receipt.deliveredQuantity < line.quantity) {
         bill.amount = money(receipt.deliveredQuantity * receipt.unitPrice);
-        // Late fees already charged were on the wrong principal: recompute them on the corrected one.
-        bill.lateFeesAccrued = money(bill.amount * this.billing.policy.supplier_invoice.lateFeeRate * bill.lateFeeCount);
+        // Late fees already charged were on the wrong principal: recompute each cycle rounded on the corrected principal.
+        const perCycle = money(bill.amount * this.billing.policy.supplier_invoice.lateFeeRate);
+        bill.lateFeesAccrued = money(perCycle * bill.lateFeeCount);
         bill.reconciled = true;
         bill.lineItems = [
           {

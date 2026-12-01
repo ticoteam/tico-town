@@ -784,10 +784,24 @@ export class MarketKernel {
       const courier = order.assignedCourierId ? this.findEntity(order.assignedCourierId) : undefined;
       if (!buyer || !seller || !courier) continue;
       const fee = order.deliveryFee ?? 0;
-      order.status = "delivered";
-      order.deliveredAtMinute = this.state.minute;
       counter(this.openOrdersByBuyer, order.buyerId, -1);
       counter(this.inTransitByCourier, courier.id, -1);
+      // If a NET-terms buyer closed while the delivery was in transit, return reserved stock to seller (pay courier from escrow).
+      if (order.netTerms && buyer.status === "closed") {
+        order.status = "cancelled";
+        seller.inventory[order.sku] = (seller.inventory[order.sku] ?? 0) + order.quantity;
+        courier.cash = money(courier.cash + fee);
+        courier.revenue = money(courier.revenue + fee);
+        courier.deliveriesCompleted += 1;
+        courier.location = { ...seller.location };
+        this.emit("order_cancelled", `Order ${order.id} cancelled at delivery: buyer ${buyer.name} is closed; stock returned to ${seller.name}.`, {
+          orderId: order.id,
+          reason: "buyer_closed",
+        });
+        continue;
+      }
+      order.status = "delivered";
+      order.deliveredAtMinute = this.state.minute;
       // With bills on, a NET order may arrive short (the rest stays at the seller) and is paid by invoice later.
       const arrived = this.bills ? this.bills.onDelivery(order, buyer, seller) : order.quantity;
       if (order.netTerms || arrived < order.quantity) order.deliveredQuantity = arrived;

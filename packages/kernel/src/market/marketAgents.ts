@@ -128,7 +128,13 @@ function planBills(state: ReadonlyMarketState, self: ReadonlyBusinessEntity, cas
         continue;
       }
       const expected = round2(receipt.deliveredQuantity * receipt.unitPrice);
-      if (bill.amount !== expected) {
+      const line = bill.lineItems[0];
+      const lineMatches =
+        line !== undefined &&
+        line.sku === receipt.sku &&
+        line.quantity === receipt.deliveredQuantity &&
+        line.unitPrice === receipt.unitPrice;
+      if (bill.amount !== expected || !lineMatches) {
         const short = receipt.deliveredQuantity < receipt.orderedQuantity;
         dispute(
           bill,
