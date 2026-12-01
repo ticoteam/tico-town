@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ScriptedGarageAgent, type BusinessAgent } from "@tico-town/kernel";
-import { ReplyCache, runPairedBenchmark, type BenchArm } from "../index.js";
+import { ReplyCache, runMarketBenchmark, runPairedBenchmark, type BenchArm } from "../index.js";
 
 const POLICY_ARMS: BenchArm[] = (["reschedule", "refund", "escalate"] as const).map((strategy) => ({
   name: strategy,
@@ -128,5 +128,42 @@ describe("runPairedBenchmark", () => {
     for (const arm of result.arms) {
       expect(arm).toMatchObject({ repairsCompleted: 6, ordersDelivered: 2, repairsRescheduled: 0, repairsRefunded: 0, humanEscalations: 0, replayPassRate: 1 });
     }
+  });
+});
+
+describe("runMarketBenchmark", () => {
+  it("runs all 10 Tico Town businesses head-to-head with 100% replay equivalence", () => {
+    const result = runMarketBenchmark({ seeds: [1, 2, 3], ticks: 48 });
+    expect(result.mode).toBe("market");
+    expect(result.runs.map((r) => r.weather)).toEqual(["sunny_hot", "mild", "rainy"]);
+    expect(result.leaderboard).toHaveLength(10);
+    expect(new Set(result.leaderboard.map((e) => e.type))).toEqual(new Set(["supplier", "stand", "courier"]));
+    expect(result.leaderboard.map((e) => e.rank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(result.leaderboard.reduce((sum, e) => sum + e.wins, 0)).toBe(3);
+    for (const run of result.runs) {
+      expect(run.leaderboard).toHaveLength(10);
+      expect(run.finalMinute).toBe(240);
+      expect(run.citizenPurchases).toBeGreaterThan(0);
+      expect(run.ordersDelivered).toBeGreaterThan(0);
+      expect(run.replayVerified).toBe(true);
+    }
+    expect(result.replayPassRate).toBe(1);
+    expect(result.replayVerified).toBe(true);
+
+    // Paired and deterministic: the same seeds give the same scoreboard.
+    expect(runMarketBenchmark({ seeds: [1, 2, 3], ticks: 48 }).leaderboard).toEqual(result.leaderboard);
+  });
+
+  it("lets any entity swap its scripted baseline for another agent", () => {
+    const idle = runMarketBenchmark({
+      seeds: [4],
+      weather: "mild",
+      ticks: 24,
+      entityIds: ["sunny-squeeze", "suncrest-citrus", "frostline-ice", "town-bulk-wholesale", "swiftwheel"],
+      createAgent: (entity) => (entity.id === "swiftwheel" ? { entityId: entity.id, decide: () => [] } : undefined),
+    });
+    expect(idle.leaderboard).toHaveLength(5);
+    expect(idle.leaderboard.find((e) => e.entityId === "swiftwheel")?.deliveriesCompleted).toBe(0);
+    expect(idle.replayVerified).toBe(true);
   });
 });

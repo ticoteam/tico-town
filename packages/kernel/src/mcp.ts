@@ -8,6 +8,8 @@ export interface McpToolDefinition {
     type: "object";
     properties: Record<string, unknown>;
     required?: string[];
+    /** `false` rejects any argument not listed in `properties`. */
+    additionalProperties?: boolean;
   };
 }
 

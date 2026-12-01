@@ -10,7 +10,8 @@
     }
   },
   "bin": {
-    "tico-town-mcp": "./dist/cli.js"
+    "tico-town-mcp": "./dist/cli.js",
+    "tico-town-market-http": "./dist/httpCli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
