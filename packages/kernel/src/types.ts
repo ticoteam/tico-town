@@ -22,6 +22,8 @@ export interface RepairBooking {
   dueAtMinute: number;
   status: "booked" | "in_progress" | "completed" | "rescheduled" | "refunded" | "needs_owner";
   rescheduledToMinute?: number;
+  /** Set when a Harbor Flats citizen booked this repair. */
+  citizenId?: string;
 }
 
 export interface SupplyOrder {
@@ -58,6 +60,26 @@ export interface DriverState {
   cash: number;
   activeJobId: string | null;
   carryingOrderId: string | null;
+  /** True once the player steers with `move_driver`; ticks stop auto-driving until the job settles. */
+  manualControl: boolean;
+}
+
+export type CitizenStatus = "commuting" | "needs_repair" | "waiting_at_garage" | "satisfied";
+
+export interface Citizen {
+  id: string;
+  name: string;
+  money: number;
+  /** 0-100; a commuter books a battery repair at 30 or below. */
+  carHealth: number;
+  /** Minutes a citizen will wait for a repair after booking. */
+  patience: number;
+  position: Point;
+  heading: Point;
+  status: CitizenStatus;
+  bookingId: string | null;
+  /** True after the citizen skipped booking because the repair price exceeded their money. */
+  pricedOut: boolean;
 }
 
 export interface GarageState {
@@ -87,6 +109,10 @@ export interface DistrictMap {
   garageLocation: Point;
   supplierLocation: Point;
   plazaLocation: Point;
+  /** Row of the east-west harbor avenue. */
+  avenueY: number;
+  /** Column of the north-south cross street. */
+  crossStreetX: number;
 }
 
 export interface WorldState {
@@ -98,6 +124,11 @@ export interface WorldState {
   driver: DriverState;
   orders: SupplyOrder[];
   jobs: DeliveryJob[];
+  citizens: Citizen[];
+  /** When false, citizens stay parked and never book repairs (keeps scripted scenarios fixed). */
+  enableDynamicCitizens: boolean;
+  /** Seeded PRNG state; every random draw advances it so replays stay identical. */
+  rngState: number;
   nextId: number;
 }
 
@@ -125,6 +156,12 @@ export type CityAction =
       type: "accept_delivery_job";
       jobId: string;
       driverId: string;
+    }
+  | {
+      /** One road-grid step by the player's van: exactly one of dx/dy is ±1. */
+      type: "move_driver";
+      dx: -1 | 0 | 1;
+      dy: -1 | 0 | 1;
     };
 
 export interface ActionRecord {
@@ -154,6 +191,8 @@ export interface WorldEvent {
     | "repair_refunded"
     | "owner_escalated"
     | "price_updated"
+    | "citizen_booking"
+    | "citizen_priced_out"
     | "action_rejected";
   summary: string;
   data?: Record<string, unknown>;
@@ -165,7 +204,8 @@ export type ReplayEntry =
   | { type: "force_late_delivery"; jobId: string; extraDelayMinutes: number };
 
 export interface ReplayLog {
-  version: 1;
+  /** 2 adds citizens and overdue unassigned orders; version 1 logs replay with v1 rules. */
+  version: 1 | 2;
   initialState: WorldState;
   finalMinute: number;
   actions: ActionRecord[];
@@ -185,6 +225,11 @@ export interface BenchmarkMetrics {
   invalidActionsBlocked: number;
   garageCash: number;
   driverCash: number;
+  /** Supply orders + settled driver payouts + goodwill refunds, so revenue - spend = cash change. */
   operatingSpend: number;
+  /** Revenue from completed repairs. */
+  repairRevenue: number;
+  citizenBookings: number;
+  citizensPricedOut: number;
   avgDecisionLatencyMs: number;
 }

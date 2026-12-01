@@ -17,7 +17,7 @@ export class ScriptedGarageAgent implements BusinessAgent {
 
   decide(state: WorldState): AgentDecision[] {
     const decisions: AgentDecision[] = [];
-    const { garage, orders } = state;
+    const { garage, orders, supplier } = state;
 
     const pendingRepairs = garage.repairs.filter(
       (r) => r.status === "booked" || r.status === "rescheduled",
@@ -28,15 +28,24 @@ export class ScriptedGarageAgent implements BusinessAgent {
 
     const shortage = pendingRepairs.length - (garage.batteries + incomingBatteries);
 
-    // 1. Place rush order when stock + incoming < booked repairs
-    if (shortage >= garage.policy.rushOrderThreshold) {
+    // 1. Place rush order when stock + incoming < booked repairs, sized to what the
+    //    spending cap, unreserved cash, and supplier stock allow (the rest follows next turn).
+    const reservedCash = state.jobs.filter((j) => !j.paidOut).reduce((sum, j) => sum + j.payout, 0);
+    const unit = supplier.rushUnitCost;
+    const quantity = Math.min(
+      shortage,
+      Math.floor(garage.policy.maxSpendPerOrder / unit),
+      Math.floor((garage.cash - reservedCash - garage.policy.deliveryPayout) / unit),
+      supplier.batteries,
+    );
+    if (shortage >= garage.policy.rushOrderThreshold && quantity >= 1) {
       decisions.push({
         action: {
           type: "place_supply_order",
-          quantity: shortage,
+          quantity,
           rush: true,
         },
-        rationale: `Need ${pendingRepairs.length} batteries for booked repairs, only have ${garage.batteries} on hand (+${incomingBatteries} incoming). Placing rush order for ${shortage}.`,
+        rationale: `Need ${pendingRepairs.length} batteries for booked repairs, only have ${garage.batteries} on hand (+${incomingBatteries} incoming). Placing rush order for ${quantity} of ${shortage}.`,
         latencyMs: 2,
       });
     }
@@ -70,7 +79,8 @@ export class ScriptedSupplierAgent implements BusinessAgent {
   decide(state: WorldState): AgentDecision[] {
     const decisions: AgentDecision[] = [];
     for (const order of state.orders) {
-      if (order.status === "ordered") {
+      const unassignedLate = order.status === "late" && !state.jobs.some((j) => j.orderId === order.id);
+      if (order.status === "ordered" || unassignedLate) {
         decisions.push({
           action: {
             type: "post_delivery_job",

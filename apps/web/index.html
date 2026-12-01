@@ -38,10 +38,17 @@
             <input type="checkbox" id="auto-driver" />
             Auto-accept delivery jobs
           </label>
+          <span class="hint"><kbd>WASD</kbd> / <kbd>Arrows</kbd> or click map to drive</span>
           <button id="btn-export">Export Replay JSON</button>
         </div>
 
-        <canvas id="map-canvas" width="768" height="512"></canvas>
+        <canvas
+          id="map-canvas"
+          width="768"
+          height="512"
+          tabindex="0"
+          aria-label="Harbor Flats map: click a tile or use WASD to drive the van"
+        ></canvas>
 
         <div class="replay-bar">
           <label for="replay-slider" class="replay-label">Replay Scrubber</label>
@@ -62,8 +69,8 @@
             <strong id="stat-batteries">2</strong>
           </div>
           <div class="stat">
-            <small>Repairs Done</small>
-            <strong id="stat-repairs">0 / 3</strong>
+            <small>Open Repairs</small>
+            <strong id="stat-open-repairs">3</strong>
           </div>
           <div class="stat">
             <small>Driver Cash</small>
@@ -74,6 +81,22 @@
             <strong id="stat-blocked">0</strong>
           </div>
         </div>
+
+        <section class="report">
+          <h3>Shift Report</h3>
+          <div class="report-grid">
+            <div><small>Net Profit</small><strong id="report-profit">$0</strong></div>
+            <div><small>Repairs Completed</small><strong id="report-repairs">0</strong></div>
+            <div class="wide">
+              <small>Citizen Demand</small><strong id="report-demand">0 booked · 0 priced out</strong>
+            </div>
+          </div>
+          <label class="price">
+            <span>Repair price</span>
+            <input type="range" id="price-slider" min="50" max="250" step="5" value="140" />
+            <output id="price-value">$140</output>
+          </label>
+        </section>
 
         <h3>Repair Queue</h3>
         <ul id="repair-list" class="list"></ul>

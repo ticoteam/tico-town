@@ -3,3 +3,4 @@ export * from "./harborFlats.js";
 export * from "./kernel.js";
 export * from "./agents.js";
 export * from "./mcp.js";
+export * from "./random.js";
