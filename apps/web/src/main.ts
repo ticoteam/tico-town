@@ -3,13 +3,21 @@ import {
   ScriptedGarageAgent,
   ScriptedSupplierAgent,
   runAgentTurn,
+  stepAlongRoads,
   type BenchmarkMetrics,
   type LateDeliveryStrategy,
+  type Point,
+  type WorldEvent,
   type WorldState,
 } from "@tico-town/kernel";
+import { BANNER_TONES, MAP_H, MAP_W, drawMap, resetTweens } from "./map.js";
 
 const canvas = document.getElementById("map-canvas") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
+const dpr = window.devicePixelRatio || 1;
+canvas.width = MAP_W * dpr;
+canvas.height = MAP_H * dpr;
+ctx.scale(dpr, dpr);
 
 const clockEl = document.getElementById("clock")!;
 const btnPlay = document.getElementById("btn-play") as HTMLButtonElement;
@@ -25,11 +33,19 @@ const replayCounter = document.getElementById("replay-counter")!;
 
 const garageCashEl = document.getElementById("garage-cash")!;
 const statBatteriesEl = document.getElementById("stat-batteries")!;
-const statRepairsEl = document.getElementById("stat-repairs")!;
+const statOpenRepairsEl = document.getElementById("stat-open-repairs")!;
 const statDriverCashEl = document.getElementById("stat-driver-cash")!;
 const statBlockedEl = document.getElementById("stat-blocked")!;
 const repairListEl = document.getElementById("repair-list")!;
 const eventListEl = document.getElementById("event-list")!;
+const reportProfitEl = document.getElementById("report-profit")!;
+const reportRepairsEl = document.getElementById("report-repairs")!;
+const reportDemandEl = document.getElementById("report-demand")!;
+const priceSlider = document.getElementById("price-slider") as HTMLInputElement;
+const priceValueEl = document.getElementById("price-value")!;
+
+const PLAYER = "driver-player";
+const OWNER = "harbor-owner";
 
 const garageAgent = new ScriptedGarageAgent();
 const supplierAgent = new ScriptedSupplierAgent();
@@ -44,6 +60,10 @@ interface HistoryFrame {
 let history: HistoryFrame[] = [];
 let scrubbingIndex: number | null = null;
 let timer: number | null = null;
+/** Tile the van steers toward after a map click (two tiles per tick, like auto-drive). */
+let waypoint: Point | null = null;
+let hoverTile: Point | null = null;
+let view: { state: WorldState; banner: WorldEvent | null } | null = null;
 
 function formatClock(totalMinutes: number): string {
   const hrs = Math.floor(totalMinutes / 60) % 24;
@@ -62,10 +82,12 @@ function snapshot(): HistoryFrame {
 function resetWorld(): void {
   stopLoop();
   const strategy = policySelect.value as LateDeliveryStrategy;
-  kernel = CityKernel.createHarborFlats(1, { lateDeliveryStrategy: strategy });
+  kernel = CityKernel.createHarborFlats(1, { lateDeliveryStrategy: strategy }, { enableDynamicCitizens: true });
   runAgentTurn(kernel, [garageAgent, supplierAgent]);
   history = [snapshot()];
   scrubbingIndex = null;
+  waypoint = null;
+  resetTweens();
   render();
 }
 
@@ -76,14 +98,18 @@ function stepSimulation(): void {
   if (autoDriverCheckbox.checked && current.driver.activeJobId === null) {
     const openJob = current.jobs.find((j) => j.status === "open");
     if (openJob) {
-      kernel.applyAction("driver-player", {
+      const res = kernel.applyAction(PLAYER, {
         type: "accept_delivery_job",
         jobId: openJob.id,
-        driverId: "driver-player",
+        driverId: PLAYER,
       });
+      if (res.accepted) waypoint = null;
     }
   }
 
+  for (let i = 0; i < 2; i++) {
+    if (!stepTowardWaypoint()) break;
+  }
   kernel.tick(5);
   runAgentTurn(kernel, [garageAgent, supplierAgent]);
   history.push(snapshot());
@@ -107,100 +133,44 @@ function togglePlay(): void {
   }
 }
 
-function drawMap(state: WorldState): void {
-  const tileW = canvas.width / state.map.width;
-  const tileH = canvas.height / state.map.height;
+/** One road-grid step for the player's van; off-map moves are ignored, not sent. */
+function moveDriver(dx: -1 | 0 | 1, dy: -1 | 0 | 1): boolean {
+  const { driver, map } = kernel.getState();
+  const x = driver.position.x + dx;
+  const y = driver.position.y + dy;
+  if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
+  return kernel.applyAction(PLAYER, { type: "move_driver", dx, dy }).accepted;
+}
 
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // Background block grass/asphalt
-  ctx.fillStyle = "#111924";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  // Harbor water along top edge
-  ctx.fillStyle = "#0b253a";
-  ctx.fillRect(0, 0, canvas.width, tileH * 1.15);
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "12px ui-monospace, monospace";
-  ctx.fillText("HARBOR WATERFRONT", 16, 22);
-
-  // Subtle city grid
-  ctx.strokeStyle = "#1e293b";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= state.map.width; x++) {
-    ctx.beginPath();
-    ctx.moveTo(x * tileW, 0);
-    ctx.lineTo(x * tileW, canvas.height);
-    ctx.stroke();
-  }
-  for (let y = 0; y <= state.map.height; y++) {
-    ctx.beginPath();
-    ctx.moveTo(0, y * tileH);
-    ctx.lineTo(canvas.width, y * tileH);
-    ctx.stroke();
-  }
-
-  // Main roads connecting garage, plaza, and supplier
-  ctx.fillStyle = "#1f2937";
-  ctx.fillRect(0, state.map.garageLocation.y * tileH + 8, canvas.width, tileH - 16);
-  ctx.fillRect(state.map.supplierLocation.x * tileW + 8, tileH, tileW - 16, canvas.height - tileH);
-
-  // Route dashed line if active job exists
+function stepTowardWaypoint(): boolean {
+  if (!waypoint) return false;
+  const state = kernel.getState();
   const activeJob = state.jobs.find((j) => j.id === state.driver.activeJobId);
-  if (activeJob) {
-    const target = state.driver.carryingOrderId ? activeJob.dropoff : activeJob.pickup;
-    ctx.strokeStyle = activeJob.status === "late" ? "#f87171" : "#38bdf8";
-    ctx.setLineDash([6, 6]);
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo((state.driver.position.x + 0.5) * tileW, (state.driver.position.y + 0.5) * tileH);
-    ctx.lineTo((target.x + 0.5) * tileW, (target.y + 0.5) * tileH);
-    ctx.stroke();
-    ctx.setLineDash([]);
+  if (activeJob && activeJob.delayMinutes > 0) return false;
+  const next = stepAlongRoads(state.map, state.driver.position, waypoint);
+  const dx = Math.sign(next.x - state.driver.position.x) as -1 | 0 | 1;
+  const dy = Math.sign(next.y - state.driver.position.y) as -1 | 0 | 1;
+  if (dx === 0 && dy === 0) {
+    waypoint = null;
+    return false;
   }
+  if (!moveDriver(dx, dy)) return false;
+  const after = kernel.getState().driver.position;
+  if (after.x === waypoint.x && after.y === waypoint.y) waypoint = null;
+  return true;
+}
 
-  // Draw Harbor Auto Garage
-  const gx = state.map.garageLocation.x * tileW;
-  const gy = state.map.garageLocation.y * tileH;
-  ctx.fillStyle = "#1d4ed8";
-  ctx.fillRect(gx - 12, gy - 12, tileW + 24, tileH + 24);
-  ctx.strokeStyle = "#93c5fd";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(gx - 12, gy - 12, tileW + 24, tileH + 24);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 12px ui-sans-serif, sans-serif";
-  ctx.fillText("Harbor Auto", gx - 6, gy + 16);
-  ctx.font = "11px ui-monospace, monospace";
-  ctx.fillText(`Bat: ${state.garage.batteries}`, gx - 6, gy + 36);
+/** Applies a player action outside the tick loop and records a scrubber frame. */
+function playerAct(act: () => void): void {
+  if (scrubbingIndex !== null) return;
+  act();
+  history.push(snapshot());
+  render();
+}
 
-  // Draw Dockside Parts Supplier
-  const sx = state.map.supplierLocation.x * tileW;
-  const sy = state.map.supplierLocation.y * tileH;
-  ctx.fillStyle = "#047857";
-  ctx.fillRect(sx - 12, sy - 12, tileW + 24, tileH + 24);
-  ctx.strokeStyle = "#6ee7b7";
-  ctx.strokeRect(sx - 12, sy - 12, tileW + 24, tileH + 24);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 12px ui-sans-serif, sans-serif";
-  ctx.fillText("Dockside Parts", sx - 8, sy + 16);
-  ctx.font = "11px ui-monospace, monospace";
-  ctx.fillText(`Stock: ${state.supplier.batteries}`, sx - 8, sy + 36);
-
-  // Draw Delivery Driver van
-  const dx = (state.driver.position.x + 0.5) * tileW;
-  const dy = (state.driver.position.y + 0.5) * tileH;
-  ctx.beginPath();
-  ctx.arc(dx, dy, 16, 0, Math.PI * 2);
-  ctx.fillStyle = state.driver.carryingOrderId ? "#f59e0b" : "#e2e8f0";
-  ctx.fill();
-  ctx.strokeStyle = "#0f172a";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = "#0f172a";
-  ctx.font = "bold 11px ui-monospace, monospace";
-  ctx.textAlign = "center";
-  ctx.fillText(state.driver.carryingOrderId ? "BAT" : "VAN", dx, dy + 4);
-  ctx.textAlign = "left";
+function loop(now: number): void {
+  if (view) drawMap(ctx, view.state, { banner: view.banner, waypoint, hover: hoverTile }, now);
+  requestAnimationFrame(loop);
 }
 
 function render(): void {
@@ -213,7 +183,9 @@ function render(): void {
   clockEl.textContent = formatClock(state.minute);
   garageCashEl.textContent = `$${state.garage.cash}`;
   statBatteriesEl.textContent = String(state.garage.batteries);
-  statRepairsEl.textContent = `${state.garage.repairs.filter((r) => r.status === "completed").length} / ${state.garage.repairs.length}`;
+  const pending = (r: WorldState["garage"]["repairs"][number]) =>
+    r.status === "booked" || r.status === "rescheduled" || r.status === "in_progress" || r.status === "needs_owner";
+  statOpenRepairsEl.textContent = String(state.garage.repairs.filter(pending).length);
   statDriverCashEl.textContent = `$${state.driver.cash}`;
   statBlockedEl.textContent = String(metrics.invalidActionsBlocked);
 
@@ -227,8 +199,22 @@ function render(): void {
   replayCounter.textContent =
     scrubbingIndex === null ? `Live (${history.length - 1})` : `Tick ${scrubbingIndex} / ${history.length - 1}`;
 
+  const profit = metrics.repairRevenue - metrics.operatingSpend;
+  reportProfitEl.textContent = `${profit < 0 ? "-" : ""}$${Math.abs(profit)}`;
+  reportProfitEl.className = profit < 0 ? "bad" : "good";
+  reportRepairsEl.textContent = String(metrics.repairsCompleted);
+  reportDemandEl.textContent = `${metrics.citizenBookings} booked · ${metrics.citizensPricedOut} priced out`;
+  if (document.activeElement !== priceSlider) priceSlider.value = String(state.garage.policy.repairPrice);
+  priceValueEl.textContent = `$${priceSlider.value}`;
+  priceSlider.disabled = scrubbingIndex !== null;
+
+  // Open repairs first (soonest due), then the latest finished ones.
+  const repairs = [
+    ...state.garage.repairs.filter(pending).sort((a, b) => a.dueAtMinute - b.dueAtMinute),
+    ...state.garage.repairs.filter((r) => !pending(r)).reverse(),
+  ].slice(0, 6);
   repairListEl.innerHTML = "";
-  for (const repair of state.garage.repairs) {
+  for (const repair of repairs) {
     const li = document.createElement("li");
     li.innerHTML = `<strong>${repair.customerName}</strong> · Due ${formatClock(repair.dueAtMinute)} <span class="badge ${repair.status}">${repair.status}</span>`;
     repairListEl.appendChild(li);
@@ -241,7 +227,8 @@ function render(): void {
     eventListEl.appendChild(li);
   }
 
-  drawMap(state);
+  const banner = [...events].reverse().find((e) => BANNER_TONES[e.type]) ?? null;
+  view = { state, banner };
 }
 
 btnPlay.addEventListener("click", togglePlay);
@@ -252,14 +239,55 @@ policySelect.addEventListener("change", resetWorld);
 btnAccept.addEventListener("click", () => {
   const openJob = kernel.getState().jobs.find((j) => j.status === "open");
   if (!openJob) return;
-  kernel.applyAction("driver-player", {
-    type: "accept_delivery_job",
-    jobId: openJob.id,
-    driverId: "driver-player",
+  playerAct(() => {
+    const res = kernel.applyAction(PLAYER, { type: "accept_delivery_job", jobId: openJob.id, driverId: PLAYER });
+    if (res.accepted) waypoint = null;
   });
-  history.push(snapshot());
-  render();
 });
+
+const KEY_MOVES: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = {
+  w: [0, -1],
+  arrowup: [0, -1],
+  s: [0, 1],
+  arrowdown: [0, 1],
+  a: [-1, 0],
+  arrowleft: [-1, 0],
+  d: [1, 0],
+  arrowright: [1, 0],
+};
+
+window.addEventListener("keydown", (e) => {
+  const move = KEY_MOVES[e.key.toLowerCase()];
+  const typing = e.target instanceof Element && e.target.closest("input, select, textarea");
+  if (!move || e.metaKey || e.ctrlKey || e.altKey || typing) return;
+  e.preventDefault();
+  if (scrubbingIndex !== null) return;
+  waypoint = null;
+  playerAct(() => moveDriver(...move));
+});
+
+function tileAt(e: MouseEvent): Point {
+  const rect = canvas.getBoundingClientRect();
+  const { width, height } = (view?.state ?? kernel.getState()).map;
+  return {
+    x: Math.min(width - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * width))),
+    y: Math.min(height - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * height))),
+  };
+}
+
+canvas.addEventListener("click", (e) => {
+  canvas.focus();
+  if (scrubbingIndex !== null) return;
+  waypoint = tileAt(e);
+  playerAct(stepTowardWaypoint);
+});
+canvas.addEventListener("mousemove", (e) => (hoverTile = tileAt(e)));
+canvas.addEventListener("mouseleave", () => (hoverTile = null));
+
+priceSlider.addEventListener("input", () => (priceValueEl.textContent = `$${priceSlider.value}`));
+priceSlider.addEventListener("change", () =>
+  playerAct(() => kernel.applyAction(OWNER, { type: "set_repair_price", price: Number(priceSlider.value) })),
+);
 
 btnDelay.addEventListener("click", () => {
   const activeJobId = kernel.getState().driver.activeJobId;
@@ -290,3 +318,4 @@ btnExport.addEventListener("click", () => {
 });
 
 resetWorld();
+requestAnimationFrame(loop);

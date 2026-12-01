@@ -178,7 +178,7 @@ button.warn {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-height: 660px;
+  max-height: 860px;
 }
 
 .phone-header {
@@ -247,6 +247,7 @@ h3 {
 .list.events {
   overflow-y: auto;
   flex: 1;
+  min-height: 180px;
 }
 
 .badge {
@@ -258,6 +259,85 @@ h3 {
   background: #243044;
 }
 
+.hint {
+  color: var(--muted);
+}
+
+kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+#map-canvas {
+  cursor: crosshair;
+}
+
+#map-canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.report-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.report-grid .wide {
+  grid-column: span 2;
+}
+
+.report-grid small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.report-grid strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 15px;
+}
+
+.report-grid .good { color: var(--good); }
+.report-grid .bad { color: var(--bad); }
+
+.price {
+  display: grid;
+  grid-template-columns: auto 1fr 48px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.price input {
+  accent-color: var(--accent);
+}
+
+.price output {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.badge.booked { color: var(--accent); }
 .badge.completed { color: var(--good); }
 .badge.rescheduled, .badge.needs_owner { color: var(--warn); }
 .badge.refunded { color: var(--bad); }

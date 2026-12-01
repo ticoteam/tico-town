@@ -1,8 +1,11 @@
-import { createHarborFlatsState } from "./harborFlats.js";
+import { createHarborFlatsState, isRoad, stepAlongRoads, type HarborFlatsOptions } from "./harborFlats.js";
+import { nextRandom } from "./random.js";
 import type {
   ActionRecord,
   BenchmarkMetrics,
+  Citizen,
   CityAction,
+  DeliveryJob,
   GaragePolicy,
   Point,
   ReplayEntry,
@@ -15,13 +18,12 @@ function cloneState<T>(value: T): T {
   return structuredClone(value);
 }
 
-function stepToward(from: Point, to: Point): Point {
-  if (from.x < to.x) return { x: from.x + 1, y: from.y };
-  if (from.x > to.x) return { x: from.x - 1, y: from.y };
-  if (from.y < to.y) return { x: from.x, y: from.y + 1 };
-  if (from.y > to.y) return { x: from.x, y: from.y - 1 };
-  return { ...from };
-}
+const DIRECTIONS: Point[] = [
+  { x: 1, y: 0 },
+  { x: -1, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: -1 },
+];
 
 function samePoint(a: Point, b: Point): boolean {
   return a.x === b.x && a.y === b.y;
@@ -40,6 +42,8 @@ export class CityKernel {
   private timeline: ReplayEntry[] = [];
   private actionSeq = 1;
   private eventSeq = 1;
+  /** Replaying a version 1 log: no citizens and no overdue-unassigned-order transition. */
+  private v1Rules = false;
 
   constructor(initialState?: WorldState) {
     const start = initialState ? cloneState(initialState) : createHarborFlatsState();
@@ -47,12 +51,26 @@ export class CityKernel {
     this.state = cloneState(start);
   }
 
-  static createHarborFlats(seed = 1, policy?: Partial<GaragePolicy>): CityKernel {
-    return new CityKernel(createHarborFlatsState(seed, policy));
+  static createHarborFlats(
+    seed = 1,
+    policy?: Partial<GaragePolicy>,
+    options?: HarborFlatsOptions,
+  ): CityKernel {
+    return new CityKernel(createHarborFlatsState(seed, policy, options));
   }
 
   static fromReplay(log: ReplayLog): CityKernel {
-    const kernel = new CityKernel(log.initialState);
+    const v1 = log.version === 1;
+    const initial: WorldState = v1
+      ? {
+          ...log.initialState,
+          citizens: log.initialState.citizens ?? [],
+          enableDynamicCitizens: log.initialState.enableDynamicCitizens ?? false,
+          rngState: log.initialState.rngState ?? 0,
+        }
+      : log.initialState;
+    const kernel = new CityKernel(initial);
+    kernel.v1Rules = v1;
     // Replay every tick, action, and forced delay in the exact recorded order.
     for (const entry of log.timeline) {
       if (entry.type === "tick") {
@@ -83,7 +101,7 @@ export class CityKernel {
 
   exportReplay(): ReplayLog {
     return {
-      version: 1,
+      version: this.v1Rules ? 1 : 2,
       initialState: cloneState(this.initialState),
       finalMinute: this.state.minute,
       actions: cloneState(this.actions),
@@ -156,6 +174,18 @@ export class CityKernel {
     this.timeline.push({ type: "action", record });
   }
 
+  /** Advances the seeded PRNG stored in world state. */
+  private random(): number {
+    const r = nextRandom(this.state.rngState);
+    this.state.rngState = r.state;
+    return r.value;
+  }
+
+  private activeJob(): DeliveryJob | undefined {
+    const { activeJobId } = this.state.driver;
+    return this.state.jobs.find((j) => j.id === activeJobId && j.status !== "completed");
+  }
+
   /** Cash already promised to unpaid delivery jobs. */
   private reservedCash(): number {
     return this.state.jobs.filter((j) => !j.paidOut).reduce((sum, j) => sum + j.payout, 0);
@@ -222,7 +252,9 @@ export class CityKernel {
         if (!order) {
           return this.reject(actor, action, `Order ${action.orderId} not found.`, opts);
         }
-        if (order.status !== "ordered") {
+        // An overdue order that never got a job can still be posted, so it can recover.
+        const hasJob = this.state.jobs.some((j) => j.orderId === order.id);
+        if (hasJob || (order.status !== "ordered" && order.status !== "late")) {
           return this.reject(
             actor,
             action,
@@ -252,7 +284,7 @@ export class CityKernel {
         }
 
         const jobId = this.allocId("job");
-        order.status = "job_posted";
+        if (order.status === "ordered") order.status = "job_posted";
         this.state.jobs.push({
           id: jobId,
           orderId: order.id,
@@ -327,6 +359,7 @@ export class CityKernel {
           }
           repair.status = "refunded";
           this.state.garage.cash -= goodwillCredit;
+          this.releaseCitizen(repair.citizenId, "refunded");
           this.emit(
             "repair_refunded",
             `Refunded ${repair.customerName}'s repair (${repair.id}) with $${goodwillCredit} goodwill credit.`,
@@ -359,22 +392,69 @@ export class CityKernel {
         job.status = "accepted";
         job.acceptedBy = action.driverId;
         this.state.driver.activeJobId = job.id;
+        this.state.driver.manualControl = false;
         this.emit("job_accepted", `${this.state.driver.name} accepted delivery job ${job.id}.`, {
           jobId: job.id,
           driverId: action.driverId,
         });
         return this.accept(actor, action, opts);
       }
+
+      case "move_driver": {
+        const { dx, dy } = action;
+        const unit = (d: number) => d === -1 || d === 0 || d === 1;
+        if (!unit(dx) || !unit(dy) || Math.abs(dx) + Math.abs(dy) !== 1) {
+          return this.reject(actor, action, "move_driver needs exactly one of dx/dy set to ±1 (no diagonals).", opts);
+        }
+        const { driver, map } = this.state;
+        const next = { x: driver.position.x + dx, y: driver.position.y + dy };
+        if (next.x < 0 || next.y < 0 || next.x >= map.width || next.y >= map.height) {
+          return this.reject(actor, action, `Move to (${next.x}, ${next.y}) leaves ${map.name}.`, opts);
+        }
+        const job = this.activeJob();
+        if (job && job.delayMinutes > 0) {
+          return this.reject(actor, action, `Blocked by harbor bridge delay (${job.delayMinutes} min remaining).`, opts);
+        }
+        driver.position = next;
+        if (job) {
+          // Steering only takes over the active trip; free-roaming leaves the next job to auto-drive.
+          driver.manualControl = true;
+          this.arriveAt(job);
+        }
+        return this.accept(actor, action, opts);
+      }
     }
   }
 
-  private completeJobInternal(job: WorldState["jobs"][number]): void {
+  /** Picks up at `pickup` or settles at `dropoff` when the driver stands there. True once settled. */
+  private arriveAt(job: DeliveryJob): boolean {
+    const driver = this.state.driver;
+    if (!driver.carryingOrderId) {
+      if (samePoint(driver.position, job.pickup)) {
+        driver.carryingOrderId = job.orderId;
+        if (job.status === "accepted") job.status = "picked_up";
+        const order = this.state.orders.find((o) => o.id === job.orderId);
+        if (order && order.status !== "late") order.status = "in_transit";
+        this.emit("job_picked_up", `${driver.name} picked up ${job.orderId} at ${this.state.supplier.name}.`, {
+          jobId: job.id,
+          orderId: job.orderId,
+        });
+      }
+      return false;
+    }
+    if (!samePoint(driver.position, job.dropoff)) return false;
+    this.completeJobInternal(job);
+    return true;
+  }
+
+  private completeJobInternal(job: DeliveryJob): void {
     if (job.paidOut) return;
     const order = this.state.orders.find((o) => o.id === job.orderId);
     job.status = "completed";
     job.paidOut = true;
     this.state.driver.activeJobId = null;
     this.state.driver.carryingOrderId = null;
+    this.state.driver.manualControl = false;
     this.state.driver.position = { ...job.dropoff };
 
     // Payout driver exactly once and restock garage
@@ -417,49 +497,47 @@ export class CityKernel {
     this.timeline.push({ type: "tick", minutes });
     this.state.minute += minutes;
 
-    // 1. Advance active delivery driver
-    if (this.state.driver.activeJobId) {
-      const job = this.state.jobs.find((j) => j.id === this.state.driver.activeJobId);
-      if (job && job.status !== "completed") {
-        if (job.delayMinutes > 0) {
-          job.delayMinutes = Math.max(0, job.delayMinutes - minutes);
-        } else {
-          // Move 2 tiles per 5-minute tick
-          const steps = Math.max(1, Math.floor((minutes / 5) * 2));
-          for (let i = 0; i < steps; i++) {
-            if (!this.state.driver.carryingOrderId) {
-              this.state.driver.position = stepToward(this.state.driver.position, job.pickup);
-              if (samePoint(this.state.driver.position, job.pickup)) {
-                this.state.driver.carryingOrderId = job.orderId;
-                if (job.status === "accepted") job.status = "picked_up";
-                const order = this.state.orders.find((o) => o.id === job.orderId);
-                if (order && order.status !== "late") order.status = "in_transit";
-                this.emit("job_picked_up", `${this.state.driver.name} picked up ${job.orderId} at ${this.state.supplier.name}.`, {
-                  jobId: job.id,
-                  orderId: job.orderId,
-                });
-              }
-            } else {
-              this.state.driver.position = stepToward(this.state.driver.position, job.dropoff);
-              if (samePoint(this.state.driver.position, job.dropoff)) {
-                this.completeJobInternal(job);
-                break;
-              }
-            }
-          }
+    // 1. Advance the active delivery driver (unless the player is steering)
+    const job = this.activeJob();
+    if (job) {
+      if (job.delayMinutes > 0) {
+        job.delayMinutes = Math.max(0, job.delayMinutes - minutes);
+      } else if (!this.state.driver.manualControl) {
+        // Move 2 tiles per 5-minute tick
+        const steps = Math.max(1, Math.floor((minutes / 5) * 2));
+        for (let i = 0; i < steps; i++) {
+          const target = this.state.driver.carryingOrderId ? job.dropoff : job.pickup;
+          this.state.driver.position = stepAlongRoads(this.state.map, this.state.driver.position, target);
+          if (this.arriveAt(job)) break;
         }
+      }
 
-        // Flag late if past due and still active (not completed)
-        if (this.state.driver.activeJobId === job.id && job.status !== "late" && this.state.minute > job.dueAtMinute) {
-          job.status = "late";
-          const order = this.state.orders.find((o) => o.id === job.orderId);
-          if (order) order.status = "late";
-          this.emit("delivery_delayed", `Delivery ${job.id} missed its deadline.`, { jobId: job.id });
-        }
+      // Flag late if past due and still active (not completed)
+      if (this.state.driver.activeJobId === job.id && job.status !== "late" && this.state.minute > job.dueAtMinute) {
+        job.status = "late";
+        const order = this.state.orders.find((o) => o.id === job.orderId);
+        const alreadyLate = order?.status === "late";
+        if (order) order.status = "late";
+        if (!alreadyLate) this.emit("delivery_delayed", `Delivery ${job.id} missed its deadline.`, { jobId: job.id });
       }
     }
 
-    // 2. Complete any due repairs when batteries are available
+    // 2. Orders past due with no driver on them go late, so the garage can recover
+    for (const order of this.v1Rules ? [] : this.state.orders) {
+      if ((order.status === "ordered" || order.status === "job_posted") && order.dueAtMinute < this.state.minute) {
+        order.status = "late";
+        this.emit("delivery_delayed", `Order ${order.id} is overdue and no driver has picked it up.`, {
+          orderId: order.id,
+        });
+      }
+    }
+
+    // 3. Citizens cruise, wear out their cars, and book repairs they can afford
+    if (this.state.enableDynamicCitizens) {
+      for (const citizen of this.state.citizens) this.stepCitizen(citizen);
+    }
+
+    // 4. Complete any due repairs when batteries are available
     for (const repair of this.state.garage.repairs) {
       if (
         (repair.status === "booked" || repair.status === "rescheduled") &&
@@ -469,6 +547,7 @@ export class CityKernel {
         this.state.garage.batteries -= 1;
         repair.status = "completed";
         this.state.garage.cash += repair.quotedPrice;
+        this.releaseCitizen(repair.citizenId, "repaired", repair.quotedPrice);
         this.emit(
           "repair_completed",
           `Completed battery repair for ${repair.customerName} (+$${repair.quotedPrice}).`,
@@ -476,6 +555,82 @@ export class CityKernel {
         );
       }
     }
+  }
+
+  private stepCitizen(citizen: Citizen): void {
+    const { map, garage } = this.state;
+    if (citizen.status === "waiting_at_garage") return;
+    if (citizen.status === "needs_repair") {
+      for (let i = 0; i < 2 && !samePoint(citizen.position, garage.location); i++) {
+        citizen.position = stepAlongRoads(map, citizen.position, garage.location);
+      }
+      if (samePoint(citizen.position, garage.location)) citizen.status = "waiting_at_garage";
+      return;
+    }
+
+    // Cruise: usually keep heading, otherwise turn onto any road except straight back.
+    const ahead = { x: citizen.position.x + citizen.heading.x, y: citizen.position.y + citizen.heading.y };
+    if (isRoad(map, ahead) && this.random() < 0.75) {
+      citizen.position = ahead;
+    } else {
+      const turns = DIRECTIONS.filter(
+        (d) =>
+          !(d.x === -citizen.heading.x && d.y === -citizen.heading.y) &&
+          isRoad(map, { x: citizen.position.x + d.x, y: citizen.position.y + d.y }),
+      );
+      const choices = turns.length > 0 ? turns : [{ x: -citizen.heading.x, y: -citizen.heading.y }];
+      const dir = choices[Math.floor(this.random() * choices.length)];
+      citizen.heading = { ...dir };
+      citizen.position = { x: citizen.position.x + dir.x, y: citizen.position.y + dir.y };
+    }
+    citizen.money += 1; // commuting to work pays a little each tick
+    citizen.carHealth = Math.max(0, citizen.carHealth - (1 + Math.floor(this.random() * 3)));
+    if (citizen.status === "satisfied" && citizen.carHealth < 80) citizen.status = "commuting";
+    if (citizen.status !== "commuting" || citizen.carHealth > 30 || citizen.bookingId !== null) return;
+
+    const price = garage.policy.repairPrice;
+    if (price > citizen.money) {
+      if (!citizen.pricedOut) {
+        citizen.pricedOut = true;
+        this.emit(
+          "citizen_priced_out",
+          `${citizen.name} skipped ${garage.name}: $${price} repair is over their $${citizen.money} budget.`,
+          { citizenId: citizen.id, price, money: citizen.money },
+        );
+      }
+      return;
+    }
+    const bookingId = this.allocId("booking");
+    garage.repairs.push({
+      id: bookingId,
+      customerName: citizen.name,
+      partNeeded: "battery",
+      quotedPrice: price,
+      dueAtMinute: this.state.minute + citizen.patience,
+      status: "booked",
+      citizenId: citizen.id,
+    });
+    citizen.status = "needs_repair";
+    citizen.bookingId = bookingId;
+    citizen.pricedOut = false;
+    this.emit("citizen_booking", `${citizen.name} booked a battery repair at ${garage.name} ($${price}).`, {
+      citizenId: citizen.id,
+      repairId: bookingId,
+      price,
+    });
+  }
+
+  /**
+   * Ends a citizen's booking. A paid repair restores the car; a refund gets a temporary patch-up
+   * (health 70) so the citizen does not rebook straight into the same shortage.
+   */
+  private releaseCitizen(citizenId: string | undefined, outcome: "repaired" | "refunded", paid = 0): void {
+    const citizen = this.state.citizens?.find((c) => c.id === citizenId);
+    if (!citizen) return;
+    citizen.status = "satisfied";
+    citizen.bookingId = null;
+    citizen.money -= paid;
+    citizen.carHealth = outcome === "repaired" ? 100 : 70;
   }
 
   getMetrics(): BenchmarkMetrics {
@@ -488,9 +643,14 @@ export class CityKernel {
         ? Math.round(latencies.reduce((sum, v) => sum + v, 0) / latencies.length)
         : 0;
 
+    // Every cash outflow: supply orders, settled driver payouts, and goodwill refunds.
+    const goodwillSpend = this.events
+      .filter((e) => e.type === "repair_refunded")
+      .reduce((sum, e) => sum + Number(e.data?.goodwillCredit ?? 0), 0);
     const operatingSpend =
       this.state.orders.reduce((sum, o) => sum + o.totalCost, 0) +
-      this.state.jobs.reduce((sum, j) => sum + (j.actualPayout ?? 0), 0);
+      this.state.jobs.reduce((sum, j) => sum + (j.actualPayout ?? 0), 0) +
+      goodwillSpend;
 
     return {
       repairsCompleted: repairs.filter((r) => r.status === "completed").length,
@@ -504,6 +664,9 @@ export class CityKernel {
       garageCash: this.state.garage.cash,
       driverCash: this.state.driver.cash,
       operatingSpend,
+      repairRevenue: repairs.filter((r) => r.status === "completed").reduce((sum, r) => sum + r.quotedPrice, 0),
+      citizenBookings: this.events.filter((e) => e.type === "citizen_booking").length,
+      citizensPricedOut: this.events.filter((e) => e.type === "citizen_priced_out").length,
       avgDecisionLatencyMs,
     };
   }
