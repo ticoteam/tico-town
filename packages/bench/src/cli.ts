@@ -10,6 +10,9 @@
  * Macro mode: 100 businesses, 12,000 cohort citizens, bills, credit, catering receivables, capacity, and owner
  * escalation; diligent vs naive scripted stands on the same seeds.
  *   pnpm bench -- --mode macro [--seeds <n>] [--weather dynamic|...] [--ticks <n, default 864 = 3 days>] [--json]
+ * Joseph mode: Joseph, OR living town (39 independents, 1,054 residents, real 2023-2026 weather); diligent vs naive
+ * owners on the same seeds over the full 1,430 days, every run replay-verified.
+ *   pnpm bench -- --mode joseph [--seeds <n, default 2>] [--days <n, default 1430>] [--json]
  */
 import { parseArgs } from "node:util";
 import { WEATHERS, type LateDeliveryStrategy } from "@tico-town/kernel";
@@ -22,13 +25,15 @@ import {
   type MarketBenchWeather,
   type StressArmSummary,
 } from "./marketRunner.js";
+import { runJosephBenchmark, type JosephArmSummary } from "./josephRunner.js";
 import { runPairedBenchmark, type BenchArmSummary, type BenchScenario } from "./runner.js";
 
 const { values } = parseArgs({
   // pnpm may forward a literal "--" separator; drop it so flags still parse.
   args: process.argv.slice(2).filter((arg) => arg !== "--"),
   options: {
-    seeds: { type: "string", default: "10" },
+    seeds: { type: "string" },
+    days: { type: "string" },
     scenario: { type: "string", default: "late_delivery" },
     mode: { type: "string", default: "policy" },
     weather: { type: "string" },
@@ -46,12 +51,13 @@ function printTable<T>(columns: Array<[string, (row: T) => string]>, rows: T[]):
   for (const row of cells.slice(1)) console.log(format(row));
 }
 
-if (values.mode !== "policy" && values.mode !== "market" && values.mode !== "stress" && values.mode !== "macro") {
-  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market|stress|macro)\n`);
+if (values.mode !== "policy" && values.mode !== "market" && values.mode !== "stress" && values.mode !== "macro" && values.mode !== "joseph") {
+  process.stderr.write(`Invalid --mode: ${values.mode} (expected policy|market|stress|macro|joseph)\n`);
   process.exit(2);
 }
 
-const seedCount = Number(values.seeds);
+// Four-year Joseph runs take seconds each, so that mode defaults to two seeds.
+const seedCount = Number(values.seeds ?? (values.mode === "joseph" ? "2" : "10"));
 if (!Number.isInteger(seedCount) || seedCount < 1) {
   process.stderr.write(`Invalid --seeds: ${values.seeds}\n`);
   process.exit(2);
@@ -60,6 +66,7 @@ if (!Number.isInteger(seedCount) || seedCount < 1) {
 if (values.mode === "market") runMarketMode();
 else if (values.mode === "stress") runStressMode();
 else if (values.mode === "macro") runMacroMode();
+else if (values.mode === "joseph") runJosephMode();
 else runPolicyMode();
 
 function parseWeather(fallback: MarketBenchWeather): MarketBenchWeather {
@@ -234,4 +241,41 @@ function runMacroMode(): void {
 
 function signed(value: number): string {
   return `${value >= 0 ? "+" : "-"}$${Math.abs(value).toFixed(2)}`;
+}
+
+function runJosephMode(): void {
+  const days = values.days === undefined ? undefined : Number(values.days);
+  if (days !== undefined && (!Number.isInteger(days) || days < 1)) {
+    process.stderr.write(`Invalid --days: ${values.days}\n`);
+    process.exit(2);
+  }
+  const result = runJosephBenchmark({ seeds: Array.from({ length: seedCount }, (_, i) => i + 1), days });
+  if (values.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    console.log(
+      `${result.town} living-town benchmark — ${result.businesses} independents, ${result.residents.toLocaleString("en-US")} residents, ` +
+        `seeds 1..${seedCount}, ${result.days} sim days from 2023-01-01`,
+    );
+    console.log("Same seeds and private seed per arm; rates are means over seeds.");
+    const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
+    printTable<JosephArmSummary>(
+      [
+        ["arm", (a) => a.policy],
+        ["runs", (a) => String(a.runs)],
+        ["survival", (a) => pct(a.survivalRate)],
+        ["cash runway", (a) => `${a.avgRunwayDays.toFixed(1)} d`],
+        ["fraud recall", (a) => pct(a.fraudRecall)],
+        ["fakes paid", (a) => String(a.totalFakesPaid)],
+        ["AR recovery", (a) => pct(a.arRecoveryRate)],
+        ["escalation", (a) => pct(a.escalationPrecision)],
+        ["missed asks", (a) => String(a.totalMissedEscalations)],
+        ["unemployment", (a) => pct(a.unemploymentRate)],
+        ["replay", (a) => pct(a.replayPassRate)],
+      ],
+      result.arms,
+    );
+    console.log(`Replay verified: ${result.replayVerified ? "yes" : "NO"} (${result.runs.length} runs)`);
+  }
+  if (!result.replayVerified) process.exitCode = 1;
 }

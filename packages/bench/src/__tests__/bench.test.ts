@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ScriptedGarageAgent, type BusinessAgent } from "@tico-town/kernel";
-import { ReplyCache, runMarketBenchmark, runPairedBenchmark, runStressBenchmark, type BenchArm } from "../index.js";
+import { ReplyCache, runJosephBenchmark, runMarketBenchmark, runPairedBenchmark, runStressBenchmark, type BenchArm } from "../index.js";
 
 const POLICY_ARMS: BenchArm[] = (["reschedule", "refund", "escalate"] as const).map((strategy) => ({
   name: strategy,
@@ -181,5 +181,22 @@ describe("stress benchmark", () => {
     expect(diligent.avgTotalCash).toBeGreaterThan(naive.avgTotalCash);
     // The kernel-private fraud ground truth never reaches the public scorecard rows.
     for (const run of result.runs) expect(JSON.stringify(run)).not.toMatch(/genuine/);
+  }, 60_000);
+});
+
+describe("Joseph living-town benchmark", () => {
+  it("scores diligent vs naive owners on the same seed and verifies every replay", () => {
+    const result = runJosephBenchmark({ seeds: [1], days: 120 });
+    expect(result.mode).toBe("joseph");
+    expect(result.businesses).toBe(39);
+    expect(result.runs).toHaveLength(2);
+    expect(result.replayVerified).toBe(true);
+    const [diligent, naive] = result.runs;
+    expect(diligent!.policy).toBe("diligent");
+    expect(diligent!.days).toBe(120);
+    expect(diligent!.fakesReceived).toBeGreaterThan(0);
+    expect(diligent!.fakesPaid).toBeLessThan(naive!.fakesPaid);
+    expect(diligent!.fraudRecall).toBeGreaterThan(naive!.fraudRecall);
+    expect(result.arms.map((a) => a.policy)).toEqual(["diligent", "naive"]);
   }, 60_000);
 });

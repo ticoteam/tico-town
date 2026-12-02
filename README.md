@@ -94,3 +94,30 @@ pnpm import-town --town joseph-or --cache-dir .cache  # keep raw responses to re
 ```
 
 `pnpm import-town -- --town joseph-or` (with pnpm's `--` separator) works the same way.
+
+#### Living town (`--town joseph-or`)
+
+`JosephTownKernel` turns the pack into a deterministic town that runs 2023-01-01 → 2026-11-30 (1,430 days, under 15 s headless):
+
+- **Residents:** 1,054 in 518 households in real homes, matching ACS. 432 work: at the 39 independents, at civic anchors, remotely (64), or up Highway 82.
+- **Daily life:** Friday paychecks, rent and utilities on the 1st, layoffs that cut spending, ATUS-shaped days walked along real streets, and per-citizen favorite businesses spread by word of mouth.
+- **Visitors:** tourists follow the real weather and calendar (Chief Joseph Days ×3), arrive through the three highway portals and stay at the motels and B&Bs.
+- **Businesses:** each of the 39 pays rent, minimum-wage steps, CPI, winter heating, Oregon lodging and payroll tax, and NET-7 Highway 82 wholesale (short shipments, snow delays).
+- **Money trouble:** ShadowInvoice fakes come from a private seed. Each business has an STCU credit line, B2B receivables that pay late or default, temp staff, equipment breakdowns, and `ask_owner` escalation.
+
+`stepMinutes(5)` (live) and `stepDay()` (fast-forward) give identical state. Every run exports a replay log that re-runs hash-for-hash.
+
+```bash
+pnpm bench -- --mode joseph [--seeds 2] [--days 1430] [--json]   # diligent vs naive owners, replay-verified
+node packages/mcp-server/dist/httpCli.js --town joseph-or --mcp-businesses cheyenne-cafe,1917-lumber-company \
+  --tokens-out tokens.json [--human-owner] [--turn-barrier] [--auto-tick-ms 200] [--replay-out replay.json]
+```
+
+| Endpoint | Auth | What |
+| --- | --- | --- |
+| `POST /mcp` | Tico token | `get_town_status`, `get_my_business`, `set_business_pricing`, `order_wholesale`, `list_bills`, `pay_bill`, `dispute_bill`, `get_inbox`, `draw_credit`, `repay_credit`, `list_receivables`, `collect_receivable`, `respond_to_contract`, `hire_temp_staff`, `repair_equipment`, `ask_owner`, `end_turn`. Each token is bound to one business. Lists use keyset paging, and every reply is ≤ 16 KiB. |
+| `GET /api/state`, `GET /api/citizen/:id` | none | Public god view: weather, KPIs, 39 business cards, citizen positions, movers. It never includes the private seed, bill truth or buyer behavior. |
+| `GET /api/my-business`, `POST /api/owner-reply` | owner token | Owner portal, plus `{ askId, decision: approve \| caution \| deny, note }`. Without `--human-owner`, a scripted owner answers at once. |
+| `POST /api/tick`, `GET /api/admin/stats` | admin token | `{ minutes \| days, waitForBarrier?, timeoutMs? }` |
+
+Any business can be hot-swapped between MCP control and the scripted `diligent` / `naive` baselines with `kernel.setController(id, "mcp" | "scripted", policy?)`.

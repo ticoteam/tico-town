@@ -128,12 +128,12 @@ export interface MarketHttpServerOptions {
   turnTimeoutMs?: number;
 }
 
-function digest(token: string): Buffer {
+export function digest(token: string): Buffer {
   return createHash("sha256").update(token, "utf8").digest();
 }
 
 /** Constant-time lookup over every token (no early exit), so timing never reveals a near miss. */
-function makeTokenMatcher(tokens: Map<string, string>): (presented: string | undefined) => string | undefined {
+export function makeTokenMatcher(tokens: Map<string, string>): (presented: string | undefined) => string | undefined {
   const entries = [...tokens].map(([token, entityId]) => ({ digest: digest(token), entityId }));
   return (presented) => {
     if (presented === undefined) return undefined;
@@ -146,14 +146,14 @@ function makeTokenMatcher(tokens: Map<string, string>): (presented: string | und
   };
 }
 
-function bearer(req: IncomingMessage): string | undefined {
+export function bearer(req: IncomingMessage): string | undefined {
   const header = req.headers.authorization;
   if (typeof header !== "string") return undefined;
   const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
   return match?.[1];
 }
 
-type BodyResult = { ok: true; text: string } | { ok: false; status: 400 | 413 };
+export type BodyResult = { ok: true; text: string } | { ok: false; status: 400 | 413 };
 
 /** Bytes we will quietly drain past the limit so a normal client still reads the 413 response. */
 const DRAIN_ALLOWANCE_BYTES = 1024 * 1024;
@@ -162,7 +162,7 @@ const DRAIN_ALLOWANCE_BYTES = 1024 * 1024;
  * Reads the body up to `max` bytes. Past the limit it keeps draining (bounded) and answers 413;
  * past `max + DRAIN_ALLOWANCE_BYTES` (or a declared Content-Length that large) it stops reading.
  */
-function readBody(req: IncomingMessage, max: number): Promise<BodyResult> {
+export function readBody(req: IncomingMessage, max: number): Promise<BodyResult> {
   return new Promise((resolve) => {
     const hardCap = max + DRAIN_ALLOWANCE_BYTES;
     const declared = Number(req.headers["content-length"]);
