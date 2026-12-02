@@ -115,3 +115,24 @@ describe("N3 (Round 2): the owner acting directly isn't the Tico's missed escala
     expect(replayed.business(CAFE)!.stats.missedEscalations).toBe(before + 1);
   });
 });
+
+describe("PR #11 CodeRabbit: the owner portal carries paid orders and its own clock", () => {
+  it("lists an order an open bill cites that an earlier bill already paid (and nothing else)", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 424_242, controllers: { [CAFE]: { controller: "mcp" } } });
+    k.stepMinutes(600);
+    const paid = { ...openBill(k, "order-dup"), status: "paid" as const };
+    const paidAlone = { ...openBill(k, "order-old"), status: "paid" as const };
+    k.state.bills.push(paid, paidAlone, openBill(k, "order-dup"), openBill(k, "order-fresh"));
+    const portal = buildOwnerPortal(k, CAFE);
+    expect(portal.paidOrderIds).toEqual(["order-dup"]);
+  });
+
+  it("stamps the portal with the sim day and ISO date", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 424_242, controllers: { [CAFE]: { controller: "mcp" } } });
+    k.runDays(40);
+    const portal = buildOwnerPortal(k, CAFE);
+    expect(portal.day).toBe(k.state.day);
+    expect(portal.date).toBe(k.date);
+    expect(portal.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});

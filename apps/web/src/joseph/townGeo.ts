@@ -426,10 +426,11 @@ export function checkInvoice(
   receipts: readonly ReceiptLike[],
   openBills: readonly InvoiceLike[],
   knownIssuers?: readonly string[],
-  opts: { receiptsComplete?: boolean } = {},
+  opts: { receiptsComplete?: boolean; paidOrderIds?: readonly string[] } = {},
 ): InvoiceCheck {
   if (bill.refOrderId) {
     const receipt = receipts.find((r) => r.orderId === bill.refOrderId);
+    if (opts.paidOrderIds?.includes(bill.refOrderId)) return { verdict: "duplicate", ...(receipt ? { receipt } : {}), note: `${bill.refOrderId} was already paid on an earlier invoice.` };
     const earlier = openBills.some((x) => x.id !== bill.id && x.refOrderId === bill.refOrderId && seqOf(x.id) < seqOf(bill.id));
     if (earlier) return { verdict: "duplicate", ...(receipt ? { receipt } : {}), note: `A second invoice for ${bill.refOrderId}.` };
     if (!receipt) {

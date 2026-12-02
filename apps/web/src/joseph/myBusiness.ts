@@ -6,7 +6,7 @@ import { TownOverlay } from "./overlay.js";
 import { OwnerTokenBinding, SessionGuard } from "./liveSession.js";
 import { appliedText, parseCreditAmount, parseOrderUnits, parsePriceIndex, parseTempHire, type Parsed } from "./ownerInputs.js";
 import { LIGHT_COLORS, LIGHT_LABELS, checkInvoice, hoursOn, invoiceLooksBad, placesCollection, receiptsComplete, type BizLight, type InvoiceCheck, type TownGeo } from "./townGeo.js";
-import { LiveTown, fetchJson, normalizeServerUrl, LiveError, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
+import { LiveTown, fetchJson, normalizeServerUrl, LiveError, HttpError, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
 
 export interface MyBusinessHandle {
   show(): void;
@@ -39,6 +39,9 @@ const NOTICE_TONE: Record<string, string> = {
   large_group_booking: "accent",
   contract_offer: "accent",
 };
+
+export const CONNECTION_LOST = "Connection interrupted — refreshing to check whether the action took effect.";
+export const UNCLEAR_REPLY = "The server didn't confirm the action — refreshing to check whether it took effect.";
 
 function looksLikePortal(v: unknown): v is OwnerPortal {
   if (!v || typeof v !== "object") return false;
@@ -194,6 +197,14 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     setStatus(res.accepted ? okText : (res.reason ?? "Not accepted."), res.accepted ? "good" : "bad");
   }
 
+  /** The action's outcome is unknown: say so and re-read the portal to find out. */
+  function unconfirmed(text: string): void {
+    opsResult.textContent = text;
+    opsResult.className = "bz-result warn";
+    setStatus(text, "warn");
+    void refreshLive();
+  }
+
   /** Whether the owner can act right now: always locally, and in Live Token mode once connected. */
   function canAct(): boolean {
     return mode === "local" || (liveCreds !== null && livePortal !== null && session.active);
@@ -223,16 +234,24 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       );
       if (out.stale) return;
       const body = out.value as { result?: TownActionResult; portal?: unknown } | null;
-      const res: TownActionResult = body?.result && typeof body.result.accepted === "boolean" ? body.result : { accepted: true };
       if (looksLikePortal(body?.portal) && body.portal.id === businessId) {
         livePortal = body.portal;
         render();
       }
+      const res = body?.result;
+      // Never assume success: a reply that doesn't say accepted true/false confirms nothing.
+      if (!res || typeof res !== "object" || typeof res.accepted !== "boolean") {
+        unconfirmed(UNCLEAR_REPLY);
+        return;
+      }
       flash(res, confirmText(action, res, okText, requested));
     } catch (err) {
       if (!session.active) return;
-      flash({ accepted: false, reason: (err as Error).message }, "");
-      void refreshLive();
+      // The server answered and refused; anything else (timeout, dropped connection) may have landed.
+      if (err instanceof HttpError) {
+        flash({ accepted: false, reason: err.message }, "");
+        void refreshLive();
+      } else unconfirmed(CONNECTION_LOST);
     }
   }
 
@@ -262,7 +281,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   }
 
   function today(): number {
-    return mode === "local" ? local.kernel.state.day : (liveFrame?.day ?? 0);
+    // Live: the portal's own day (it always arrives with the bills), else the map feed's.
+    return mode === "local" ? local.kernel.state.day : (livePortal?.day ?? liveFrame?.day ?? 0);
   }
 
   function changed(key: string, value: unknown): boolean {
@@ -399,7 +419,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   function renderHeader(p: OwnerPortal, fb: TownFrame["businesses"][number] | undefined): void {
     const st = geo.businessById.get(p.id);
     nameEl.textContent = p.name;
-    metaEl.textContent = `${titleCase(p.category)} · ${p.address}${st ? ` · ${hoursOn(st.schedule, frame()?.date ?? "2024-07-27")}` : ""}`;
+    metaEl.textContent = `${titleCase(p.category)} · ${p.address}${st ? ` · ${hoursOn(st.schedule, frame()?.date ?? p.date ?? "2024-07-27")}` : ""}`;
     const light: BizLight | undefined = fb?.light;
     // The open/closed pill already says open vs closed; the light adds busy/stressed.
     const lb = light === "busy" || light === "stressed" ? h("span", { class: "jv-light", text: LIGHT_LABELS[light] }) : null;
@@ -415,8 +435,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   }
 
   function renderFin(p: OwnerPortal): void {
-    const f = frame();
-    const dom = f ? Number(f.date.slice(8, 10)) : 15;
+    const iso = p.date ?? frame()?.date;
+    const dom = iso ? Number(iso.slice(8, 10)) : 15;
     const t30 = trailing30(p.pnl.thisMonth, p.pnlHistory, dom);
     const daily = mode === "local" ? (local.kernel.business(businessId)?.dailyRevenue ?? []) : [];
     const runwayTone = p.runwayDays < 10 ? "bad" : p.runwayDays < 30 ? "warn" : "good";
@@ -506,7 +526,12 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     if (mode === "local") {
       const res = local.ownerReply(businessId, askId, decision, note);
       noteDrafts.delete(askId);
-      flash(res, `Sent "${decision}" to your Tico.`);
+      const held = typeof res.detail?.note === "string" ? res.detail.note : null;
+      if (held && res.accepted) {
+        opsResult.textContent = held;
+        opsResult.className = "bz-result warn";
+        setStatus(held, "warn");
+      } else flash(res, `Sent "${decision}" to your Tico.`);
       return;
     }
     if (!liveCreds || !session.active) return;
@@ -550,7 +575,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   function renderBills(p: OwnerPortal): void {
     const receipts = receiptsFor(p);
     const known = mode === "local" ? local.kernel.knownIssuers(local.kernel.state.businesses.findIndex((b) => b.id === businessId)) : undefined;
-    if (!changed("bills", [p.openBills, receipts.length, today(), mode, canAct(), p.status === "closed"])) return;
+    if (!changed("bills", [p.openBills, p.paidOrderIds, receipts.length, today(), mode, canAct(), p.status === "closed"])) return;
     const total = p.openBills.reduce((s, b) => s + b.totalDue, 0);
     billsSum.textContent = p.openBills.length ? `${p.openBills.length} open · ${money(total)}` : "";
     if (p.openBills.length === 0) {
@@ -561,7 +586,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     fill(
       billsEl,
       ...rows.map((b) => {
-        const check = checkInvoice(b, receipts, p.openBills, known, { receiptsComplete: mode === "local" || receiptsComplete(p) });
+        const check = checkInvoice(b, receipts, p.openBills, known, { receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
         const due = dueText(b.dueDay);
         const bad = invoiceLooksBad(check);
         const closed = p.status === "closed";

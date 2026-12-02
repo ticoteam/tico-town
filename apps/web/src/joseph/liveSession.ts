@@ -6,6 +6,16 @@
 
 export class LiveError extends Error {}
 
+/** The server answered with an error status: the request arrived and was refused. */
+export class HttpError extends LiveError {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export function isLoopbackHost(hostname: string): boolean {

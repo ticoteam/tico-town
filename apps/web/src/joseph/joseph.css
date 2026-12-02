@@ -419,6 +419,7 @@ button.deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); }
 .bz-result { margin: 0; font-size: 12.5px; min-height: 1em; }
 .bz-result.good { color: var(--good); }
 .bz-result.bad { color: var(--bad); }
+.bz-result.warn { color: var(--warn); }
 .bz input[aria-invalid="true"], .bz select[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
 
 .bz-people-grid { display: grid; grid-template-columns: 1.15fr 0.85fr 1.2fr; gap: 14px; }

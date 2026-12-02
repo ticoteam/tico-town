@@ -15,6 +15,8 @@ export interface Deferred {
   action: TownAction;
   /** Carried out on deny (e.g. declining the contract the owner turned down). */
   onDeny?: TownAction;
+  /** For a bill payment: the total the owner was asked to approve (late fees may post after). */
+  quoted?: number;
 }
 
 /**
@@ -43,6 +45,8 @@ export class LocalTicoSeat {
   private readonly deferred = new Map<string, Deferred>();
   private readonly pendingKeys = new Set<string>();
   private readonly proxy: JosephTownKernel;
+  /** Things the owner should hear about from the last `process()` (e.g. a payment held back). */
+  notes: string[] = [];
 
   constructor(private readonly k: JosephTownKernel, businessId: string, parked?: ParkedSeat) {
     const bi = k.state.businesses.findIndex((b) => b.id === businessId);
@@ -56,7 +60,7 @@ export class LocalTicoSeat {
       // that baseline under standing policy; carrying them out again would double the move.
       const ask = k.state.asks.find((a) => a.id === askId);
       if (!ask || (ask.status === "answered" && ask.answeredBy === "scripted")) continue;
-      this.remember(askId, d.key, d.action, d.onDeny);
+      this.remember(askId, d.key, d.action, d.onDeny, d.quoted);
     }
     // The baseline policy reads the kernel as usual; only its `act` calls come through `intercept`.
     this.proxy = new Proxy(k, {
@@ -94,6 +98,7 @@ export class LocalTicoSeat {
 
   /** Call after every sim advance and after every owner reply. */
   process(): void {
+    this.notes = [];
     this.resolveAnswered();
     if (this.closed()) return;
     const inbox = this.k.state.inbox[this.businessId] ?? [];
@@ -150,10 +155,26 @@ export class LocalTicoSeat {
       if (!ask || ask.status !== "answered") continue;
       this.deferred.delete(askId);
       this.releaseKey(d.key);
-      if (ask.decision === "approve") this.exec(d.action);
-      else if (ask.decision === "caution") this.exec(tempered(d.action));
-      else if (d.onDeny) this.exec(d.onDeny);
+      if (ask.decision === "deny") {
+        if (d.onDeny) this.exec(d.onDeny);
+      } else if (!this.overQuote(d)) this.exec(ask.decision === "caution" ? tempered(d.action) : d.action);
     }
+  }
+
+  /**
+   * True when a bill now costs more than the total the owner approved (a late fee posted while the
+   * ask waited). The payment is held back, never charged at the higher amount, and the key is free
+   * so the next review asks again with the new total.
+   */
+  private overQuote(d: Deferred): boolean {
+    if (d.action.type !== "pay_bill" || d.quoted === undefined) return false;
+    const billId = d.action.billId;
+    const bill = this.k.state.bills.find((b) => b.id === billId);
+    if (!bill || (bill.status !== "open" && bill.status !== "overdue")) return false;
+    const now = this.k.totalDue(bill);
+    if (now <= d.quoted + 0.005) return false;
+    this.notes.push(`Didn't pay ${bill.issuer}: the bill is now $${now.toFixed(2)} (you approved $${d.quoted.toFixed(2)}). Your Tico will ask again with the new total.`);
+    return true;
   }
 
   private exec(action: TownAction): TownActionResult {
@@ -168,8 +189,7 @@ export class LocalTicoSeat {
     if (!res.accepted || !askId) return this.exec(action);
     const ask = this.k.state.asks.find((a) => a.id === askId);
     if (ask && ask.status === "answered") return ask.decision === "deny" ? { accepted: false, reason: "Owner said no." } : this.exec(ask.decision === "caution" ? tempered(action) : action);
-    this.deferred.set(askId, { key, action });
-    this.pendingKeys.add(key);
+    this.remember(askId, key, action, undefined, action.type === "pay_bill" ? amount : undefined);
     return WAITING;
   }
 
@@ -229,8 +249,8 @@ export class LocalTicoSeat {
     }
   }
 
-  private remember(askId: string, key: string, action: TownAction, onDeny?: TownAction): void {
-    this.deferred.set(askId, { key, action, ...(onDeny ? { onDeny } : {}) });
+  private remember(askId: string, key: string, action: TownAction, onDeny?: TownAction, quoted?: number): void {
+    this.deferred.set(askId, { key, action, ...(onDeny ? { onDeny } : {}), ...(quoted !== undefined ? { quoted: Math.round(quoted * 100) / 100 } : {}) });
     this.pendingKeys.add(key);
   }
 
@@ -240,11 +260,23 @@ export class LocalTicoSeat {
     this.pendingKeys.delete(key);
   }
 
-  /** The open offer a baseline contract question is about (same amount, buyer named in it). */
+  /**
+   * The open offer a baseline contract question is about (same amount, buyer and job named in it).
+   * Identical offers can't be told apart by the question, so the first one not already waiting on
+   * the owner is chosen: each gets its own ask instead of all colliding on the first.
+   */
   private offerAskedAbout(question: string, amount: number | undefined) {
-    return this.k.state.offers.find(
-      (o) => o.businessId === this.businessId && o.status === "open" && this.k.now < o.expiresMinute && amount !== undefined && Math.abs(o.amount - amount) < 0.005 && question.includes(o.buyer),
+    const matches = this.k.state.offers.filter(
+      (o) =>
+        o.businessId === this.businessId &&
+        o.status === "open" &&
+        this.k.now < o.expiresMinute &&
+        amount !== undefined &&
+        Math.abs(o.amount - amount) < 0.005 &&
+        question.includes(o.buyer) &&
+        question.includes(o.kind.replace(/_/g, " ")),
     );
+    return matches.find((o) => !this.pendingKeys.has(`contract:${o.id}`)) ?? matches[0];
   }
 }
 

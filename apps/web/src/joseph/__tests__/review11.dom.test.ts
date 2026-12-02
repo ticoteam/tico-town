@@ -548,3 +548,79 @@ describe("N7: closed businesses and concurrent remounts", () => {
     expect(biz.overlay()!.running).toBe(false);
   });
 });
+
+describe("PR #11 CodeRabbit: Live Token mode without the map feed, and unconfirmed actions", () => {
+  /** The fake owner server with `/api/state` down and the action route overridable. */
+  function liveServer(k: JosephTownKernel, action?: () => Promise<Response>) {
+    const srv = fakeServer(k);
+    const portalGets = () => srv.calls.filter((c) => c.url.endsWith("/api/my-business")).length;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: RequestInit = {}) => {
+        const path = new URL(url).pathname;
+        if (path === "/api/state") return Promise.resolve(json({ error: "Not found." }, 404));
+        if (path === "/api/my-business/action" && action) {
+          srv.calls.push({ url, init });
+          return action();
+        }
+        return srv.fetchMock(url, init);
+      }),
+    );
+    return { srv, portalGets };
+  }
+
+  const bill = (k: JosephTownKernel, refOrderId: string, status: "open" | "paid", dueInDays: number) =>
+    k.state.bills.push({ id: `bill-${900_000 + k.state.nextId++}`, payerId: CAFE, issuer: "Hwy 82 Foodservice (La Grande)", kind: "wholesale_invoice", amount: 120, lateFees: 0, lateFeeCount: 0, issuedMinute: k.now - 1440, dueMinute: k.now + dueInDays * 1440, status, memo: "40 units", genuine: true, refOrderId });
+
+  it("CR1 + CR2: counts due days from the portal's own day and flags a second invoice for a paid order", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    k.business(CAFE)!.receipts.push({ orderId: "order-cr", orderedUnits: 40, deliveredUnits: 40, unitCost: 3, day: 38, invoiced: true });
+    bill(k, "order-cr", "paid", 2);
+    bill(k, "order-cr", "open", 3);
+    liveServer(k);
+    await connectOwner(mountBusiness());
+    await until(() => ($("bz-bills").textContent ?? "").includes("order-cr was already paid"));
+    const row = [...$("bz-bills").querySelectorAll(".bz-bill")].find((r) => r.textContent?.includes("order-cr was already paid"))!;
+    expect(row.textContent).toContain("Duplicate invoice");
+    expect(row.textContent).toContain("due in 3d");
+  });
+
+  it("CR4: a 200 reply without result.accepted isn't treated as success", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    const { portalGets } = liveServer(k, () => Promise.resolve(json({})));
+    await connectOwner(mountBusiness());
+    const before = portalGets();
+    type($<HTMLInputElement>("bz-credit-amt"), "150");
+    $<HTMLButtonElement>("bz-draw").click();
+    await until(() => /didn't confirm/.test($("bz-ops-result").textContent ?? ""));
+    expect($("bz-ops-result").className).toContain("warn");
+    await until(() => portalGets() > before);
+  });
+
+  it("CR4: a dropped connection says the outcome is unconfirmed and refreshes instead of claiming a rejection", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    const { portalGets } = liveServer(k, () => Promise.reject(new TypeError("Failed to fetch")));
+    await connectOwner(mountBusiness());
+    const before = portalGets();
+    type($<HTMLInputElement>("bz-credit-amt"), "150");
+    $<HTMLButtonElement>("bz-draw").click();
+    await until(() => /Connection interrupted/.test($("bz-ops-result").textContent ?? ""));
+    expect($("bz-ops-result").textContent).toBe("Connection interrupted — refreshing to check whether the action took effect.");
+    expect($("bz-ops-result").className).toContain("warn");
+    await until(() => portalGets() > before);
+  });
+
+  it("CR4: a refusal from the server still reads as rejected", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    liveServer(k, () => Promise.resolve(json({ error: "Not enough credit." }, 400)));
+    await connectOwner(mountBusiness());
+    type($<HTMLInputElement>("bz-credit-amt"), "150");
+    $<HTMLButtonElement>("bz-draw").click();
+    await until(() => /Not enough credit/.test($("bz-ops-result").textContent ?? ""));
+    expect($("bz-ops-result").className).toContain("bad");
+  });
+});

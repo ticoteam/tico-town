@@ -10,7 +10,7 @@ import {
   type TownPack,
 } from "@tico-town/kernel";
 import { LocalTicoSeat, type ParkedSeat } from "./localTico.js";
-import { LiveError, normalizeServerUrl } from "./liveSession.js";
+import { HttpError, LiveError, normalizeServerUrl } from "./liveSession.js";
 import { bizLight, type BizLight } from "./townGeo.js";
 
 export type PublicState = ReturnType<typeof buildTownPublicState>;
@@ -117,21 +117,48 @@ export function frameFromPublicState(s: PublicState, source: "local" | "live", e
   };
 }
 
-/** Light structural check on a live `/api/state` body before we trust its arrays. */
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const strOrNull = (v: unknown) => v === null || isStr(v);
+const every = (v: unknown, ok: (x: unknown) => boolean) => Array.isArray(v) && v.every(ok);
+
+const KPI_FIELDS = ["gdp30", "localRevenue30", "employedResidents", "laborForce", "unemployed", "unemploymentRate", "aliveBusinesses", "suspendedBusinesses", "closedBusinesses"] as const;
+const BIZ_STRINGS = ["id", "name", "category", "buildingId", "address", "status", "controller", "equipment"] as const;
+const BIZ_NUMBERS = ["lon", "lat", "reputation", "priceIndex", "staff", "customersToday"] as const;
+
+const okCitizen = (c: unknown) => Array.isArray(c) && c.length >= 4 && Number.isInteger(c[0]) && isNum(c[1]) && isNum(c[2]) && Number.isInteger(c[3]);
+const okBusiness = (b: unknown) => isObj(b) && BIZ_STRINGS.every((k) => isStr(b[k])) && BIZ_NUMBERS.every((k) => isNum(b[k])) && typeof b.openNow === "boolean";
+const okCivic = (c: unknown) => isObj(c) && isStr(c.id) && isStr(c.name) && isStr(c.category) && isStr(c.buildingId) && isNum(c.lon) && isNum(c.lat);
+const okMover = (m: unknown) => isObj(m) && isStr(m.id) && (m.kind === "tourist" || m.kind === "truck") && isNum(m.lon) && isNum(m.lat) && isStr(m.activity) && (m.size === undefined || isNum(m.size));
+const okWeather = (w: unknown) => isObj(w) && isNum(w.maxF) && isNum(w.minF) && isStr(w.condition) && isNum(w.snowCm);
+const okKpis = (k: unknown) => isObj(k) && KPI_FIELDS.every((f) => isNum(k[f]));
+
+/**
+ * Checks every field the renderer reads from a live `/api/state` body (civic places, businesses,
+ * citizens, tourists and trucks, weather, KPIs, the clock) before a frame is built from it. A
+ * malformed body is rejected and the previous valid frame stays on screen.
+ */
 export function looksLikePublicState(v: unknown): v is PublicState {
-  if (!v || typeof v !== "object") return false;
-  const o = v as Record<string, unknown>;
+  if (!isObj(v)) return false;
   return (
-    typeof o.date === "string" &&
-    typeof o.minuteOfDay === "number" &&
-    Array.isArray(o.citizens) &&
-    Array.isArray(o.businesses) &&
-    Array.isArray(o.movers) &&
-    Array.isArray(o.activities) &&
-    typeof o.kpis === "object" &&
-    o.kpis !== null &&
-    typeof o.weather === "object" &&
-    o.weather !== null
+    isStr(v.date) && /^\d{4}-\d{2}-\d{2}$/.test(v.date) &&
+    isStr(v.time) &&
+    isNum(v.day) &&
+    isNum(v.totalDays) &&
+    isNum(v.minuteOfDay) &&
+    isNum(v.visitorIndex) &&
+    isNum(v.activeTourists) &&
+    typeof v.freightDelayed === "boolean" &&
+    strOrNull(v.event) &&
+    strOrNull(v.holiday) &&
+    okWeather(v.weather) &&
+    okKpis(v.kpis) &&
+    every(v.activities, isStr) &&
+    every(v.citizens, okCitizen) &&
+    every(v.businesses, okBusiness) &&
+    every(v.civic, okCivic) &&
+    every(v.movers, okMover)
   );
 }
 
@@ -381,8 +408,10 @@ export class LocalTown {
   ownerReply(businessId: string, askId: string, decision: TownOwnerDecision, note: string) {
     const res = this.kernel.ownerReply(businessId, askId, decision, note);
     this.seat?.process();
+    const held = this.seat?.businessId === businessId ? this.seat.notes : [];
     this.publish();
-    return res;
+    // e.g. an approved bill payment held back because a late fee raised the total since the ask.
+    return held.length && res.accepted ? { ...res, detail: { ...(res.detail ?? {}), note: held.join(" ") } } : res;
   }
 
   private emitBusy(busy: boolean, label: string, progress: number): void {
@@ -392,7 +421,7 @@ export class LocalTown {
 
 // ------------------------------------------------------------------ live server client
 
-export { LiveError, normalizeServerUrl };
+export { HttpError, LiveError, normalizeServerUrl };
 
 /**
  * GET/POST JSON with a timeout. `init.signal` (a session's signal) aborts the request too; an
@@ -412,11 +441,12 @@ export async function fetchJson(url: string, init: RequestInit = {}, timeoutMs =
     try {
       body = text ? JSON.parse(text) : null;
     } catch {
-      throw new LiveError(`Server sent non-JSON (${res.status}).`);
+      const msg = `Server sent non-JSON (${res.status}).`;
+      throw res.ok ? new LiveError(msg) : new HttpError(msg, res.status);
     }
     if (!res.ok) {
       const msg = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : typeof (body as { reason?: unknown })?.reason === "string" ? (body as { reason: string }).reason : `HTTP ${res.status}`;
-      throw new LiveError(msg.slice(0, 200));
+      throw new HttpError(msg.slice(0, 200), res.status);
     }
     return body;
   } catch (err) {
@@ -465,7 +495,8 @@ export class LiveTown {
     try {
       const body = await fetchJson(`${this.base}/api/state`, { signal: this.ctrl.signal });
       if (this.stopped) return;
-      if (!looksLikePublicState(body)) throw new LiveError("That server isn't a Joseph, OR town (no /api/state god view).");
+      // A malformed frame is rejected; `latest` (and the screen) keep the last valid one.
+      if (!looksLikePublicState(body)) throw new LiveError(first ? "That server isn't a Joseph, OR town (no /api/state god view)." : "Skipped a malformed town update from the server.");
       this.latest = frameFromPublicState(body, "live");
       this.onFrame(this.latest);
     } catch (err) {

@@ -618,13 +618,21 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     }
   }
   regulars.sort((x, y) => y.affinity - x.affinity || (x.citizenId < y.citizenId ? -1 : 1));
+  const bills = k.billsFor(b.id);
+  const open = bills.filter((x) => x.status === "open" || x.status === "overdue");
+  const openRefs = new Set(open.flatMap((x) => (x.refOrderId ? [x.refOrderId] : [])));
   return {
     ...base,
+    /** The sim day and ISO date this portal was built on (bill due days count from here). */
+    day: k.state.day,
+    date: k.date,
     staff: { ...base.staff, roster: b.employees.map((e) => ({ name: e.name, profession: e.profession, wage: e.hourlyWage, resident: e.citizen >= 0, owner: e.owner, hoursThisWeek: e.hoursThisWeek })) },
     pnlHistory: k.monthlyPnl(b.id),
     // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
-    receipts: visibleReceipts(b.receipts, k.billsFor(b.id).filter((x) => x.status === "open" || x.status === "overdue")).map(receiptView),
-    openBills: k.billsFor(b.id).filter((x) => x.status === "open" || x.status === "overdue").map((x) => ownerBillView(k, x)),
+    receipts: visibleReceipts(b.receipts, open).map(receiptView),
+    openBills: open.map((x) => ownerBillView(k, x)),
+    /** Orders an open bill cites that an earlier bill already paid: a second invoice for them is a duplicate. */
+    paidOrderIds: [...new Set(bills.filter((x) => x.status === "paid" && x.refOrderId && openRefs.has(x.refOrderId)).map((x) => x.refOrderId!))],
     receivablesList: k.state.receivables.filter((r) => r.businessId === b.id).map(ownerReceivableView),
     regularCustomers: regulars.slice(0, 10),
     reviews: b.reviews,
