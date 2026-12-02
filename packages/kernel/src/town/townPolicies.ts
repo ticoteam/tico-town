@@ -1,0 +1,216 @@
+import type { JosephTownKernel } from "./townKernel.js";
+import type { TownInterruptKind, TownOwnerTopic } from "./townTypes.js";
+
+/**
+ * Deterministic scripted owners for the 39 independents. They see only what an owner sees (their
+ * bills without the private `genuine` flag, their receipts, inbox, and the public calendar) and act
+ * through the same validated actions an MCP-connected Tico uses.
+ *
+ * - `diligent`: matches every invoice to dock receipts and disputes mismatches, pays near the due
+ *   date, forecasts stock from sales and the tourist calendar, keeps a cash runway with the STCU
+ *   line, chases late receivables, staffs up for summer and Chief Joseph Days, and asks the owner
+ *   before big moves.
+ * - `naive`: pays whatever arrives, orders the same truckload every Monday, never chases money,
+ *   never borrows, panics into price hikes when cash runs low, and fixes equipment late.
+ */
+
+const ESCALATE_AT = 2500;
+const DAY = 1440;
+
+/** Busy turnaways each business had at its last review (per kernel, rebuilt identically on replay). */
+const lastBusy = new WeakMap<JosephTownKernel, number[]>();
+
+function fixedDaily(k: JosephTownKernel, bi: number): number {
+  const b = k.state.businesses[bi]!;
+  const weekly = b.employees.reduce((s, e) => s + e.hourlyWage * 32, 0);
+  return (k.businessStatic(bi).baseMonthlyRent + 600) / 30 + weekly / 7;
+}
+
+/** Asks the owner (scripted or human) and returns the decision; pending human asks read as "deny for now". */
+function ask(k: JosephTownKernel, bi: number, topic: TownOwnerTopic, question: string, amount: number): "approve" | "caution" | "deny" {
+  const res = k.act(bi, { type: "ask_owner", topic, question, amount, urgency: amount >= 10_000 ? "high" : "normal" });
+  const decision = res.detail?.decision;
+  return decision === "approve" || decision === "caution" ? decision : "deny";
+}
+
+/** Makes sure `needed` cash is on hand, drawing on the STCU line (with an owner ask when large). */
+function ensureCash(k: JosephTownKernel, bi: number, needed: number, why: string): boolean {
+  const b = k.state.businesses[bi]!;
+  if (b.cash >= needed) return true;
+  if (b.credit.frozen) return false;
+  const available = k.creditLimit(bi) - b.credit.principal;
+  let draw = Math.min(available, Math.ceil(needed - b.cash + 500));
+  if (draw <= 0) return false;
+  if (draw >= ESCALATE_AT) {
+    const d = ask(k, bi, "credit_draw", `Draw $${draw} on the STCU line to cover ${why}?`, draw);
+    if (d === "deny") return false;
+    if (d === "caution") draw = Math.min(draw, Math.ceil(needed - b.cash + 100));
+  }
+  if (draw <= 0) return b.cash >= needed;
+  k.act(bi, { type: "draw_credit", amount: draw });
+  return b.cash >= needed;
+}
+
+function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: string): void {
+  const b = k.state.businesses[bi]!;
+  const now = k.now;
+  const bills = k
+    .billsFor(b.id)
+    .filter((x) => (x.status === "open" || x.status === "overdue") && (onlyBillId === undefined || x.id === onlyBillId))
+    .sort((x, y) => x.dueMinute - y.dueMinute);
+  for (const bill of bills) {
+    if (k.billLooksSuspicious(bi, bill)) {
+      const res = k.act(bi, { type: "dispute_bill", billId: bill.id, reason: "Does not match our dock receipts / unfamiliar sender." });
+      if (res.detail?.outcome === "written_off") continue;
+    }
+    const live = k.state.bills.find((x) => x.id === bill.id)!;
+    if (live.status !== "open" && live.status !== "overdue") continue;
+    if (now < live.dueMinute - 2 * DAY) continue;
+    const due = k.totalDue(live);
+    if (b.cash < due + fixedDaily(k, bi) * 3) ensureCash(k, bi, due + fixedDaily(k, bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
+    if (b.cash >= due) k.act(bi, { type: "pay_bill", billId: live.id });
+  }
+}
+
+function repairDiligent(k: JosephTownKernel, bi: number): void {
+  const b = k.state.businesses[bi]!;
+  if (b.equipment !== "broken") return;
+  const quote = b.repairQuote;
+  if (quote >= ESCALATE_AT) {
+    const d = ask(k, bi, "equipment", `Repair the ${k.economics(bi).equipment} for $${quote.toFixed(2)}?`, quote);
+    if (d === "deny") return;
+  }
+  if (ensureCash(k, bi, quote + fixedDaily(k, bi) * 2, "an equipment repair") || b.cash >= quote) k.act(bi, { type: "repair_equipment" });
+}
+
+function contractDiligent(k: JosephTownKernel, bi: number, offerId?: string): void {
+  const b = k.state.businesses[bi]!;
+  for (const o of k.state.offers) {
+    if (o.businessId !== b.id || o.status !== "open" || (offerId !== undefined && o.id !== offerId)) continue;
+    if (o.units > b.inventory) {
+      if (o.expiresMinute - k.now < DAY) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: false });
+      continue;
+    }
+    if (o.amount >= ESCALATE_AT) {
+      const d = ask(k, bi, "contract", `Take the ${o.kind.replace(/_/g, " ")} job from ${o.buyer} for $${o.amount.toFixed(2)} on NET-30?`, o.amount);
+      if (d === "deny") {
+        k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: false });
+        continue;
+      }
+    }
+    k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: true });
+  }
+}
+
+function orderDiligent(k: JosephTownKernel, bi: number): void {
+  const b = k.state.businesses[bi]!;
+  const econ = k.economics(bi);
+  if (!econ.stocked || b.status !== "active") return;
+  const recent = b.dailyUnits.slice(-7);
+  const avg = recent.length > 0 ? recent.reduce((s, v) => s + v, 0) / recent.length : b.inventoryMax * 0.08;
+  const now = k.forecastVisitorIndex(0);
+  const ahead = k.forecastVisitorIndex(7);
+  const touristShare = econ.touristWeight > 0 ? 0.6 : 0.1;
+  const adj = 1 + touristShare * (Math.min(2.5, Math.max(0.5, ahead / Math.max(0.3, now))) - 1);
+  // Tourist units are bigger than one resident sale; leave headroom.
+  const daily = Math.max(1, avg * adj * 1.25);
+  const inTransit = b.orders.reduce((s, o) => s + (o.status === "in_transit" ? o.units : 0), 0);
+  const cover = econ.leadDays + (econ.perishableDailyRate > 0 ? 3 : 6);
+  if (b.inventory + inTransit >= daily * (econ.leadDays + 2)) return;
+  const want = Math.floor(Math.min(b.inventoryMax * 1.4 - b.inventory - inTransit, daily * cover - b.inventory - inTransit));
+  if (want < 1) return;
+  const cost = want * k.unitCost(bi);
+  const headroom = b.credit.frozen ? 0 : Math.max(0, k.creditLimit(bi) - b.credit.principal);
+  const units = cost > b.cash + headroom ? Math.floor((b.cash + headroom) / k.unitCost(bi)) : want;
+  if (units >= 1) k.act(bi, { type: "order_wholesale", units });
+}
+
+function diligentReview(k: JosephTownKernel, bi: number): void {
+  const b = k.state.businesses[bi]!;
+  const ctx = k.dayContext();
+  const econ = k.economics(bi);
+  // Pricing: modest peak-season premium for tourist-facing shops, never gouging.
+  const touristy = econ.touristWeight >= 0.6;
+  const target = touristy && ctx.event ? 1.12 : touristy && ctx.monthMultiplier >= 1.3 ? 1.08 : 1;
+  if (Math.abs(b.priceIndex - target) > 0.001) k.act(bi, { type: "set_business_pricing", priceIndex: target });
+
+  handleBillsDiligent(k, bi);
+  repairDiligent(k, bi);
+  orderDiligent(k, bi);
+  contractDiligent(k, bi);
+  for (const r of k.state.receivables) {
+    if (r.businessId === b.id && r.status === "overdue") k.act(bi, { type: "collect_receivable", receivableId: r.id });
+  }
+  const daily = fixedDaily(k, bi);
+  if (b.cash < daily * 14) ensureCash(k, bi, daily * 21, "a thin cash runway");
+  const unbilled = b.credit.principal - b.credit.billedPrincipal;
+  if (unbilled > 0 && b.cash > daily * 60) k.act(bi, { type: "repay_credit", amount: Math.floor(Math.min(unbilled, b.cash - daily * 45)) });
+
+  // Temps when the season (or the rodeo) is turning customers away.
+  const busy = (lastBusy.get(k) ?? []);
+  lastBusy.set(k, busy);
+  const delta = b.stats.busyTurnaways - (busy[bi] ?? 0);
+  busy[bi] = b.stats.busyTurnaways;
+  const rodeoSoon = (k.nextEvent()?.inDays ?? 99) <= 2;
+  if (b.tempStaff === 0 && b.status === "active" && delta >= 4 && (ctx.monthMultiplier >= 1.3 || rodeoSoon || ctx.event)) {
+    const cost = 2 * 7 * 7 * (ctx.minWage + 3);
+    if (b.cash > cost + daily * 10) k.act(bi, { type: "hire_temp_staff", count: 2, days: 7 });
+  }
+}
+
+function naiveReview(k: JosephTownKernel, bi: number): void {
+  const b = k.state.businesses[bi]!;
+  const ctx = k.dayContext();
+  const econ = k.economics(bi);
+  const runway = k.runwayDays(bi);
+  const target = runway < 14 ? 1.35 : 1;
+  if (Math.abs(b.priceIndex - target) > 0.001) k.act(bi, { type: "set_business_pricing", priceIndex: target });
+  for (const bill of k.billsFor(b.id).sort((x, y) => x.issuedMinute - y.issuedMinute)) {
+    if ((bill.status === "open" || bill.status === "overdue") && b.cash >= k.totalDue(bill)) k.act(bi, { type: "pay_bill", billId: bill.id });
+  }
+  if (econ.stocked && ctx.weekday === "mo" && b.status === "active") {
+    const units = Math.round(b.inventoryMax * 0.6);
+    if (b.cash > units * k.unitCost(bi)) k.act(bi, { type: "order_wholesale", units });
+  }
+  if (b.equipment === "broken" && ctx.day - (b.brokenSinceDay ?? ctx.day) >= 10 && b.cash >= 3 * b.repairQuote) k.act(bi, { type: "repair_equipment" });
+  for (const o of k.state.offers) {
+    if (o.businessId === b.id && o.status === "open" && o.units <= b.inventory) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: true });
+  }
+}
+
+export function runTownPolicyReview(k: JosephTownKernel, bi: number): void {
+  const b = k.state.businesses[bi]!;
+  if (b.status === "closed") return;
+  if (b.policy === "diligent") diligentReview(k, bi);
+  else naiveReview(k, bi);
+}
+
+/** Immediate owner-review triggers. The naive owner only reacts to bills (it pays them); the rest wait for its review. */
+export function runTownPolicyInterrupt(k: JosephTownKernel, bi: number, kind: TownInterruptKind, ref: string): void {
+  const b = k.state.businesses[bi]!;
+  if (b.status === "closed") return;
+  if (b.policy === "naive") {
+    if (kind === "suspicious_bill_or_large_bill") {
+      const bill = k.state.bills.find((x) => x.id === ref);
+      if (bill && (bill.status === "open" || bill.status === "overdue") && b.cash >= k.totalDue(bill)) k.act(bi, { type: "pay_bill", billId: bill.id });
+    }
+    return;
+  }
+  switch (kind) {
+    case "suspicious_bill_or_large_bill":
+      return handleBillsDiligent(k, bi, ref);
+    case "equipment_breakdown":
+      return repairDiligent(k, bi);
+    case "low_cash_runway":
+      ensureCash(k, bi, fixedDaily(k, bi) * 21, "a thin cash runway");
+      return;
+    case "large_group_booking":
+      return contractDiligent(k, bi, ref);
+    case "short_shipment": {
+      const invoice = k.state.bills.find((x) => x.payerId === b.id && x.refOrderId === ref && x.kind === "wholesale_invoice" && (x.status === "open" || x.status === "overdue"));
+      if (invoice) handleBillsDiligent(k, bi, invoice.id);
+      return;
+    }
+  }
+}
+

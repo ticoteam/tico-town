@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --exclude '**/perf.test.ts' && vitest run src/__tests__/perf.test.ts"
+    "test": "vitest run --exclude '**/perf.test.ts' --exclude '**/josephTown.test.ts' && vitest run src/__tests__/perf.test.ts src/__tests__/josephTown.test.ts"
   },
   "devDependencies": {
     "vitest": "^3.2.0"
