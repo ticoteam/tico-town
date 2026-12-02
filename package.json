@@ -11,7 +11,8 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present typecheck",
     "test": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present test",
-    "bench": "pnpm --silent --filter @tico-town/kernel build 1>&2 && pnpm --silent --filter @tico-town/bench bench"
+    "bench": "pnpm --silent --filter @tico-town/kernel build 1>&2 && pnpm --silent --filter @tico-town/bench bench",
+    "import-town": "pnpm --filter @tico-town/kernel build && node scripts/import-town.mjs"
   },
   "devDependencies": {
     "typescript": "^5.8.0"

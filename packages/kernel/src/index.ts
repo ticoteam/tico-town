@@ -5,3 +5,4 @@ export * from "./agents.js";
 export * from "./mcp.js";
 export * from "./random.js";
 export * from "./market/index.js";
+export * from "./town/index.js";

@@ -83,3 +83,14 @@ The HTTP server has one MCP endpoint, `POST /mcp` (JSON-RPC 2.0). The `Authoriza
 ### Many Ticos on one EC2 box
 
 `deploy/ec2/` runs one shared Tico Town server and 3, 6, or 10 isolated Tico companies with Docker Compose, plus `update-tico.sh` to move every Tico to a new `ticoteam/tico` ref and re-run the same seed. See [`deploy/ec2/README.md`](deploy/ec2/README.md); the company template's integration page is [`examples/tico-town-company/integrations/tico-town.md`](examples/tico-town-company/integrations/tico-town.md).
+
+### Real-data Town Packs (Joseph, Oregon)
+
+`packages/kernel/data/towns/joseph-or.json` is an offline digital twin of Joseph, Oregon (2023-01-01 to 2026-11-30): real OpenStreetMap streets and business names, FEMA USA Structures footprints, Census ACS 2024 5-year demographics, Open-Meteo daily weather (Best Match model blend), and BLS/Oregon economic tables. `loadJosephOregonPack()` returns it synchronously in Node and in the browser; `validateTownPack()` checks its invariants; `TownRoadGraph` routes walkers and drivers along the real streets with A* and a route cache.
+
+```bash
+pnpm import-town --town joseph-or                     # refetch the public APIs and rewrite the pack
+pnpm import-town --town joseph-or --cache-dir .cache  # keep raw responses to re-run offline
+```
+
+`pnpm import-town -- --town joseph-or` (with pnpm's `--` separator) works the same way.
