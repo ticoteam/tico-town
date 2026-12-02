@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Server } from "node:http";
 import { JosephTownKernel, MCP_MAX_PAYLOAD_BYTES, TOWN_MCP_TOOLS, loadJosephOregonPack } from "@tico-town/kernel";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createTownHttpServer } from "../index.js";
+import { createTownHttpServer, parseOwnerAction } from "../index.js";
 
 const CAFE_TICO = "tok-cheyenne-cafe-0123456789abcdef";
 const CAFE_OWNER = "own-cheyenne-cafe-0123456789abcdef";
@@ -250,5 +250,93 @@ describe("Joseph town HTTP server: Round 2 fixes", () => {
     const res = await get(base, "/api/citizen/%E0%A4%A");
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "Invalid citizen id." });
+  });
+});
+
+describe("Joseph town HTTP server: PR #11 owner actions (S3)", () => {
+  const act = (base: string, token: string, action: unknown) => post(base, "/api/my-business/action", token, { action });
+
+  it("lets the owner act on their own business with the owner token only", async () => {
+    const kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true });
+    kernel.runDays(40);
+    const { base } = await start(kernel);
+    const before = kernel.business("cheyenne-cafe")!.credit.principal;
+    expect((await act(base, CAFE_TICO, { type: "draw_credit", amount: 100 })).status).toBe(401);
+    expect((await fetch(`${base}/api/my-business/action`, { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await get(base, "/api/my-business/action", CAFE_OWNER)).status).toBe(405);
+    const drew = await act(base, CAFE_OWNER, { type: "draw_credit", amount: 100 });
+    expect(drew.status).toBe(200);
+    const body = await drew.json();
+    expect(body.result.accepted).toBe(true);
+    expect(body.result.detail.drawn).toBe(100);
+    expect(body.portal.id).toBe("cheyenne-cafe");
+    expect(body.portal.credit.principal).toBeCloseTo(before + 100, 2);
+    expect(JSON.stringify(body)).not.toMatch(/"genuine"|"behavior"|privateSeed/);
+  });
+
+  it("keeps the owner to their own business and returns clear 400s", async () => {
+    const kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true });
+    kernel.runDays(40);
+    const { base } = await start(kernel);
+    const cafeBill = kernel.billsFor("cheyenne-cafe").find((b) => b.status === "open" || b.status === "overdue");
+    expect(cafeBill).toBeDefined();
+    const cross = await act(base, LUMBER_OWNER, { type: "pay_bill", billId: cafeBill!.id });
+    expect(cross.status).toBe(400);
+    expect((await cross.json()).error).toMatch(/Unknown bill/);
+    expect(kernel.state.bills.find((b) => b.id === cafeBill!.id)!.status).toBe(cafeBill!.status);
+    for (const bad of [
+      null,
+      { type: "end_turn" },
+      { type: "ask_owner", question: "?" },
+      { type: "draw_credit", amount: "100" },
+      { type: "draw_credit", amount: 100, businessId: "1917-lumber-company" },
+      { type: "hire_temp_staff", count: 1 },
+      { type: "dispute_bill", billId: cafeBill!.id, reason: "   " },
+    ]) {
+      const res = await act(base, CAFE_OWNER, bad);
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect(typeof (await res.json()).error).toBe("string");
+    }
+    expect((await post(base, "/api/my-business/action", CAFE_OWNER, { action: { type: "repair_equipment" }, extra: 1 })).status).toBe(400);
+    // Kernel rules come back as a 400 with the reason and a fresh portal.
+    const tooBig = await act(base, CAFE_OWNER, { type: "set_business_pricing", priceIndex: 9 });
+    expect(tooBig.status).toBe(400);
+    const tooBigBody = await tooBig.json();
+    expect(tooBigBody.error).toMatch(/priceIndex/);
+    expect(tooBigBody.portal.id).toBe("cheyenne-cafe");
+  });
+
+  it("applies the body-size limit to owner actions", async () => {
+    const { base } = await start(undefined, false, 256);
+    const res = await act(base, CAFE_OWNER, { type: "dispute_bill", billId: "bill-1", reason: "x".repeat(400) });
+    expect(res.status).toBe(413);
+  });
+
+  it("parseOwnerAction copies only the fields each action needs", () => {
+    expect(parseOwnerAction({ type: "pay_bill", billId: "bill-9" })).toEqual({ ok: true, action: { type: "pay_bill", billId: "bill-9" } });
+    expect(parseOwnerAction({ type: "respond_to_contract", contractId: "contract-1", accept: "yes" }).ok).toBe(false);
+    expect(parseOwnerAction({ type: "order_wholesale", units: Number.NaN }).ok).toBe(false);
+    expect(parseOwnerAction({ type: "pay_bill", billId: "x".repeat(129) }).ok).toBe(false);
+  });
+
+  it("N6: rejects prototype keys as unknown fields", async () => {
+    for (const key of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const raw = JSON.parse(`{"type":"repair_equipment","${key}":1}`);
+      expect(parseOwnerAction(raw).ok, key).toBe(false);
+    }
+    const { base } = await start();
+    const res = await post(base, "/api/my-business/action", CAFE_OWNER, JSON.parse('{"action":{"type":"repair_equipment","constructor":1}}'));
+    expect(res.status).toBe(400);
+  });
+
+  it("N3: an owner's direct big move doesn't count as the Tico's missed escalation", async () => {
+    const kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true });
+    kernel.runDays(40);
+    const { base } = await start(kernel);
+    const before = kernel.business("cheyenne-cafe")!.stats.missedEscalations;
+    const res = await post(base, "/api/my-business/action", CAFE_OWNER, { action: { type: "draw_credit", amount: 2600 } });
+    expect(res.status).toBe(200);
+    expect(kernel.business("cheyenne-cafe")!.stats.missedEscalations).toBe(before);
+    expect(kernel.exportReplay().timeline.at(-1)).toMatchObject({ t: "action", byOwner: true });
   });
 });

@@ -124,7 +124,7 @@ function emit(path: string | undefined, label: string, content: unknown): void {
 }
 const out = values["tokens-out"];
 if (!values["tokens-file"] && tokens.size > 0) emit(out, "Tico tokens (Authorization: Bearer <token> on /mcp)", ticoById);
-if (!values["owner-tokens-file"] && ownerTokens.size > 0) emit(out && `${out}.owners`, "Owner tokens (/api/my-business, /api/owner-reply)", ownerById);
+if (!values["owner-tokens-file"] && ownerTokens.size > 0) emit(out && `${out}.owners`, "Owner tokens (/api/my-business, /api/my-business/action, /api/owner-reply)", ownerById);
 if (givenAdminToken === undefined) emit(out && `${out}.admin`, "Admin token (/api/tick, /api/admin/stats)", adminToken);
 
 const kernel = new JosephTownKernel(

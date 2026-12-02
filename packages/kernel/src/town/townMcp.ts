@@ -296,6 +296,27 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
   };
 }
 
+/** Newest receipts shown to an owner or Tico by default. */
+export const OWNER_RECEIPT_WINDOW = 8;
+/**
+ * Most receipts `get_my_business` carries (newest first among the cited + newest set), so the MCP
+ * reply stays under its 16 KiB cap however many invoices are open. The owner portal has no cap.
+ */
+export const MCP_RECEIPT_CAP = 20;
+
+/**
+ * The receipts an owner needs to check open invoices: every receipt an unpaid bill cites (so a
+ * genuine invoice never looks receipt-less), plus the newest ones up to the window, oldest first.
+ */
+export function visibleReceipts<R extends { orderId: string }>(receipts: readonly R[], unpaid: ReadonlyArray<{ refOrderId?: string }>): R[] {
+  const cited = new Set<string>();
+  for (const bill of unpaid) if (bill.refOrderId) cited.add(bill.refOrderId);
+  const newest = new Set(receipts.slice(-OWNER_RECEIPT_WINDOW));
+  return receipts.filter((r) => newest.has(r) || cited.has(r.orderId));
+}
+
+const receiptView = (r: { orderId: string; orderedUnits: number; deliveredUnits: number; unitCost: number; day: number }) => ({ orderId: r.orderId, ordered: r.orderedUnits, delivered: r.deliveredUnits, unitCost: r.unitCost, day: r.day });
+
 export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
   const bi = bizIdx(k, businessId);
   const b = k.state.businesses[bi]!;
@@ -320,7 +341,9 @@ export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
     stock: econ.stocked ? { units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0 } : null,
     rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked } : undefined,
     incomingTrucks: b.orders.filter((o) => o.status === "in_transit").slice(0, 10).map((o) => ({ id: o.id, units: o.units, arriveDay: o.arriveDay, snowDelays: o.snowDelays })),
-    receipts: b.receipts.slice(-8).map((r) => ({ orderId: r.orderId, ordered: r.orderedUnits, delivered: r.deliveredUnits, unitCost: r.unitCost, day: r.day })),
+    receipts: visibleReceipts(b.receipts, unpaid).slice(-MCP_RECEIPT_CAP).map(receiptView),
+    /** Every receipt on file (the list above is the newest few plus all an unpaid bill cites). */
+    receiptsTotal: b.receipts.length,
     equipment: { name: econ.equipment, state: b.equipment, ...(b.equipment === "broken" ? { repairQuote: b.repairQuote, sinceDay: b.brokenSinceDay } : {}) },
     staff: {
       count: b.employees.length,
@@ -599,6 +622,8 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     ...base,
     staff: { ...base.staff, roster: b.employees.map((e) => ({ name: e.name, profession: e.profession, wage: e.hourlyWage, resident: e.citizen >= 0, owner: e.owner, hoursThisWeek: e.hoursThisWeek })) },
     pnlHistory: k.monthlyPnl(b.id),
+    // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
+    receipts: visibleReceipts(b.receipts, k.billsFor(b.id).filter((x) => x.status === "open" || x.status === "overdue")).map(receiptView),
     openBills: k.billsFor(b.id).filter((x) => x.status === "open" || x.status === "overdue").map((x) => ownerBillView(k, x)),
     receivablesList: k.state.receivables.filter((r) => r.businessId === b.id).map(ownerReceivableView),
     regularCustomers: regulars.slice(0, 10),

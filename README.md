@@ -118,6 +118,7 @@ node packages/mcp-server/dist/httpCli.js --town joseph-or --mcp-businesses cheye
 | `POST /mcp` | Tico token | `get_town_status`, `get_my_business`, `set_business_pricing`, `order_wholesale`, `list_bills`, `pay_bill`, `dispute_bill`, `get_inbox`, `draw_credit`, `repay_credit`, `list_receivables`, `collect_receivable`, `respond_to_contract`, `hire_temp_staff`, `repair_equipment`, `ask_owner`, `end_turn`. Each token is bound to one business. Lists use keyset paging, and every reply is ≤ 16 KiB. |
 | `GET /api/state`, `GET /api/citizen/:id` | none | Public god view: weather, KPIs, 39 business cards, citizen positions, movers. It never includes the private seed, bill truth or buyer behavior. |
 | `GET /api/my-business`, `POST /api/owner-reply` | owner token | Owner portal, plus `{ askId, decision: approve \| caution \| deny, note }`. Without `--human-owner`, a scripted owner answers at once. |
+| `POST /api/my-business/action` | owner token | The owner acts directly on their own business: `{ action: { type, ... } }` for `pay_bill`, `dispute_bill`, `collect_receivable`, `draw_credit`, `repay_credit`, `set_business_pricing`, `order_wholesale`, `hire_temp_staff`, `repair_equipment`, `respond_to_contract`. Returns `{ result, portal }`, or 400 with `{ error }`. |
 | `POST /api/tick`, `GET /api/admin/stats` | admin token | `{ minutes \| days, waitForBarrier?, timeoutMs? }` |
 
 Any business can be hot-swapped between MCP control and the scripted `diligent` / `naive` baselines with `kernel.setController(id, "mcp" | "scripted", policy?)`.

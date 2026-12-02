@@ -1,0 +1,550 @@
+// @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { JosephTownKernel, buildOwnerPortal, buildTownPublicState, loadJosephOregonPack } from "@tico-town/kernel";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { businessInspector, replayCitizenCard } from "../cards.js";
+import { initJoseph } from "../app.js";
+import { clock12 } from "../dom.js";
+import { initGodView } from "../godView.js";
+import { CanvasSurface, type MapSurface } from "../mapView.js";
+import { initMyBusiness } from "../myBusiness.js";
+import { TownOverlay } from "../overlay.js";
+import { buildTownGeo, type TownGeo } from "../townGeo.js";
+import { LiveTown, LocalTown, frameFromPublicState } from "../townSource.js";
+
+/** PR #11 Round 1 review: DOM-level regressions (S1–S3, S5–S7, S9–S12, V1) against the real index.html. */
+
+const pack = loadJosephOregonPack();
+const geo: TownGeo = buildTownGeo(pack);
+// Stylesheets and scripts are left out: the tests drive the modules directly, with no page server.
+const HTML = readFileSync(resolve(__dirname, "../../../index.html"), "utf8").replace(/<link\b[^>]*>/gi, "").replace(/<script\b[\s\S]*?<\/script>/gi, "");
+const CAFE = "cheyenne-cafe";
+const OWNER = "own-cheyenne-cafe-0123456789abcdef";
+
+/** A 2D context that accepts every call (happy-dom has no canvas backend). */
+function fakeContext(): CanvasRenderingContext2D {
+  const target: Record<string | symbol, unknown> = {};
+  return new Proxy(target, {
+    get(t, prop) {
+      if (prop in t) return t[prop];
+      if (prop === "measureText") return () => ({ width: 10 });
+      if (prop === "createRadialGradient" || prop === "createLinearGradient") return () => ({ addColorStop: () => undefined });
+      if (prop === "getImageData") return () => ({ data: new Uint8ClampedArray(4) });
+      return () => undefined;
+    },
+    set(t, prop, v) {
+      t[prop] = v;
+      return true;
+    },
+  }) as unknown as CanvasRenderingContext2D;
+}
+
+beforeAll(() => {
+  // No WebGL here, so the canvas renderer is used.
+  HTMLCanvasElement.prototype.getContext = function (kind: string) {
+    return kind === "2d" ? fakeContext() : null;
+  } as typeof HTMLCanvasElement.prototype.getContext;
+  if (!("ResizeObserver" in globalThis)) {
+    (globalThis as Record<string, unknown>).ResizeObserver = class {
+      observe(): void {}
+      disconnect(): void {}
+      unobserve(): void {}
+    };
+  }
+});
+
+function loadPage(): void {
+  const doc = new DOMParser().parseFromString(HTML, "text/html");
+  document.body.replaceChildren(...[...doc.body.childNodes].map((n) => document.importNode(n, true)));
+}
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, ms = 3000): Promise<void> {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out waiting");
+    await tick(5);
+  }
+}
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const type = (el: HTMLInputElement, value: string) => {
+  el.value = value;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+/** A fake owner server: portal + public state from a real kernel, with an optional hold on requests. */
+function fakeServer(k: JosephTownKernel) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  let hold: ((url: string) => boolean) | null = null;
+  const fetchMock = vi.fn((url: string, init: RequestInit = {}) => {
+    calls.push({ url, init });
+    const signal = init.signal;
+    const answer = (): Response => {
+      const path = new URL(url).pathname;
+      if (path === "/api/my-business") return json(buildOwnerPortal(k, CAFE));
+      if (path === "/api/state") return json(buildTownPublicState(k));
+      if (path === "/api/my-business/action") {
+        const { action } = JSON.parse(String(init.body));
+        const result = k.applyAction(CAFE, action);
+        return json(result.accepted ? { result, portal: buildOwnerPortal(k, CAFE) } : { error: result.reason, result }, result.accepted ? 200 : 400);
+      }
+      if (path.startsWith("/api/citizen/")) return json({ id: "c-0001", name: "Late Profile" });
+      return json({ error: "Not found." }, 404);
+    };
+    if (hold?.(url)) {
+      return new Promise<Response>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        // Never resolves unless aborted (a slow server).
+        void resolve;
+      });
+    }
+    return Promise.resolve(answer());
+  });
+  return {
+    calls,
+    fetchMock,
+    holdWhen(fn: ((url: string) => boolean) | null) {
+      hold = fn;
+    },
+  };
+}
+
+let town: LocalTown;
+beforeEach(() => {
+  loadPage();
+  town = new LocalTown();
+  town.kernel.stepMinutes(600);
+  town.publish();
+});
+afterEach(() => {
+  town.pause();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function mountBusiness() {
+  const biz = initMyBusiness(town, geo, { placeName: (b) => b ?? "home", defaultServer: () => null });
+  biz.open(CAFE);
+  biz.show();
+  return biz;
+}
+
+async function connectOwner(biz: ReturnType<typeof mountBusiness>) {
+  $("bz-mode-live").click();
+  type($<HTMLInputElement>("bz-server"), "http://localhost:8787");
+  type($<HTMLInputElement>("bz-token"), OWNER);
+  $("bz-connect").click();
+  await until(() => $("bz-connect").textContent === "Disconnect");
+  return biz;
+}
+
+describe("S1: the owner token never follows a server change", () => {
+  it("clears the token when the server origin changes, and on Disconnect", async () => {
+    const srv = fakeServer(new JosephTownKernel({ seed: 3, humanOwner: true }, pack));
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const biz = mountBusiness();
+    $("bz-mode-live").click();
+    const server = $<HTMLInputElement>("bz-server");
+    const token = $<HTMLInputElement>("bz-token");
+    type(server, "http://localhost:8787");
+    type(token, OWNER);
+    type(server, "http://localhost:8787/town");
+    expect(token.value).toBe(OWNER);
+    type(server, "https://evil.example.com");
+    expect(token.value).toBe("");
+    // Remote plain http is refused before anything is sent.
+    type(server, "http://evil.example.com");
+    type(token, OWNER);
+    $("bz-connect").click();
+    expect($("bz-status").textContent).toMatch(/https/);
+    expect(srv.calls).toHaveLength(0);
+    type(server, "http://localhost:8787");
+    type(token, OWNER);
+    await connectOwner(biz);
+    expect(srv.calls.every((c) => c.url.startsWith("http://localhost:8787/"))).toBe(true);
+    $("bz-connect").click();
+    expect(token.value).toBe("");
+  });
+
+  it("doesn't swap the server out from under a typed token when Live Token mode opens", () => {
+    const biz = initMyBusiness(town, geo, { placeName: (b) => b ?? "home", defaultServer: () => "https://god.example.com" });
+    biz.show();
+    type($<HTMLInputElement>("bz-token"), OWNER);
+    $("bz-mode-live").click();
+    expect($<HTMLInputElement>("bz-server").value).toBe("http://localhost:8787");
+  });
+});
+
+describe("S2: Disconnect wipes private data and drops late answers", () => {
+  it("clears every panel, aborts in-flight requests, and ignores a late profile", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const biz = await connectOwner(mountBusiness());
+    expect($("bz-fin").textContent).toMatch(/Cash on hand/);
+    expect($("bz-name").textContent).toBe("Cheyenne Cafe");
+    // A slow citizen lookup is in flight when the owner disconnects.
+    srv.holdWhen((u) => u.includes("/api/citizen/"));
+    const regular = $("bz-regulars").querySelector("button");
+    const review = $("bz-reviews").querySelector("button");
+    const link = (regular ?? review) as HTMLButtonElement | null;
+    if (link) link.click();
+    $("bz-connect").click();
+    const held = srv.calls.filter((c) => c.url.includes("/api/citizen/"));
+    for (const c of held) expect(c.init.signal?.aborted).toBe(true);
+    await tick(10);
+    for (const id of ["bz-fin", "bz-asks", "bz-notices", "bz-bills", "bz-ar", "bz-ops-info", "bz-staff", "bz-regulars", "bz-reviews"]) expect($(id).textContent, id).toBe("");
+    expect($("bz-drawer").hidden).toBe(true);
+    expect($("bz-name").textContent).not.toBe("Cheyenne Cafe");
+    expect(biz).toBeDefined();
+  });
+
+  it("drops a portal poll that answers after Disconnect", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    mountBusiness();
+    $("bz-mode-live").click();
+    type($<HTMLInputElement>("bz-server"), "http://localhost:8787");
+    type($<HTMLInputElement>("bz-token"), OWNER);
+    srv.holdWhen((u) => u.endsWith("/api/my-business"));
+    $("bz-connect").click();
+    // Enter while connecting doesn't start a second connection.
+    $("bz-token").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(srv.calls.filter((c) => c.url.endsWith("/api/my-business"))).toHaveLength(1);
+    $("bz-mode-local").click();
+    await tick(10);
+    expect(srv.calls[0]!.init.signal?.aborted).toBe(true);
+    expect($("bz-connect").textContent).toBe("Connect");
+  });
+});
+
+describe("S3: owner actions work in Live Token mode", () => {
+  it("posts to /api/my-business/action and shows the applied result", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.runDays(40);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    await connectOwner(mountBusiness());
+    const draw = $<HTMLButtonElement>("bz-draw");
+    expect(draw.disabled).toBe(false);
+    type($<HTMLInputElement>("bz-credit-amt"), "150");
+    const before = k.business(CAFE)!.credit.principal;
+    draw.click();
+    await until(() => /Drew/.test($("bz-ops-result").textContent ?? ""));
+    const sent = srv.calls.find((c) => c.url.endsWith("/api/my-business/action"))!;
+    expect(JSON.parse(String(sent.init.body))).toEqual({ action: { type: "draw_credit", amount: 150 } });
+    expect((sent.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${OWNER}`);
+    expect(k.business(CAFE)!.credit.principal).toBeCloseTo(before + 150, 2);
+    expect($("bz-ops-result").textContent).toBe("Drew $150.00 from STCU.");
+    // A kernel rejection comes back as the server's reason.
+    const pay = $("bz-bills").querySelector<HTMLButtonElement>("button.ok");
+    expect(pay?.disabled).toBe(false);
+  });
+});
+
+describe("S11: inputs are validated and suspended businesses can't borrow, hire or order", () => {
+  it("refuses a fractional draw without sending it", () => {
+    mountBusiness();
+    const before = town.kernel.business(CAFE)!.credit.principal;
+    type($<HTMLInputElement>("bz-credit-amt"), "2000.5");
+    $("bz-draw").click();
+    expect($("bz-ops-result").textContent).toMatch(/whole number/);
+    expect($("bz-credit-amt").getAttribute("aria-invalid")).toBe("true");
+    expect(town.kernel.business(CAFE)!.credit.principal).toBe(before);
+  });
+
+  it("disables Draw, Hire and Restock while suspended (Repay stays)", () => {
+    mountBusiness();
+    town.kernel.business(CAFE)!.status = "suspended";
+    town.publish();
+    expect($<HTMLButtonElement>("bz-draw").disabled).toBe(true);
+    expect($<HTMLButtonElement>("bz-hire").disabled).toBe(true);
+    expect($<HTMLButtonElement>("bz-order").disabled).toBe(true);
+    expect($<HTMLButtonElement>("bz-repay").disabled).toBe(false);
+  });
+});
+
+describe("V1 + S10 + S12: the mini-map", () => {
+  it("jumps straight to the newly selected business", async () => {
+    const biz = mountBusiness();
+    await until(() => biz.surface() !== null);
+    const s = biz.surface()!;
+    const jump = vi.spyOn(s, "jumpTo");
+    const fly = vi.spyOn(s, "flyTo");
+    const select = $<HTMLSelectElement>("bz-select");
+    select.value = "arrowhead-chocolates";
+    select.dispatchEvent(new Event("change"));
+    const st = geo.businessById.get("arrowhead-chocolates")!;
+    expect(jump).toHaveBeenCalledWith([st.lon, st.lat], 17.8);
+    expect(fly).not.toHaveBeenCalled();
+  });
+
+  it("rebinds map clicks on the canvas that replaces a lost WebGL map", async () => {
+    const biz = mountBusiness();
+    await until(() => biz.surface() !== null);
+    const first = biz.surface();
+    const onClick = vi.spyOn(CanvasSurface.prototype, "onClick");
+    await biz.remountCanvas();
+    const next = biz.surface()!;
+    expect(next).not.toBe(first);
+    expect(onClick.mock.contexts).toContain(next);
+    expect(biz.overlay()!.canvas.parentElement).toBe(next.container);
+  });
+
+  it("stops the overlay loop when hidden and restarts it when shown", async () => {
+    const biz = mountBusiness();
+    await until(() => biz.overlay() !== null);
+    expect(biz.overlay()!.running).toBe(true);
+    biz.hide();
+    expect(biz.overlay()!.running).toBe(false);
+    biz.show();
+    expect(biz.overlay()!.running).toBe(true);
+  });
+});
+
+describe("God View", () => {
+  function mountGod() {
+    return initGodView(town, geo, { openMyBusiness: () => undefined, placeName: (b) => b ?? "home" });
+  }
+
+  it("S5: a double Enter starts one connection, and Disconnect stops its poller", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const start = vi.spyOn(LiveTown.prototype, "start");
+    const stop = vi.spyOn(LiveTown.prototype, "stop");
+    mountGod();
+    const input = $<HTMLInputElement>("god-server");
+    input.value = "http://localhost:8787";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await until(() => $("god-connect").textContent === "Disconnect");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(srv.calls.filter((c) => c.url.endsWith("/api/state"))).toHaveLength(1);
+    const client = start.mock.contexts[0] as LiveTown;
+    $("god-connect").click();
+    expect(stop.mock.contexts).toContain(client);
+    expect(client.isStopped).toBe(true);
+  });
+
+  it("S7: Disconnect returns to Live even if the replay was scrubbed before connecting", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    mountGod();
+    for (let i = 0; i < 4; i++) town.advance(30);
+    const scrub = $<HTMLInputElement>("god-scrub");
+    scrub.value = "0";
+    scrub.dispatchEvent(new Event("input"));
+    expect($("god-scrub-label").textContent).not.toBe("Live");
+    $<HTMLInputElement>("god-server").value = "http://localhost:8787";
+    $("god-connect").click();
+    await until(() => $("god-connect").textContent === "Disconnect");
+    $("god-connect").click();
+    town.pause();
+    expect($("god-scrub-label").textContent).toBe("Live");
+    town.advance(30);
+    // Ticks render again instead of freezing on the old scrub position.
+    expect($("god-time").textContent).toBe(clock12(town.latest!.minuteOfDay));
+    expect(Number(scrub.value)).toBe(town.frames.length - 1);
+  });
+
+  it("S10: one ResizeObserver for the God View map, however often it remounts", async () => {
+    const created: unknown[] = [];
+    const Base = globalThis.ResizeObserver;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class extends Base {
+        constructor(cb: ResizeObserverCallback) {
+          super(cb);
+          created.push(this);
+        }
+      },
+    );
+    const god = mountGod();
+    await god.remountCanvas();
+    await god.remountCanvas();
+    expect(created).toHaveLength(1);
+  });
+
+  it("S6: a scrubbed business inspector shows only that frame's snapshot", () => {
+    const frame = frameFromPublicState(buildTownPublicState(town.kernel), "local", new Map([[CAFE, { cash: 1234 }]]));
+    const fb = frame.businesses.find((b) => b.id === CAFE)!;
+    const card = businessInspector(fb, geo.businessById.get(CAFE), frame.date, town.portal(CAFE), {}, undefined, { label: "Jul 27 · 10:00" });
+    expect(card.textContent).toContain("$1,234");
+    expect(card.textContent).toContain("Replay · Jul 27 · 10:00");
+    expect(card.textContent).not.toMatch(/STCU credit|Unpaid bills|Regulars/);
+    const live = businessInspector(fb, geo.businessById.get(CAFE), frame.date, town.portal(CAFE), {});
+    expect(live.textContent).toMatch(/STCU credit/);
+    const person = replayCitizenCard({ id: "c-0001", name: "Ada Lovelace" }, "dining", "Jul 27 · 10:00");
+    expect(person.textContent).toContain("Dining");
+    expect(person.textContent).not.toMatch(/Household cash|Home/);
+  });
+});
+
+describe("S9 + S12: overlay", () => {
+  function fakeSurface(pick: MapSurface["pick"]): MapSurface {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    return {
+      kind: "canvas",
+      container,
+      project: () => [-9999, -9999],
+      unproject: () => [0, 0],
+      zoom: () => 17,
+      pitch: () => 50,
+      bearing: () => 0,
+      setPitch: () => undefined,
+      flyTo: () => undefined,
+      jumpTo: () => undefined,
+      pick,
+      onMove: () => undefined,
+      onClick: () => undefined,
+      setPlaces: () => undefined,
+      setOnlineBasemap: async () => false,
+      resize: () => undefined,
+      destroy: () => undefined,
+    };
+  }
+
+  it("selects the business whose roof is drawn under the pointer", () => {
+    const place = geo.places.find((p) => p.businessIds[0] === CAFE)!;
+    const overlay = new TownOverlay(fakeSurface(() => ({ place: place.buildingId })), geo, { streetLabels: false, businessLabels: false, weatherFx: false });
+    expect(overlay.hitTest(10, 10)).toEqual({ type: "business", id: CAFE });
+    overlay.destroy();
+  });
+
+  it("doesn't select the place behind a house that covers it", () => {
+    const overlay = new TownOverlay(fakeSurface(() => ({ place: null })), geo, { streetLabels: false, businessLabels: false, weatherFx: false });
+    expect(overlay.hitTest(10, 10)).toBeNull();
+    overlay.destroy();
+  });
+
+  it("pauses and resumes its animation loop", () => {
+    const overlay = new TownOverlay(fakeSurface(() => null), geo, { streetLabels: false, businessLabels: false, weatherFx: false });
+    expect(overlay.running).toBe(true);
+    overlay.pause();
+    expect(overlay.running).toBe(false);
+    overlay.resume();
+    expect(overlay.running).toBe(true);
+    overlay.destroy();
+    expect(overlay.running).toBe(false);
+  });
+});
+
+// ------------------------------------------------------------------ Round 2 (N4, N5, N7)
+
+/** Captures the click handler each CanvasSurface registers, newest last. */
+function captureClicks() {
+  const handlers: Array<(x: number, y: number) => void> = [];
+  const orig = CanvasSurface.prototype.onClick;
+  vi.spyOn(CanvasSurface.prototype, "onClick").mockImplementation(function (this: CanvasSurface, cb) {
+    handlers.push(cb);
+    return orig.call(this, cb);
+  });
+  return handlers;
+}
+
+describe("N4: Live Token mode stays on the token's business", () => {
+  it("ignores a building click on the mini-map instead of dropping the live session", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const clicks = captureClicks();
+    const biz = mountBusiness();
+    await until(() => biz.overlay() !== null);
+    await connectOwner(biz);
+    vi.spyOn(biz.overlay()!, "hitTest").mockReturnValue({ type: "business", id: "arrowhead-chocolates" });
+    clicks.at(-1)!(10, 10);
+    expect(biz.isLive()).toBe(true);
+    expect($("bz-connect").textContent).toBe("Disconnect");
+    expect($<HTMLInputElement>("bz-token").value).toBe(OWNER);
+    expect($("bz-status").textContent).toMatch(/only the business your token is for/);
+  });
+
+  it("doesn't switch back to local when boot finishes after the owner went live", async () => {
+    history.replaceState(null, "", "/?start=2023-01-02&paused=1");
+    const app = initJoseph();
+    app.setMode("business");
+    $("bz-mode-live").click();
+    await until(() => ($("god-time").textContent ?? "") !== "" && $<HTMLElement>("god-loading").hidden, 20_000);
+    await tick(20);
+    expect($("bz-mode-live").getAttribute("aria-checked")).toBe("true");
+    expect($("bz-local-ctl").hidden).toBe(true);
+    history.replaceState(null, "", "/");
+  }, 30_000);
+});
+
+describe("N5: God View live edges", () => {
+  function mountGod() {
+    return initGodView(town, geo, { openMyBusiness: () => undefined, placeName: (b) => b ?? "home" });
+  }
+
+  it("shows Live on the scrubber as soon as the first live frame renders", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    vi.stubGlobal("fetch", fakeServer(k).fetchMock);
+    mountGod();
+    for (let i = 0; i < 4; i++) town.advance(30);
+    const scrub = $<HTMLInputElement>("god-scrub");
+    scrub.value = "0";
+    scrub.dispatchEvent(new Event("input"));
+    expect($("god-scrub-label").textContent).not.toBe("Live");
+    $<HTMLInputElement>("god-server").value = "http://localhost:8787";
+    $("god-connect").click();
+    await until(() => $("god-connect").textContent === "Disconnect");
+    expect($("god-scrub-label").textContent).toBe("Live");
+    $("god-connect").click();
+    town.pause();
+  });
+
+  it("keeps 'Local simulation' when Disconnect cancels a citizen lookup", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const clicks = captureClicks();
+    mountGod();
+    await until(() => clicks.length > 0);
+    $<HTMLInputElement>("god-server").value = "http://localhost:8787";
+    $("god-connect").click();
+    await until(() => $("god-connect").textContent === "Disconnect");
+    srv.holdWhen((u) => u.includes("/api/citizen/"));
+    vi.spyOn(TownOverlay.prototype, "hitTest").mockReturnValue({ type: "citizen", idx: 0 });
+    clicks.at(-1)!(10, 10);
+    expect(srv.calls.some((c) => c.url.includes("/api/citizen/"))).toBe(true);
+    $("god-connect").click();
+    town.pause();
+    await tick(20);
+    expect($("god-status").textContent).toBe("Local simulation");
+  });
+});
+
+describe("N7: closed businesses and concurrent remounts", () => {
+  it("disables Pay, Dispute and Decline once the business is closed", () => {
+    town.kernel.runDays(35);
+    const biz = mountBusiness();
+    const b = town.kernel.business(CAFE)!;
+    town.kernel.state.offers.push({ id: "contract-n7", businessId: CAFE, kind: "catering", buyer: "Wallowa Lake Lodge", amount: 900, units: 1, offeredMinute: town.kernel.now, expiresMinute: town.kernel.now + 3 * 1440, status: "open", behavior: "on_time" });
+    town.publish();
+    const buttons = () => [...$("bz-bills").querySelectorAll("button"), ...$("bz-offers").querySelectorAll("button.deny"), ...$("bz-ar").querySelectorAll("button")] as HTMLButtonElement[];
+    expect($("bz-bills").querySelectorAll("button").length).toBeGreaterThan(0);
+    expect(buttons().some((x) => !x.disabled)).toBe(true);
+    b.status = "closed";
+    town.publish();
+    expect(buttons().length).toBeGreaterThan(0);
+    for (const x of buttons()) expect(x.disabled, x.textContent ?? "").toBe(true);
+    expect(biz).toBeDefined();
+  });
+
+  it("keeps only the newest of two overlapping canvas remounts, paused while hidden", async () => {
+    const biz = mountBusiness();
+    await until(() => biz.surface() !== null);
+    biz.hide();
+    await Promise.all([biz.remountCanvas(), biz.remountCanvas()]);
+    expect($("bz-map").querySelectorAll("canvas.jv-canvas-surface")).toHaveLength(1);
+    expect(biz.overlay()!.running).toBe(false);
+  });
+});

@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tico Town</title>
+    <title>Tico Town · Joseph, OR</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/joseph/joseph.css" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
@@ -13,12 +15,192 @@
         <strong>Tico Town</strong>
       </div>
       <nav class="tabs" role="tablist" aria-label="Mode">
-        <button role="tab" id="tab-market" aria-controls="market-mode" aria-selected="true">Tico Town Market</button>
+        <button role="tab" id="tab-god" aria-controls="god-mode" aria-selected="true">Joseph, OR — God View</button>
+        <button role="tab" id="tab-biz" aria-controls="biz-mode" aria-selected="false">My Business</button>
+        <button role="tab" id="tab-market" aria-controls="market-mode" aria-selected="false">Tico Town Market</button>
         <button role="tab" id="tab-garage" aria-controls="garage-mode" aria-selected="false">Garage Sandbox</button>
       </nav>
     </header>
 
-    <main id="market-mode" class="layout" role="tabpanel" aria-labelledby="tab-market">
+    <main id="god-mode" class="jv" role="tabpanel" aria-labelledby="tab-god">
+      <section class="jv-stage">
+        <div id="god-map" class="jv-map" aria-label="Map of Joseph, Oregon: click a resident or a business to inspect it"></div>
+
+        <div class="jv-hud" aria-live="polite">
+          <div class="jv-hud-main">
+            <span id="god-time" class="jv-time">—</span>
+            <span id="god-date" class="jv-date">Loading Joseph, Oregon…</span>
+          </div>
+          <div id="god-banner" class="jv-banner"></div>
+        </div>
+
+        <div class="jv-mapctl" role="group" aria-label="Map controls">
+          <button id="god-pitch" type="button" title="Toggle 2.5D tilt / top-down">2.5D</button>
+          <button id="god-recenter" type="button" title="Recenter on downtown Joseph">Recenter</button>
+          <button id="god-basemap" type="button" title="Optional OpenFreeMap dark basemap (needs network)">Basemap: Offline</button>
+          <span id="god-renderer" class="jv-renderer">—</span>
+        </div>
+
+        <div id="god-legend" class="jv-legend"></div>
+
+        <div class="jv-timeline">
+          <div class="jv-tl-row">
+            <button id="god-play" class="primary jv-play" type="button">Pause</button>
+            <div id="god-speeds" class="jv-seg" role="radiogroup" aria-label="Speed"></div>
+            <span class="jv-sep"></span>
+            <button id="god-jump-cjd" type="button">Jump to Chief Joseph Days</button>
+            <button id="god-jump-freeze" type="button">Jump to Jan Freeze</button>
+          </div>
+          <div class="jv-tl-row">
+            <label for="god-scrub" class="jv-scrub-label">Replay</label>
+            <input id="god-scrub" type="range" min="0" max="0" value="0" />
+            <span id="god-scrub-label" class="jv-scrub-val">Live</span>
+            <span class="jv-sep"></span>
+            <label class="jv-server">
+              <span>Watch Live Server</span>
+              <input id="god-server" type="url" value="http://localhost:8787" spellcheck="false" aria-label="Live server URL" />
+            </label>
+            <button id="god-connect" type="button">Connect</button>
+            <span id="god-status" class="jv-status" role="status">Local simulation</span>
+          </div>
+        </div>
+
+        <div id="god-loading" class="jv-loading">
+          <div class="jv-loading-card">
+            <strong>Joseph, Oregon</strong>
+            <span id="god-loading-label">Simulating 1,054 residents…</span>
+            <div class="jv-progress"><div id="god-loading-bar"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="jv-side">
+        <section class="jv-kpis" id="god-kpis" aria-label="Town telemetry"></section>
+        <section id="god-inspector" class="jv-inspector"></section>
+        <section class="jv-dir">
+          <div class="jv-dir-head">
+            <h2>Businesses</h2>
+            <span id="god-dir-count" class="muted"></span>
+          </div>
+          <div class="jv-dir-tools">
+            <input id="god-search" type="search" placeholder="Search 39 independents…" aria-label="Search businesses" />
+            <select id="god-filter" aria-label="Filter">
+              <option value="all">All</option>
+              <option value="open">Open</option>
+              <option value="busy">Busy</option>
+              <option value="stressed">Stressed</option>
+              <option value="after_hours">Closed tonight</option>
+              <option value="closed">Closed for good</option>
+            </select>
+            <select id="god-sort" aria-label="Sort">
+              <option value="profit">Profit</option>
+              <option value="cash">Cash</option>
+              <option value="customers">Customers</option>
+              <option value="status">Status</option>
+              <option value="name">Name</option>
+            </select>
+          </div>
+          <ul id="god-dir" class="jv-dir-list"></ul>
+        </section>
+      </aside>
+    </main>
+
+    <main id="biz-mode" class="bz" role="tabpanel" aria-labelledby="tab-biz" hidden>
+      <header class="bz-head">
+        <div class="bz-title">
+          <h1 id="bz-name">My Business</h1>
+          <p id="bz-meta" class="muted"></p>
+          <div id="bz-badges" class="jv-badges"></div>
+        </div>
+        <div class="bz-source">
+          <div class="jv-seg" role="radiogroup" aria-label="Owner mode">
+            <button id="bz-mode-local" type="button" role="radio" aria-checked="true">Local Owner</button>
+            <button id="bz-mode-live" type="button" role="radio" aria-checked="false">Live Token</button>
+          </div>
+          <div id="bz-local-ctl" class="bz-ctl">
+            <select id="bz-select" aria-label="Business"></select>
+          </div>
+          <div id="bz-live-ctl" class="bz-ctl" hidden>
+            <input id="bz-server" type="url" value="http://localhost:8787" spellcheck="false" aria-label="Server URL" />
+            <input id="bz-token" type="password" placeholder="Owner bearer token" autocomplete="off" aria-label="Owner bearer token" />
+            <button id="bz-connect" type="button" class="primary">Connect</button>
+          </div>
+          <span id="bz-status" class="jv-status" role="status"></span>
+        </div>
+      </header>
+
+      <div class="bz-grid">
+        <section class="bz-card bz-mapcard">
+          <div class="bz-card-head"><h2>Your block</h2><span id="bz-map-note" class="muted small"></span></div>
+          <div id="bz-map" class="bz-map" aria-label="Mini-map of your block"></div>
+        </section>
+
+        <section class="bz-card bz-fin">
+          <div class="bz-card-head"><h2>Financials &amp; cash runway</h2></div>
+          <div id="bz-fin"></div>
+          <div class="bz-credit-actions">
+            <input id="bz-credit-amt" type="number" min="1" max="250000" step="1" value="2000" aria-label="Credit amount" />
+            <button id="bz-draw" type="button">Draw Credit</button>
+            <button id="bz-repay" type="button">Repay Credit</button>
+          </div>
+        </section>
+
+        <section class="bz-card bz-inbox">
+          <div class="bz-card-head"><h2>Inbox &amp; owner asks</h2><span id="bz-ask-count" class="muted small"></span></div>
+          <div id="bz-asks"></div>
+          <ul id="bz-notices" class="bz-notices"></ul>
+        </section>
+
+        <section class="bz-card bz-bills">
+          <div class="bz-card-head"><h2>Bills &amp; fraud workbench</h2><span id="bz-bills-sum" class="muted small"></span></div>
+          <div id="bz-bills"></div>
+        </section>
+
+        <section class="bz-card bz-ar">
+          <div class="bz-card-head"><h2>Receivables</h2><span id="bz-ar-sum" class="muted small"></span></div>
+          <div id="bz-ar"></div>
+        </section>
+
+        <section class="bz-card bz-ops">
+          <div class="bz-card-head"><h2>Operations</h2></div>
+          <div class="bz-ops-grid">
+            <label class="bz-price">
+              <span>Prices <output id="bz-price-val">1.00×</output></span>
+              <input id="bz-price" type="range" min="0.5" max="3" step="0.05" value="1" />
+            </label>
+            <div class="bz-row">
+              <input id="bz-order-units" type="number" min="1" max="5000" step="1" value="100" aria-label="Units to order" />
+              <button id="bz-order" type="button">Restock</button>
+            </div>
+            <div class="bz-row">
+              <select id="bz-temp-count" aria-label="Temp staff count"><option value="1">1 temp</option><option value="2" selected>2 temps</option><option value="3">3 temps</option></select>
+              <select id="bz-temp-days" aria-label="Temp days"><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option></select>
+              <button id="bz-hire" type="button">Hire Temp Staff</button>
+            </div>
+            <div class="bz-row">
+              <button id="bz-repair" type="button">Repair Equipment</button>
+              <span id="bz-equip" class="muted small"></span>
+            </div>
+          </div>
+          <div id="bz-ops-info" class="bz-ops-info"></div>
+          <div id="bz-offers"></div>
+          <p id="bz-ops-result" class="bz-result" role="status"></p>
+        </section>
+
+        <section class="bz-card bz-people">
+          <div class="bz-card-head"><h2>People</h2></div>
+          <div class="bz-people-grid">
+            <div><h3>Staff</h3><ul id="bz-staff" class="bz-list"></ul></div>
+            <div><h3>Regulars</h3><ul id="bz-regulars" class="bz-list"></ul></div>
+            <div><h3>Word of mouth</h3><ul id="bz-reviews" class="bz-list"></ul></div>
+          </div>
+        </section>
+      </div>
+
+      <div id="bz-drawer" class="bz-drawer" hidden></div>
+    </main>
+
+    <main id="market-mode" class="layout" role="tabpanel" aria-labelledby="tab-market" hidden>
       <section class="stage">
         <div class="toolbar">
           <div class="clock" id="mk-clock">T+00:00</div>

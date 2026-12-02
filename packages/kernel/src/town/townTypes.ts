@@ -379,7 +379,7 @@ export interface TownActionResult {
 
 export type TownTimelineEntry =
   | { t: "step"; minutes: number }
-  | { t: "action"; minute: number; actorId: string; action: TownAction }
+  | { t: "action"; minute: number; actorId: string; action: TownAction; byOwner?: true }
   | { t: "controller"; minute: number; businessId: string; controller: TownController; policy?: TownBaselinePolicy }
   | { t: "owner_reply"; minute: number; businessId: string; askId: string; decision: TownOwnerDecision; note: string };
 
