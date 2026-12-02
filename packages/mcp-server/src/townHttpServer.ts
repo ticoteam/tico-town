@@ -6,6 +6,7 @@ import {
   buildTownPublicState,
   dispatchTownMcpTool,
   type JosephTownKernel,
+  type TownAction,
   type TownOwnerDecision,
 } from "@tico-town/kernel";
 import {
@@ -32,6 +33,58 @@ import {
 
 export const TOWN_SERVER_INFO = { name: "tico-town-joseph", version: "0.1.0" } as const;
 const MAX_TICK_MINUTES = 1440;
+const MAX_ID_LENGTH = 128;
+const MAX_REASON_LENGTH = 500;
+
+/** What the owner's own `POST /api/my-business/action` may do (everything else is the Tico's job). */
+export const OWNER_ACTION_TYPES = [
+  "pay_bill",
+  "dispute_bill",
+  "collect_receivable",
+  "draw_credit",
+  "repay_credit",
+  "set_business_pricing",
+  "order_wholesale",
+  "hire_temp_staff",
+  "repair_equipment",
+  "respond_to_contract",
+] as const;
+
+/**
+ * Shapes an owner action from an untrusted JSON body: known type, exactly the fields it needs with
+ * the right JSON types (the kernel then checks ranges and business rules). Unknown fields are refused
+ * so nothing unexpected lands in the replay log.
+ */
+export function parseOwnerAction(raw: unknown): { ok: true; action: TownAction } | { ok: false; error: string } {
+  if (!isObject(raw)) return { ok: false, error: "Send { action: { type, ...fields } }." };
+  const type = raw.type;
+  if (typeof type !== "string" || !(OWNER_ACTION_TYPES as readonly string[]).includes(type)) return { ok: false, error: `action.type must be one of: ${OWNER_ACTION_TYPES.join(", ")}.` };
+  const fields: Record<string, "id" | "text" | "number" | "boolean"> =
+    type === "pay_bill" ? { billId: "id" }
+    : type === "dispute_bill" ? { billId: "id", reason: "text" }
+    : type === "collect_receivable" ? { receivableId: "id" }
+    : type === "draw_credit" || type === "repay_credit" ? { amount: "number" }
+    : type === "set_business_pricing" ? { priceIndex: "number" }
+    : type === "order_wholesale" ? { units: "number" }
+    : type === "hire_temp_staff" ? { count: "number", days: "number" }
+    : type === "respond_to_contract" ? { contractId: "id", accept: "boolean" }
+    : {};
+  // Own keys only: "constructor" or "toString" are not fields of any action.
+  const extra = Object.keys(raw).find((k) => k !== "type" && !Object.prototype.hasOwnProperty.call(fields, k));
+  if (extra) return { ok: false, error: `Unknown field for ${type}: ${clipName(extra)}` };
+  const action: Record<string, unknown> = { type };
+  for (const [name, kind] of Object.entries(fields)) {
+    const v = raw[name];
+    const ok =
+      kind === "id" ? typeof v === "string" && v.length > 0 && v.length <= MAX_ID_LENGTH
+      : kind === "text" ? typeof v === "string" && v.trim().length > 0 && v.length <= MAX_REASON_LENGTH
+      : kind === "number" ? typeof v === "number" && Number.isFinite(v)
+      : typeof v === "boolean";
+    if (!ok) return { ok: false, error: `${type}.${name} must be ${kind === "id" ? `a string id (1–${MAX_ID_LENGTH} chars)` : kind === "text" ? `text (1–${MAX_REASON_LENGTH} chars)` : kind === "number" ? "a finite number" : "true or false"}.` };
+    action[name] = v;
+  }
+  return { ok: true, action: action as unknown as TownAction };
+}
 
 export interface TownMcpHandlerOptions {
   /** Called after this business's `end_turn` succeeds, with the absolute minute it ended. */
@@ -92,7 +145,7 @@ export interface TownHttpServerOptions {
   kernel: JosephTownKernel;
   /** Tico bearer token → business id. Each bound business is switched to MCP control. */
   tokens: Map<string, string>;
-  /** Owner bearer token → business id, for `GET /api/my-business` and `POST /api/owner-reply`. */
+  /** Owner bearer token → business id, for `GET /api/my-business`, `POST /api/my-business/action` and `POST /api/owner-reply`. */
   ownerTokens?: Map<string, string>;
   /** Bearer token for `POST /api/tick` and `GET /api/admin/stats`. */
   adminToken?: string;
@@ -107,7 +160,8 @@ export interface TownHttpServerOptions {
  * HTTP server for the Joseph, OR living town:
  * - `POST /mcp`: Tico MCP tools for the business bound to the bearer token.
  * - `GET /health`, `GET /api/state`, `GET /api/citizen/:id`: public god view (no private seeds, bill truth, or buyer behavior).
- * - `GET /api/my-business`, `POST /api/owner-reply`: owner portal (owner bearer token).
+ * - `GET /api/my-business`, `POST /api/owner-reply`, `POST /api/my-business/action`: owner portal (owner bearer token,
+ *   scoped to that token's own business).
  * - `POST /api/tick` `{ minutes? | days?, waitForBarrier?, timeoutMs? }`, `GET /api/admin/stats`: admin token.
  */
 export function createTownHttpServer(options: TownHttpServerOptions): Server {
@@ -283,6 +337,17 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     }
     const params = await readJson(req, res);
     if (!params) return;
+    if (path === "/api/my-business/action") {
+      const unknown = Object.keys(params).find((k) => k !== "action");
+      if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
+      const parsed = parseOwnerAction(params.action);
+      if (!parsed.ok) return send(res, 400, { error: parsed.error });
+      // The business comes from the owner token only; the body can't name another one.
+      // The owner deciding directly: not the Tico's escalation to make or miss.
+      const result = kernel.applyAction(id, parsed.action, { byOwner: true });
+      const portal = buildOwnerPortal(kernel, id);
+      return send(res, result.accepted ? 200 : 400, result.accepted ? { result, portal } : { error: result.reason ?? "Not accepted.", result, portal });
+    }
     const { askId, decision, note = "" } = params;
     if (typeof askId !== "string" || typeof note !== "string" || (decision !== "approve" && decision !== "caution" && decision !== "deny")) {
       return send(res, 400, { error: "Send { askId, decision: approve | caution | deny, note? }." });
@@ -321,6 +386,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       case "/api/admin/stats":
         return handleAdminStats(req, res);
       case "/api/my-business":
+      case "/api/my-business/action":
       case "/api/owner-reply":
         return handleOwner(req, res, path);
       case "/health":

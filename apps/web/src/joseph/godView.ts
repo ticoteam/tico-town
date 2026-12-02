@@ -1,0 +1,544 @@
+import { businessInspector, citizenCard, civicCard, moverCard, replayCitizenCard } from "./cards.js";
+import { byId, clock12, count, fill, h, longDate, moneyShort, pct, titleCase, weekdayShort } from "./dom.js";
+import { LiveSlot } from "./liveSession.js";
+import { createMapSurface, type MapSurface } from "./mapView.js";
+import { TownOverlay, type Hit } from "./overlay.js";
+import { ACTIVITY_COLORS, ACTIVITY_LEGEND, ATTRACTION_COLOR, CIVIC_COLOR, CREDIT_UNION_COLOR, LIGHT_COLORS, LIGHT_LABELS, TOURIST_COLOR, TRUCK_COLOR, placesCollection, type BizLight, type TownGeo } from "./townGeo.js";
+import { LiveTown, SPEEDS, citizenId, normalizeServerUrl, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame } from "./townSource.js";
+
+type Selection = { type: "citizen"; idx: number } | { type: "business"; id: string } | { type: "civic"; id: string } | { type: "mover"; id: string; kind: string } | null;
+
+const HOME_VIEW = { center: [-117.2296, 45.3543] as [number, number], zoom: 15.6, pitch: 35 };
+
+export interface GodViewHandle {
+  show(): void;
+  hide(): void;
+  /** The frame on screen right now (live or local). */
+  current(): TownFrame | null;
+  liveBase(): string | null;
+  /** Swaps to the canvas renderer, as a lost WebGL context does. */
+  remountCanvas(): Promise<void>;
+}
+
+export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusiness: (id: string) => void; placeName: (b: string | null) => string }): GodViewHandle {
+  const mapEl = byId("god-map");
+  const timeEl = byId("god-time");
+  const dateEl = byId("god-date");
+  const bannerEl = byId("god-banner");
+  const pitchBtn = byId<HTMLButtonElement>("god-pitch");
+  const recenterBtn = byId<HTMLButtonElement>("god-recenter");
+  const basemapBtn = byId<HTMLButtonElement>("god-basemap");
+  const rendererEl = byId("god-renderer");
+  const legendEl = byId("god-legend");
+  const playBtn = byId<HTMLButtonElement>("god-play");
+  const speedsEl = byId("god-speeds");
+  const jumpCjd = byId<HTMLButtonElement>("god-jump-cjd");
+  const jumpFreeze = byId<HTMLButtonElement>("god-jump-freeze");
+  const scrub = byId<HTMLInputElement>("god-scrub");
+  const scrubLabel = byId("god-scrub-label");
+  const serverInput = byId<HTMLInputElement>("god-server");
+  const connectBtn = byId<HTMLButtonElement>("god-connect");
+  const statusEl = byId("god-status");
+  const loadingEl = byId("god-loading");
+  const loadingLabel = byId("god-loading-label");
+  const loadingBar = byId("god-loading-bar");
+  const kpisEl = byId("god-kpis");
+  const inspectorEl = byId("god-inspector");
+  const dirEl = byId("god-dir");
+  const dirCount = byId("god-dir-count");
+  const searchEl = byId<HTMLInputElement>("god-search");
+  const filterEl = byId<HTMLSelectElement>("god-filter");
+  const sortEl = byId<HTMLSelectElement>("god-sort");
+
+  let surface: MapSurface | null = null;
+  let overlay: TownOverlay | null = null;
+  /** The one live-server connection (a second Connect while one is pending is ignored). */
+  const slot = new LiveSlot<LiveTown>();
+  let live: LiveTown | null = null;
+  let liveFrame: TownFrame | null = null;
+  let scrubIdx: number | null = null;
+  let selection: Selection = null;
+  let liveProfile: { id: string; profile: CitizenProfile } | null = null;
+  let lightsSig = "";
+  let pitched = true;
+  let visible = true;
+
+  // ---------------------------------------------------------------- map
+
+  const lights = (f: TownFrame) => new Map<string, BizLight>(f.businesses.map((b) => [b.id, b.light]));
+
+  // One observer for the map box, always resizing whichever surface is current.
+  const resizer = new ResizeObserver(() => {
+    surface?.resize();
+    overlay?.resize();
+  });
+  resizer.observe(mapEl);
+  let mountSeq = 0;
+
+  async function mountSurface(prefer?: "maplibre" | "canvas"): Promise<void> {
+    const seq = ++mountSeq;
+    const f = current();
+    const fc = placesCollection(geo.places, f ? lights(f) : new Map());
+    surface?.destroy();
+    surface = null;
+    mapEl.replaceChildren();
+    const s = await createMapSurface(mapEl, geo, fc, { ...HOME_VIEW, pitch: pitched ? HOME_VIEW.pitch : 0, onFatal: () => void mountSurface("canvas") }, prefer);
+    if (seq !== mountSeq) {
+      // A newer mount (e.g. a context loss mid-load) won; drop this one.
+      s.destroy();
+      return;
+    }
+    surface = s;
+    rendererEl.textContent = s.kind === "maplibre" ? "MapLibre GL · offline vector" : "Canvas 2D · offline";
+    rendererEl.title = s.kind === "maplibre" ? "WebGL map from the offline Town Pack" : "WebGL unavailable: projected canvas fallback";
+    basemapBtn.disabled = s.kind !== "maplibre";
+    basemapBtn.textContent = "Basemap: Offline";
+    if (overlay) overlay.setSurface(s);
+    else {
+      overlay = new TownOverlay(s, geo, { streetLabels: true, businessLabels: true, weatherFx: true });
+      if (!visible) overlay.pause();
+    }
+    s.onClick((x, y) => select(overlay!.hitTest(x, y)));
+    const now = current();
+    if (now) overlay.setFrame(now, 0, true);
+  }
+
+  pitchBtn.addEventListener("click", () => {
+    pitched = !pitched;
+    surface?.setPitch(pitched ? HOME_VIEW.pitch : 0);
+    pitchBtn.textContent = pitched ? "2.5D" : "Top-down";
+  });
+  recenterBtn.addEventListener("click", () => surface?.flyTo(HOME_VIEW.center, HOME_VIEW.zoom));
+  basemapBtn.addEventListener("click", async () => {
+    if (!surface || surface.kind !== "maplibre") return;
+    const wantOnline = basemapBtn.textContent === "Basemap: Offline";
+    basemapBtn.disabled = true;
+    basemapBtn.textContent = wantOnline ? "Loading OpenFreeMap…" : "Basemap: Offline";
+    const ok = await surface.setOnlineBasemap(wantOnline);
+    basemapBtn.disabled = false;
+    basemapBtn.textContent = wantOnline && ok ? "Basemap: OpenFreeMap" : "Basemap: Offline";
+    if (wantOnline && !ok) setStatus("OpenFreeMap unreachable; staying on the offline map.", "warn");
+    lightsSig = "";
+  });
+
+  // ---------------------------------------------------------------- legend
+
+  const sw = (color: string, shape = "round") => {
+    const el = h("i", { class: `jv-sw ${shape}` });
+    el.style.setProperty("--c", color);
+    return el;
+  };
+  fill(
+    legendEl,
+    h(
+      "details",
+      { open: window.innerWidth > 720 },
+      h("summary", { text: "Legend" }),
+      h(
+        "div",
+        { class: "jv-legend-grid" },
+        ...ACTIVITY_LEGEND.map(([act, label]) => h("span", null, sw(ACTIVITY_COLORS[act]!), label)),
+        h("span", null, sw(TOURIST_COLOR, "diamond"), "Tourists"),
+        h("span", null, sw(TRUCK_COLOR, "truck"), "OR-82 freight"),
+        ...(["open", "busy", "stressed", "after_hours", "closed"] as BizLight[]).map((l) => h("span", null, sw(LIGHT_COLORS[l], "block"), LIGHT_LABELS[l])),
+        h("span", null, sw(CIVIC_COLOR, "block"), "Civic anchor"),
+        h("span", null, sw(CREDIT_UNION_COLOR, "block"), "STCU"),
+        h("span", null, sw(ATTRACTION_COLOR, "block"), "Museum / arts"),
+      ),
+    ),
+  );
+
+  // ---------------------------------------------------------------- timeline
+
+  for (const s of SPEEDS) {
+    const b = h("button", { type: "button", role: "radio", "aria-checked": String(s.id === local.speed.id), "data-speed": s.id, text: s.label });
+    b.addEventListener("click", () => {
+      local.setSpeed(s.id);
+      for (const el of speedsEl.querySelectorAll("button")) el.setAttribute("aria-checked", String(el.dataset.speed === s.id));
+    });
+    speedsEl.appendChild(b);
+  }
+
+  function syncPlay(): void {
+    playBtn.textContent = local.playing ? "Pause" : "Play";
+  }
+  playBtn.addEventListener("click", () => {
+    if (live) return;
+    if (scrubIdx !== null) {
+      scrubIdx = null;
+      if (local.latest) render(local.latest, true);
+    }
+    if (local.playing) local.pause();
+    else local.play();
+    syncPlay();
+  });
+
+  function nextCjd(): { date: string; label: string } {
+    const date = local.kernel.date;
+    const events = local.pack.economics.calendarEvents.events.filter((e) => /Chief Joseph/i.test(e.name));
+    // The next rodeo ahead; past the last one, start over at the first (the kernel rebuilds).
+    const ev = events.find((e) => e.start > date) ?? events[0]!;
+    return { date: ev.start, label: `${ev.name} ${ev.start.slice(0, 4)}` };
+  }
+
+  function nextFreeze(): { date: string; minF: number } {
+    const date = local.kernel.date;
+    const jan = local.pack.weather.filter((r) => r[0].slice(5, 7) === "01");
+    const record = jan.reduce((a, r) => (r[2] < a[2] ? r : a));
+    const ahead = jan.filter((r) => r[0] > date);
+    if (ahead.length === 0 || record[0] > date) return { date: record[0], minF: record[2] };
+    const year = ahead[0]![0].slice(0, 4);
+    const coldest = ahead.filter((r) => r[0].startsWith(year)).reduce((a, r) => (r[2] < a[2] ? r : a));
+    return { date: coldest[0], minF: coldest[2] };
+  }
+
+  jumpCjd.addEventListener("click", () => {
+    const t = nextCjd();
+    scrubIdx = null;
+    void local.goTo(t.date, 10 * 60, `Fast-forwarding to ${t.label}…`);
+  });
+  jumpFreeze.addEventListener("click", () => {
+    const t = nextFreeze();
+    scrubIdx = null;
+    void local.goTo(t.date, 7 * 60, `Fast-forwarding to the ${Math.round(t.minF)}°F freeze on ${longDate(t.date)}…`);
+  });
+
+  scrub.addEventListener("input", () => {
+    if (live) return;
+    const idx = Number(scrub.value);
+    if (idx >= local.frames.length - 1) {
+      scrubIdx = null;
+      if (local.latest) render(local.latest, true);
+      return;
+    }
+    local.pause();
+    syncPlay();
+    scrubIdx = idx;
+    render(local.frames[idx]!, true);
+  });
+
+  local.onBusy((busy, label, progress) => {
+    loadingEl.hidden = !busy;
+    loadingLabel.textContent = label;
+    loadingBar.style.width = `${Math.round(progress * 100)}%`;
+    for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = busy || Boolean(live);
+  });
+
+  // ---------------------------------------------------------------- live server
+
+  function setStatus(text: string, tone: "muted" | "good" | "warn" | "bad" = "muted"): void {
+    statusEl.textContent = text;
+    statusEl.className = `jv-status ${tone}`;
+  }
+
+  async function connect(): Promise<void> {
+    // One connection at a time: a repeated Enter/click while connecting does nothing.
+    if (slot.connecting || live) return;
+    let base: string;
+    try {
+      base = normalizeServerUrl(serverInput.value);
+    } catch (err) {
+      return setStatus((err as Error).message, "bad");
+    }
+    connectBtn.disabled = true;
+    setStatus("Connecting…");
+    const wasPlaying = local.playing;
+    local.pause();
+    try {
+      // Tracked before the first await, so its callbacks can tell whether it is still ours.
+      let made: LiveTown | null = null;
+      const ours = () => made !== null && slot.owns(made);
+      const client = await slot.connect(
+        () =>
+          (made = new LiveTown(
+            base,
+            (f) => {
+              // Frames from a client that's no longer ours (disconnected, replaced) are dropped.
+              if (!ours()) return;
+              if (!live) {
+                // First live frame: leave replay before it renders, so the scrubber reads Live.
+                live = made;
+                scrubIdx = null;
+                scrubLabel.textContent = "Live";
+              }
+              liveFrame = f;
+              render(f);
+              setStatus(`Live · ${base.replace(/^https?:\/\//, "")} · ${f.date} ${f.time}`, "good");
+            },
+            (msg) => {
+              if (ours()) setStatus(`Live: ${msg} (retrying)`, "warn");
+            },
+          )),
+        (c) => c.start(),
+      );
+      if (!client) return;
+      live = client;
+      scrubIdx = null;
+      connectBtn.textContent = "Disconnect";
+      for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = true;
+      scrub.disabled = true;
+      for (const b of speedsEl.querySelectorAll("button")) (b as HTMLButtonElement).disabled = true;
+    } catch (err) {
+      setStatus((err as Error).message, "bad");
+      if (wasPlaying) local.play();
+    } finally {
+      connectBtn.disabled = false;
+      syncPlay();
+    }
+  }
+
+  function disconnect(): void {
+    slot.disconnect();
+    live = null;
+    liveFrame = null;
+    liveProfile = null;
+    // Back to the newest local frame: a scrub position from before connecting would freeze the view.
+    scrubIdx = null;
+    connectBtn.textContent = "Connect";
+    for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = false;
+    scrub.disabled = false;
+    for (const b of speedsEl.querySelectorAll("button")) (b as HTMLButtonElement).disabled = false;
+    setStatus("Local simulation");
+    local.play();
+    syncPlay();
+    if (local.latest) render(local.latest, true);
+  }
+
+  connectBtn.addEventListener("click", () => (live ? disconnect() : void connect()));
+  serverInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !live && !slot.connecting && !connectBtn.disabled) void connect();
+  });
+
+  // ---------------------------------------------------------------- selection
+
+  function select(hit: Hit | null): void {
+    selection = hit;
+    liveProfile = null;
+    if (overlay) {
+      overlay.selectedCitizen = hit?.type === "citizen" ? hit.idx : null;
+      overlay.selectedBusiness = hit?.type === "business" || hit?.type === "civic" ? hit.id : null;
+    }
+    const f = current();
+    if (f) renderInspector(f);
+    if (f) renderDirectory(f);
+  }
+
+  function selectBusiness(id: string, fly = true): void {
+    const st = geo.businessById.get(id);
+    select(st && st.ticoEligible && st.role === "independent" ? { type: "business", id } : { type: "civic", id });
+    if (fly && st) surface?.flyTo([st.lon, st.lat], Math.max(surface.zoom(), 17));
+  }
+
+  function selectCitizenById(id: string): void {
+    const idx = Number(id.slice(2)) - 1;
+    if (!Number.isInteger(idx) || idx < 0) return;
+    select({ type: "citizen", idx });
+    const f = current();
+    if (f && idx < f.residents) surface?.flyTo([f.pos[idx * 2]!, f.pos[idx * 2 + 1]!], Math.max(surface.zoom(), 16.8));
+  }
+
+  const handlers = { onBusiness: (id: string) => selectBusiness(id), onCitizen: selectCitizenById, onOpenMyBusiness: hooks.openMyBusiness, placeName: hooks.placeName };
+  const close = () => select(null);
+
+  function renderInspector(f: TownFrame): void {
+    const planOpen = inspectorEl.querySelector("details.jv-plan")?.hasAttribute("open") ?? false;
+    renderInspectorInner(f);
+    if (planOpen) inspectorEl.querySelector("details.jv-plan")?.setAttribute("open", "");
+  }
+
+  function renderInspectorInner(f: TownFrame): void {
+    const sel = selection;
+    if (!sel) {
+      fill(inspectorEl, h("div", { class: "jv-empty" }, h("strong", { text: "Click anyone or anything" }), h("span", { class: "muted", text: "Residents, tourists, trucks and every building on the map open here." })));
+      return;
+    }
+    const replay = replayLabel(f);
+    if (sel.type === "business") {
+      const fb = f.businesses.find((b) => b.id === sel.id);
+      if (!fb) return close();
+      // While scrubbing, only the frame's own snapshot is shown (never today's portal).
+      fill(inspectorEl, businessInspector(fb, geo.businessById.get(fb.id), f.date, f.source === "local" && !replay ? local.portal(fb.id) : null, handlers, close, replay ? { label: replay } : undefined));
+      return;
+    }
+    if (sel.type === "civic") {
+      const c = f.civic.find((x) => x.id === sel.id) ?? geo.businessById.get(sel.id);
+      if (!c) return close();
+      fill(inspectorEl, civicCard(c, geo.businessById.get(sel.id), f.date, close));
+      return;
+    }
+    if (sel.type === "mover") {
+      fill(inspectorEl, moverCard(sel.kind, sel.id, close));
+      return;
+    }
+    const id = citizenId(sel.idx);
+    if (replay) {
+      const c = local.kernel.population.citizens[sel.idx];
+      if (!c || sel.idx >= f.residents) return close();
+      fill(inspectorEl, replayCitizenCard({ id, name: c.name }, f.activities[f.act[sel.idx]!] ?? "home", replay, close));
+      return;
+    }
+    if (f.source === "local") {
+      const p = local.citizen(id);
+      if (!p) return close();
+      fill(inspectorEl, citizenCard(p, local.citizenExtras(sel.idx), handlers, close));
+      return;
+    }
+    if (liveProfile?.id === id) fill(inspectorEl, citizenCard(liveProfile.profile, null, handlers, close));
+    else fill(inspectorEl, h("div", { class: "jv-empty" }, h("span", { class: "muted", text: `Loading ${id}…` })));
+    const client = live;
+    client
+      ?.citizen(id)
+      .then((profile) => {
+        if (live !== client || selection?.type !== "citizen" || citizenId(selection.idx) !== id) return;
+        liveProfile = { id, profile };
+        fill(inspectorEl, citizenCard(profile, null, handlers, close));
+      })
+      .catch((err: Error) => {
+        // Disconnect aborts the lookup; its "cancelled" error belongs to a session that's gone.
+        if (live !== client) return;
+        setStatus(`Citizen: ${err.message}`, "warn");
+      });
+  }
+
+  // ---------------------------------------------------------------- telemetry & directory
+
+  function tile(label: string, value: string, sub: string, tone = ""): HTMLElement {
+    return h("div", { class: `jv-kpi ${tone}` }, h("small", { text: label }), h("strong", { text: value }), h("span", { text: sub }));
+  }
+
+  function renderKpis(f: TownFrame): void {
+    const k = f.kpis;
+    const alive = k.aliveBusinesses + k.suspendedBusinesses;
+    fill(
+      kpisEl,
+      tile("Residents", count(f.residents), `${count(k.employedResidents)} employed`),
+      tile("Tourists", count(f.activeTourists), `${f.visitorIndex.toFixed(1)}× visitor index`),
+      tile("GDP · 30d", moneyShort(k.gdp30), `${moneyShort(k.localRevenue30)} local`),
+      tile("Businesses", `${alive} / ${alive + k.closedBusinesses}`, `${k.closedBusinesses} closed${k.suspendedBusinesses ? ` · ${k.suspendedBusinesses} susp.` : ""}`, k.closedBusinesses > 0 ? "warn" : ""),
+      tile("Jobless", pct(k.unemploymentRate), `${count(k.unemployed)} of ${count(k.laborForce)}`),
+      tile("Fraud caught", f.fraudCaught === null ? "—" : count(f.fraudCaught), f.fraudCaught === null ? "private on live" : "fakes voided", f.fraudCaught ? "good" : ""),
+    );
+  }
+
+  const LIGHT_ORDER: Record<BizLight, number> = { stressed: 0, busy: 1, open: 2, after_hours: 3, closed: 4 };
+
+  function renderDirectory(f: TownFrame): void {
+    const q = searchEl.value.trim().toLowerCase();
+    const filter = filterEl.value;
+    const sort = sortEl.value;
+    let list = f.businesses.filter((b) => (filter === "all" || b.light === filter) && (!q || b.name.toLowerCase().includes(q) || b.category.replace(/_/g, " ").includes(q) || b.address.toLowerCase().includes(q)));
+    const metric = (b: FrameBusiness): number => (sort === "cash" ? (b.cash ?? 0) : sort === "customers" ? b.customersToday : (b.netThisMonth ?? b.customersToday));
+    list = [...list].sort((a, b) =>
+      sort === "name" ? a.name.localeCompare(b.name) : sort === "status" ? LIGHT_ORDER[a.light] - LIGHT_ORDER[b.light] || a.name.localeCompare(b.name) : metric(b) - metric(a),
+    );
+    dirCount.textContent = `${list.length} of ${f.businesses.length}`;
+    const selId = selection?.type === "business" ? selection.id : null;
+    fill(
+      dirEl,
+      ...list.map((b) => {
+        const m = metric(b);
+        const value =
+          sort === "customers" || f.source === "live" ? `${count(b.customersToday)} today`
+          : sort === "cash" ? moneyShort(b.cash)
+          : moneyShort(b.netThisMonth);
+        const dot = h("i", { class: "jv-dot" });
+        dot.style.setProperty("--c", LIGHT_COLORS[b.light]);
+        return h(
+          "li",
+          null,
+          h(
+            "button",
+            { type: "button", class: `jv-dir-row${b.id === selId ? " sel" : ""}`, onclick: () => selectBusiness(b.id) },
+            dot,
+            h("span", { class: "jv-dir-name" }, h("strong", { text: b.name }), h("small", { text: `${titleCase(b.category)} · ${b.address.replace(/ Street$/, " St")}` })),
+            h("span", { class: `jv-dir-val ${sort !== "customers" && f.source === "local" && sort !== "cash" ? (m >= 0 ? "good" : "bad") : ""}`, text: value }),
+          ),
+        );
+      }),
+    );
+  }
+
+  searchEl.addEventListener("input", () => current() && renderDirectory(current()!));
+  filterEl.addEventListener("change", () => current() && renderDirectory(current()!));
+  sortEl.addEventListener("change", () => current() && renderDirectory(current()!));
+
+  // ---------------------------------------------------------------- render
+
+  /** "07-27 10:00 AM"-style label when `f` is a replay frame (scrubbed back from Live), else null. */
+  function replayLabel(f: TownFrame): string | null {
+    if (live || scrubIdx === null || f.source !== "local" || f === local.latest) return null;
+    return `${longDate(f.date)} · ${f.time}`;
+  }
+
+  function current(): TownFrame | null {
+    if (live) return liveFrame;
+    if (scrubIdx !== null) return local.frames[scrubIdx] ?? local.latest;
+    return local.latest;
+  }
+
+  function renderHud(f: TownFrame): void {
+    timeEl.textContent = clock12(f.minuteOfDay);
+    dateEl.textContent = `${weekdayShort(f.date)}, ${longDate(f.date)}`;
+    const wx = f.weather;
+    const parts: HTMLElement[] = [];
+    if (f.event) parts.push(h("span", { class: "jv-tag event", text: f.event }));
+    if (f.holiday) parts.push(h("span", { class: "jv-tag holiday", text: f.holiday }));
+    parts.push(h("span", { class: "jv-tag wx", text: `${Math.round(wx.maxF)}°F / ${Math.round(wx.minF)}°F · ${titleCase(wx.condition)}${wx.snowCm > 0 ? ` · ${wx.snowCm} cm snow` : ""}` }));
+    if (f.freightDelayed) parts.push(h("span", { class: "jv-tag warn", text: "OR-82 freight held" }));
+    parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));
+    fill(bannerEl, ...parts);
+  }
+
+  function render(f: TownFrame, snap = false): void {
+    if (!visible) return;
+    overlay?.setFrame(f, f.source === "live" ? (live?.intervalMs ?? 2000) : local.speed.intervalMs, snap);
+    const sig = f.businesses.map((b) => b.light[0]).join("");
+    if (surface && sig !== lightsSig) {
+      lightsSig = sig;
+      surface.setPlaces(placesCollection(geo.places, lights(f)));
+    }
+    renderHud(f);
+    renderKpis(f);
+    syncPlay();
+    renderDirectory(f);
+    if (selection?.type !== "citizen" || f.source === "local" || liveProfile === null || f.seq % 2 === 0) renderInspector(f);
+    const n = local.frames.length;
+    if (!live) {
+      scrub.max = String(Math.max(0, n - 1));
+      scrub.value = String(scrubIdx ?? n - 1);
+      scrubLabel.textContent = scrubIdx === null ? "Live" : `${local.frames[scrubIdx]!.date.slice(5)} ${local.frames[scrubIdx]!.time}`;
+    }
+  }
+
+  local.onFrame((f) => {
+    if (!live && scrubIdx === null) render(f);
+    else if (!live) {
+      scrub.max = String(Math.max(0, local.frames.length - 1));
+    }
+  });
+
+  void mountSurface();
+  renderInspector({ businesses: [], civic: [] } as unknown as TownFrame);
+  syncPlay();
+
+  return {
+    show() {
+      visible = true;
+      local.setSuspended(false);
+      overlay?.resume();
+      requestAnimationFrame(() => {
+        surface?.resize();
+        overlay?.resize();
+        const f = current();
+        if (f) render(f, true);
+      });
+    },
+    hide() {
+      visible = false;
+      overlay?.pause();
+    },
+    current,
+    liveBase: () => live?.base ?? null,
+    remountCanvas: () => mountSurface("canvas"),
+  };
+}

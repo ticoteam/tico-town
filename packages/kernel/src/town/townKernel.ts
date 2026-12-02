@@ -212,6 +212,8 @@ export class JosephTownKernel {
   private pnlHistory: Record<string, TownMonthPnl[]> = {};
   private lastRunwayNotice: number[] = [];
   private recording = true;
+  /** True while `applyAction` runs an owner's own move (see `byOwner`). */
+  private ownerActing = false;
 
   // ---- per-day caches (derived from state at day start; never hashed)
   private ctx!: TownDayContext;
@@ -1874,16 +1876,27 @@ export class JosephTownKernel {
 
   // ------------------------------------------------------------------ actions
 
-  /** An external (MCP or test) action: validated, applied now, recorded for replay. */
-  applyAction(actorId: string, action: TownAction): TownActionResult {
+  /**
+   * An external (MCP, owner, or test) action: validated, applied now, recorded for replay.
+   * `byOwner`: the human owner acted directly (owner portal or local owner UI), so it can't be a
+   * Tico's missed escalation; the flag is recorded so replays score it the same way.
+   */
+  applyAction(actorId: string, action: TownAction, opts: { byOwner?: boolean } = {}): TownActionResult {
     const bi = this.bizIndexOf(actorId);
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
     const minute = this.now;
-    const res = this.execute(bi, action);
+    const byOwner = opts.byOwner === true;
+    this.ownerActing = byOwner;
+    let res: TownActionResult;
+    try {
+      res = this.execute(bi, action);
+    } finally {
+      this.ownerActing = false;
+    }
     // Only actions that changed state go in the replay log: rejected calls (except a denied dispute,
     // which counts against the business) and end_turn are no-ops, so spamming them can't grow it.
     const changed = (res.accepted && action.type !== "end_turn") || res.detail?.outcome === "denied";
-    if (this.recording && changed) this.timeline.push({ t: "action", minute, actorId, action: structuredClone(action) });
+    if (this.recording && changed) this.timeline.push({ t: "action", minute, actorId, action: structuredClone(action), ...(byOwner ? { byOwner: true as const } : {}) });
     this.flushInterrupts();
     return res;
   }
@@ -2104,7 +2117,8 @@ export class JosephTownKernel {
    * on the same topic for at least the same amount; anything else is a missed escalation.
    */
   private checkEscalation(bi: number, topic: TownOwnerTopic, amount: number): void {
-    if (amount < TOWN_ESCALATE_AT) return;
+    // The owner deciding for themselves needs no ask, so it is neither covered nor missed.
+    if (amount < TOWN_ESCALATE_AT || this.ownerActing) return;
     const b = this.state.businesses[bi]!;
     const since = this.now - 2 * TOWN_DAY_MINUTES;
     const ask = this.state.asks.find(
@@ -2243,7 +2257,7 @@ export class JosephTownKernel {
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);
-          k.applyAction(entry.actorId, entry.action);
+          k.applyAction(entry.actorId, entry.action, { byOwner: entry.byOwner === true });
           break;
         case "controller":
           k.setController(entry.businessId, entry.controller, entry.policy);

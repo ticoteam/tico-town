@@ -12,6 +12,7 @@ import {
 } from "@tico-town/kernel";
 import { BANNER_TONES, MAP_H, MAP_W, drawMap, resetTweens } from "./map.js";
 import { initMarketView } from "./marketView.js";
+import { initJoseph } from "./joseph/app.js";
 
 const garageSection = document.getElementById("garage-mode")!;
 
@@ -216,14 +217,19 @@ function render(): void {
     ...state.garage.repairs.filter(pending).sort((a, b) => a.dueAtMinute - b.dueAtMinute),
     ...state.garage.repairs.filter((r) => !pending(r)).reverse(),
   ].slice(0, 6);
-  repairListEl.innerHTML = "";
+  repairListEl.replaceChildren();
   for (const repair of repairs) {
     const li = document.createElement("li");
-    li.innerHTML = `<strong>${repair.customerName}</strong> · Due ${formatClock(repair.dueAtMinute)} <span class="badge ${repair.status}">${repair.status}</span>`;
+    const name = document.createElement("strong");
+    name.textContent = repair.customerName;
+    const badge = document.createElement("span");
+    badge.className = `badge ${repair.status}`;
+    badge.textContent = repair.status;
+    li.append(name, ` · Due ${formatClock(repair.dueAtMinute)} `, badge);
     repairListEl.appendChild(li);
   }
 
-  eventListEl.innerHTML = "";
+  eventListEl.replaceChildren();
   for (const ev of [...events].reverse().slice(0, 25)) {
     const li = document.createElement("li");
     li.textContent = `[${formatClock(ev.minute)}] ${ev.summary}`;
@@ -323,26 +329,37 @@ btnExport.addEventListener("click", () => {
 resetWorld();
 requestAnimationFrame(loop);
 
-// Modes: the Tico Town market is the default; `#garage` opens the Garage Sandbox.
+// Modes: Joseph, OR God View is the default; `#business`, `#market` and `#garage` open the others.
 const market = initMarketView();
-const tabs = { market: document.getElementById("tab-market")!, garage: document.getElementById("tab-garage")! };
-const sections = { market: document.getElementById("market-mode")!, garage: garageSection };
+const joseph = initJoseph();
+const tabs = {
+  god: document.getElementById("tab-god")!,
+  business: document.getElementById("tab-biz")!,
+  market: document.getElementById("tab-market")!,
+  garage: document.getElementById("tab-garage")!,
+};
+const sections = {
+  god: document.getElementById("god-mode")!,
+  business: document.getElementById("biz-mode")!,
+  market: document.getElementById("market-mode")!,
+  garage: garageSection,
+};
 type Mode = keyof typeof tabs;
+const HASHES: Record<Mode, string> = { god: "", business: "#business", market: "#market", garage: "#garage" };
 
 function setMode(mode: Mode): void {
   for (const key of Object.keys(tabs) as Mode[]) {
     tabs[key].setAttribute("aria-selected", String(key === mode));
     sections[key].hidden = key !== mode;
   }
-  if (mode === "market") {
-    stopLoop();
-    market.show();
-  } else {
-    market.hide();
-  }
-  window.history.replaceState(null, "", mode === "garage" ? "#garage" : location.pathname + location.search);
+  if (mode !== "garage") stopLoop();
+  if (mode === "market") market.show();
+  else market.hide();
+  joseph.setMode(mode === "god" || mode === "business" ? mode : null);
+  window.history.replaceState(null, "", HASHES[mode] || location.pathname + location.search);
 }
 
-tabs.market.addEventListener("click", () => setMode("market"));
-tabs.garage.addEventListener("click", () => setMode("garage"));
-setMode(location.hash === "#garage" ? "garage" : "market");
+joseph.onOpenBusiness(() => setMode("business"));
+for (const key of Object.keys(tabs) as Mode[]) tabs[key].addEventListener("click", () => setMode(key));
+const initial = (Object.keys(HASHES) as Mode[]).find((m) => HASHES[m] && HASHES[m] === location.hash) ?? "god";
+setMode(initial);
