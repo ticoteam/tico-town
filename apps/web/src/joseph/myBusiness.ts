@@ -14,6 +14,7 @@ export interface MyBusinessHandle {
   open(businessId: string): void;
   /** True in Live Token mode (bound to the one business its owner token is for). */
   isLive(): boolean;
+  openLive(origin: string): void;
 }
 
 type Mode = "local" | "live";
@@ -332,7 +333,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   }
 
   async function ensureMap(): Promise<void> {
-    if (mounting || !visible) return;
+    if (mounting || !visible || (mode === "live" && !livePortal)) return;
     const st = geo.businessById.get(businessId);
     if (!st) return;
     if (surface) {
@@ -355,6 +356,10 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       if (!visible) overlay.pause();
       bindSurface(s);
       mountedFor = st.id;
+      if (mode === "live" && !livePortal) {
+        clearMap();
+        return;
+      }
       if (f) overlay.setFrame(f, 0, true);
     } finally {
       mounting = false;
@@ -387,7 +392,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     if (mountedFor !== businessId) centerOn(businessId);
     bindSurface(s);
     lightsSig = "";
-    if (f) overlay.setFrame(f, 0, true);
+    if (mode === "live" && !livePortal) clearMap();
+    else if (f) overlay.setFrame(f, 0, true);
   }
 
   let lightsSig = "";
@@ -825,9 +831,23 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   // ---------------------------------------------------------------- live token mode
 
   /** Empties every panel that can hold the owner's private data (and the drafts behind them). */
+  function clearMap(): void {
+    mountedFor = "";
+    lightsSig = "";
+    overlay?.setFocus(undefined);
+    overlay?.clearFrame();
+    surface?.setPlaces(placesCollection(geo.places, new Map()));
+  }
+
   function clearPanels(): void {
     nameEl.textContent = "";
     metaEl.textContent = "";
+    for (const control of [priceEl, creditAmt, drawBtn, repayBtn, orderUnits, orderBtn, tempCount, tempDays, hireBtn, repairBtn]) {
+      control.disabled = true;
+    }
+    priceEl.value = priceEl.defaultValue;
+    priceVal.textContent = `${Number(priceEl.value).toFixed(2)}×`;
+    clearMap();
     for (const el of [asksEl, noticesEl, billsEl, arEl, finEl, opsInfo, offersEl, staffEl, regularsEl, reviewsEl, badgesEl]) fill(el);
     for (const el of [askCount, billsSum, arSum, mapNote, opsResult, equipEl]) el.textContent = "";
     drawer.hidden = true;
@@ -949,6 +969,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   function setMode(next: Mode): void {
     if (next === mode) return;
     mode = next;
+    if (visible) local.setSuspended(mode === "live");
     modeLocalBtn.setAttribute("aria-checked", String(mode === "local"));
     modeLiveBtn.setAttribute("aria-checked", String(mode === "live"));
     localCtl.hidden = mode !== "local";
@@ -1048,7 +1069,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   return {
     show() {
       visible = true;
-      local.setSuspended(false);
+      local.setSuspended(mode === "live");
       overlay?.resume();
       if (mode === "local" && local.seat?.businessId !== businessId) local.takeSeat(businessId);
       void ensureMap().then(() => {
@@ -1067,6 +1088,10 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       overlay?.pause();
     },
     open,
+    openLive(origin) {
+      serverEl.value = origin;
+      setMode("live");
+    },
     isLive: () => mode === "live",
     surface: () => surface,
     overlay: () => overlay,

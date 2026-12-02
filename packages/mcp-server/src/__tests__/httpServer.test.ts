@@ -73,8 +73,7 @@ describe("market HTTP MCP server", () => {
     const init = await rpc(base, SQUEEZE_TOKEN, "initialize", { protocolVersion: "2025-03-26", capabilities: {} });
     expect(init.status).toBe(200);
     expect(init.body.result).toMatchObject({
-      // S7: only the single-message 2024-11-05 revision is advertised.
-      protocolVersion: "2024-11-05",
+      protocolVersion: "2025-03-26",
       serverInfo: { name: "tico-town-market" },
       capabilities: { tools: {} },
     });

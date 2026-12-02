@@ -4,6 +4,9 @@ import type { TownBusinessCategory, TownCpiQuarter, TownEconomics, TownSpendBuck
  * Per-category operating economics for Joseph's independent businesses. Tickets are 2023 dollars
  * (scaled by the pack's BLS CPI quarter), shaped on small-town Eastern Oregon norms.
  */
+/** Cash or short-term credit available for nonessential local purchases. */
+export const HOUSEHOLD_DISCRETIONARY_FLOOR = -1500;
+
 export type TownTouristKind = "dining" | "shopping" | "outdoor" | "lodging" | "fuel";
 export type TownContractKind =
   | "catering"
@@ -79,7 +82,7 @@ export const TOWN_CATEGORY_ECONOMICS: Partial<Record<TownBusinessCategory, TownC
   },
   cafe: {
     ticket: 12, touristTicket: 30, cogsRate: 0.3, cpi: "food", perishableDailyRate: 0.03, servePerStaffHour: 10, bucket: "dining",
-    touristKind: "dining", touristWeight: 0.8, regionalPerDay: 6, storagePerStaff: 70, wholesaler: FOOD_WHOLESALER, leadDays: 1,
+    touristKind: "dining", touristWeight: 0.8, regionalPerDay: 6, storagePerStaff: 155, wholesaler: FOOD_WHOLESALER, leadDays: 1,
     equipment: "espresso machine", breakdownPerDay: 0.005, repairCost: 1100, seasonalStaffing: 0.7, stocked: true,
     contract: { kind: "catering", chancePerDay: 0.015, minAmount: 400, maxAmount: 1800, buyers: CATERING_BUYERS },
   },
@@ -90,7 +93,7 @@ export const TOWN_CATEGORY_ECONOMICS: Partial<Record<TownBusinessCategory, TownC
     contract: { kind: "catering", chancePerDay: 0.03, minAmount: 1200, maxAmount: 5200, buyers: CATERING_BUYERS },
   },
   lodging: {
-    ticket: 0, touristTicket: 125, cogsRate: 0.1, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 8, bucket: null,
+    ticket: 0, touristTicket: 115, cogsRate: 0.1, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 8, bucket: null,
     touristKind: "lodging", touristWeight: 1, regionalPerDay: 0, storagePerStaff: 60, wholesaler: "Blue Mountain Linen & Supply", leadDays: 2,
     equipment: "boiler", breakdownPerDay: 0.003, repairCost: 3200, seasonalStaffing: 0.7, stocked: true,
     contract: {
@@ -99,7 +102,7 @@ export const TOWN_CATEGORY_ECONOMICS: Partial<Record<TownBusinessCategory, TownC
     },
   },
   rv_park: {
-    ticket: 0, touristTicket: 48, cogsRate: 0.08, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 10, bucket: null,
+    ticket: 0, touristTicket: 43, cogsRate: 0.08, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 10, bucket: null,
     touristKind: "lodging", touristWeight: 0.7, regionalPerDay: 0, storagePerStaff: 120, wholesaler: "Blue Mountain Linen & Supply", leadDays: 2,
     equipment: "septic lift pump", breakdownPerDay: 0.004, repairCost: 1500, seasonalStaffing: 1, stocked: true,
   },
@@ -116,7 +119,7 @@ export const TOWN_CATEGORY_ECONOMICS: Partial<Record<TownBusinessCategory, TownC
     contract: { kind: "contractor_account", chancePerDay: 0.04, minAmount: 1500, maxAmount: 9000, buyers: ["Wallowa Valley Builders", "Eagle Cap Construction", "Prairie Creek Ranch", "Enterprise School District"] },
   },
   fuel: {
-    ticket: 52, touristTicket: 60, cogsRate: 0.88, cpi: "fuel", perishableDailyRate: 0, servePerStaffHour: 18, bucket: "fuel_auto",
+    ticket: 52, touristTicket: 60, cogsRate: 0.90, cpi: "fuel", perishableDailyRate: 0, servePerStaffHour: 18, bucket: "fuel_auto",
     touristKind: "fuel", touristWeight: 1, regionalPerDay: 30, storagePerStaff: 320, wholesaler: "Hwy 82 Fuel Haulers", leadDays: 1,
     equipment: "fuel dispenser", breakdownPerDay: 0.004, repairCost: 2200, seasonalStaffing: 0.2, stocked: true,
   },
@@ -126,40 +129,40 @@ export const TOWN_CATEGORY_ECONOMICS: Partial<Record<TownBusinessCategory, TownC
     equipment: "POS terminal", breakdownPerDay: 0.002, repairCost: 450, seasonalStaffing: 0.9, stocked: true,
   },
   art_gallery: {
-    ticket: 80, touristTicket: 150, cogsRate: 0.5, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 6, bucket: "retail_gifts",
+    ticket: 80, touristTicket: 130, cogsRate: 0.53, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 6, bucket: "retail_gifts",
     touristKind: "shopping", touristWeight: 0.6, regionalPerDay: 1, storagePerStaff: 60, wholesaler: "Wallowa Artisan Consignment", leadDays: 2,
     equipment: "gallery lighting and POS", breakdownPerDay: 0.002, repairCost: 600, seasonalStaffing: 0.9, stocked: true,
     contract: { kind: "art_commission", chancePerDay: 0.008, minAmount: 2500, maxAmount: 16_000, buyers: ["City of Boise Public Art", "Ellensburg Arts Commission", "Sun Valley Private Collector", "Wallowa County Courthouse"] },
   },
   apparel: {
-    ticket: 42, touristTicket: 62, cogsRate: 0.5, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 8, bucket: "retail_gifts",
-    touristKind: "shopping", touristWeight: 0.8, regionalPerDay: 1, storagePerStaff: 110, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
+    ticket: 42, touristTicket: 67, cogsRate: 0.47, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 8, bucket: "retail_gifts",
+    touristKind: "shopping", touristWeight: 0.8, regionalPerDay: 3, storagePerStaff: 110, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
     equipment: "POS terminal", breakdownPerDay: 0.002, repairCost: 450, seasonalStaffing: 0.9, stocked: true,
   },
   jewelry: {
     ticket: 75, touristTicket: 140, cogsRate: 0.45, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 5, bucket: "retail_gifts",
-    touristKind: "shopping", touristWeight: 0.8, regionalPerDay: 1, storagePerStaff: 120, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
+    touristKind: "shopping", touristWeight: 0.8, regionalPerDay: 7, storagePerStaff: 120, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
     equipment: "polishing lathe", breakdownPerDay: 0.002, repairCost: 700, seasonalStaffing: 0.9, stocked: true,
   },
   chocolatier: {
-    ticket: 16, touristTicket: 30, cogsRate: 0.34, cpi: "food", perishableDailyRate: 0.006, servePerStaffHour: 10, bucket: "retail_gifts",
-    touristKind: "shopping", touristWeight: 1.2, regionalPerDay: 2, storagePerStaff: 90, wholesaler: FOOD_WHOLESALER, leadDays: 1,
+    ticket: 19, touristTicket: 42, cogsRate: 0.30, cpi: "food", perishableDailyRate: 0.006, servePerStaffHour: 10, bucket: "retail_gifts",
+    touristKind: "shopping", touristWeight: 1.4, regionalPerDay: 17, storagePerStaff: 90, wholesaler: FOOD_WHOLESALER, leadDays: 1,
     equipment: "tempering machine", breakdownPerDay: 0.004, repairCost: 1400, seasonalStaffing: 0.8, stocked: true,
   },
   liquor_store: {
-    ticket: 30, touristTicket: 40, cogsRate: 0.72, cpi: "food", perishableDailyRate: 0, servePerStaffHour: 10, bucket: "retail_gifts",
-    touristKind: "shopping", touristWeight: 0.6, regionalPerDay: 14, storagePerStaff: 160, wholesaler: "Oregon Liquor & Cannabis Commission", leadDays: 2,
+    ticket: 42, touristTicket: 55, cogsRate: 0.63, cpi: "food", perishableDailyRate: 0, servePerStaffHour: 10, bucket: "retail_gifts",
+    touristKind: "shopping", touristWeight: 0.8, regionalPerDay: 17, storagePerStaff: 160, wholesaler: "Oregon Liquor & Cannabis Commission", leadDays: 2,
     equipment: "walk-in cooler", breakdownPerDay: 0.003, repairCost: 1600, seasonalStaffing: 0.4, stocked: true,
   },
   distillery: {
-    ticket: 36, touristTicket: 62, cogsRate: 0.3, cpi: "food", perishableDailyRate: 0, servePerStaffHour: 8, bucket: "retail_gifts",
-    touristKind: "shopping", touristWeight: 0.6, regionalPerDay: 2, storagePerStaff: 90, wholesaler: FOOD_WHOLESALER, leadDays: 2,
+    ticket: 48, touristTicket: 78, cogsRate: 0.27, cpi: "food", perishableDailyRate: 0, servePerStaffHour: 8, bucket: "retail_gifts",
+    touristKind: "shopping", touristWeight: 0.85, regionalPerDay: 9, storagePerStaff: 90, wholesaler: FOOD_WHOLESALER, leadDays: 2,
     equipment: "copper still", breakdownPerDay: 0.003, repairCost: 3400, seasonalStaffing: 0.7, stocked: true,
     contract: { kind: "wholesale_account", chancePerDay: 0.015, minAmount: 800, maxAmount: 3200, buyers: ["Enterprise Liquor Agency", "Wallowa Lake Lodge Bar", "Terminal Gravity Taproom"] },
   },
   outdoor_outfitter: {
-    ticket: 48, touristTicket: 85, cogsRate: 0.45, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 7, bucket: "outdoor_rec",
-    touristKind: "outdoor", touristWeight: 0.9, regionalPerDay: 4, storagePerStaff: 110, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
+    ticket: 58, touristTicket: 100, cogsRate: 0.40, cpi: "materials", perishableDailyRate: 0, servePerStaffHour: 7, bucket: "outdoor_rec",
+    touristKind: "outdoor", touristWeight: 1.05, regionalPerDay: 9, storagePerStaff: 110, wholesaler: RETAIL_WHOLESALER, leadDays: 2,
     equipment: "rental fleet", breakdownPerDay: 0.003, repairCost: 1200, seasonalStaffing: 0.7, stocked: true,
   },
   guide_service: {
@@ -218,6 +221,7 @@ export const RESIDENT_LOCAL_SHARE: Record<Exclude<TownSpendBucket, "housing" | "
 
 export const RESIDENT_SPEND_BUCKETS = Object.keys(RESIDENT_BUCKET_TICKET) as Array<keyof typeof RESIDENT_BUCKET_TICKET>;
 export type ResidentSpendBucket = (typeof RESIDENT_SPEND_BUCKETS)[number];
+export const DISCRETIONARY_RESIDENT_BUCKETS: ReadonlySet<ResidentSpendBucket> = new Set(["dining", "retail_gifts", "outdoor_rec", "hardware_home"]);
 
 /** Minutes a resident trip of each bucket takes. */
 export const BUCKET_TRIP_MINUTES: Record<ResidentSpendBucket, number> = {

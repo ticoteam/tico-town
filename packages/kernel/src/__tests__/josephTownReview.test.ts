@@ -213,7 +213,7 @@ describe("S9: receipts behind unpaid bills survive", () => {
       for (const bill of k.billsFor(CAFE)) {
         if (bill.status !== "open" && bill.status !== "overdue") continue;
         const receipt = bill.refOrderId ? b.receipts.find((r) => r.orderId === bill.refOrderId) : undefined;
-        if (!held && bill.kind === "wholesale_invoice" && receipt && receipt.deliveredUnits < receipt.orderedUnits) {
+        if (!held && bill.kind === "wholesale_invoice" && !bill.reconciled && receipt && receipt.deliveredUnits < receipt.orderedUnits && k.state.bills.find((invoice) => invoice.id === bill.id)?.genuine) {
           held = bill.id;
           continue;
         }

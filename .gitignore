@@ -14,3 +14,4 @@ coverage/
 # EC2 sandbox runtime data (replays, tokens, Tico state) and local overrides
 deploy/ec2/data/
 deploy/ec2/tico.env
+deploy/ec2/joseph.generated.json

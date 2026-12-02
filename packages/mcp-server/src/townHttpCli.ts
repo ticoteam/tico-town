@@ -3,7 +3,8 @@
  * Usage: --town joseph-or [--port 8787] [--host 127.0.0.1] [--seed 1] [--private-seed <n>]
  *          [--baseline diligent|naive] [--mcp-businesses a,b,...] [--tokens-file tokens.json] [--tokens-out tokens.json]
  *          [--owner-tokens-file owners.json] [--admin-token-file <path> | --admin-token <t>] [--human-owner]
- *          [--turn-barrier] [--turn-timeout-ms 30000] [--auto-tick-ms <ms>] [--cors-origin <origin>] [--replay-out replay.json]
+ *          [--turn-barrier] [--turn-timeout-ms 30000] [--auto-tick-ms <ms>] [--cors-origin <origin>] [--web-dir <dir>] [--tokens-dir <dir>]
+ *          [--replay-in replay.json] [--replay-out replay.json] [--checkpoint-days <n>]
  * Token files map business id → token. Without --tokens-file, Tico and owner tokens are generated for
  * --mcp-businesses (default: none, so every business runs its scripted baseline) and written to
  * --tokens-out / --tokens-out.owners / --tokens-out.admin (mode 0600), or printed to stderr.
@@ -12,10 +13,11 @@
  * --auto-tick-ms advances the clock 5 sim minutes every <ms> of wall time (a live map without an admin driver).
  */
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { JosephTownKernel, independentBusinesses, loadJosephOregonPack, type TownBaselinePolicy } from "@tico-town/kernel";
+import { JosephTownKernel, independentBusinesses, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog } from "@tico-town/kernel";
 import { MIN_TOKEN_LENGTH } from "./httpServer.js";
 import { writePrivateFileAtomic } from "./privateFile.js";
 import { createTownHttpServer } from "./townHttpServer.js";
@@ -38,6 +40,7 @@ const { values } = parseArgs({
     "tokens-file": { type: "string" },
     "owner-tokens-file": { type: "string" },
     "tokens-out": { type: "string" },
+    "tokens-dir": { type: "string" },
     "admin-token": { type: "string" },
     "admin-token-file": { type: "string" },
     "human-owner": { type: "boolean", default: false },
@@ -45,7 +48,10 @@ const { values } = parseArgs({
     "turn-timeout-ms": { type: "string", default: "30000" },
     "auto-tick-ms": { type: "string" },
     "cors-origin": { type: "string" },
+    "web-dir": { type: "string" },
+    "replay-in": { type: "string" },
     "replay-out": { type: "string" },
+    "checkpoint-days": { type: "string" },
     "allow-insecure-bind": { type: "boolean", default: false },
   },
 });
@@ -84,7 +90,22 @@ function readTokenFile(path: string, flag: string): Record<string, string> {
 const list = (raw: string | undefined) => raw?.split(",").map((s) => s.trim()).filter(Boolean);
 const newToken = () => randomBytes(24).toString("base64url");
 
-const ticoById = values["tokens-file"] ? readTokenFile(values["tokens-file"], "--tokens-file") : Object.fromEntries((list(values["mcp-businesses"]) ?? []).map((id) => [id, newToken()]));
+const checkpointDays = values["checkpoint-days"] === undefined ? undefined : Number(values["checkpoint-days"]);
+if (checkpointDays !== undefined && (!Number.isSafeInteger(checkpointDays) || checkpointDays < 1 || !values["replay-out"])) {
+  fail("--checkpoint-days requires a positive integer and --replay-out.");
+}
+let restored: JosephTownKernel | undefined;
+if (values["replay-in"] !== undefined) {
+  try {
+    const replay = JSON.parse(readFileSync(values["replay-in"], "utf8")) as TownReplayLog;
+    restored = JosephTownKernel.replay(replay, pack);
+  } catch (error) {
+    fail(`Cannot resume --replay-in: ${(error as Error).message}`);
+  }
+}
+const restoredIds = restored?.state.businesses.filter((b) => b.controller === "mcp").map((b) => b.id);
+
+const ticoById = values["tokens-file"] ? readTokenFile(values["tokens-file"], "--tokens-file") : Object.fromEntries((list(values["mcp-businesses"]) ?? restoredIds ?? []).map((id) => [id, newToken()]));
 const ownerById = values["owner-tokens-file"] ? readTokenFile(values["owner-tokens-file"], "--owner-tokens-file") : Object.fromEntries(Object.keys(ticoById).map((id) => [id, newToken()]));
 
 function toMap(byId: Record<string, string>, label: string): Map<string, string> {
@@ -99,6 +120,9 @@ function toMap(byId: Record<string, string>, label: string): Map<string, string>
 }
 const tokens = toMap(ticoById, "Tico");
 const ownerTokens = toMap(ownerById, "Owner");
+if (restoredIds && (tokens.size !== restoredIds.length || restoredIds.some((id) => !Object.hasOwn(ticoById, id)))) {
+  fail("The Tico token business IDs must match the MCP-controlled businesses in --replay-in.");
+}
 
 if (values["admin-token"] !== undefined && values["admin-token-file"] !== undefined) fail("Use --admin-token or --admin-token-file, not both.");
 let givenAdminToken = values["admin-token"];
@@ -122,12 +146,7 @@ function emit(path: string | undefined, label: string, content: unknown): void {
   }
   process.stderr.write(`Wrote ${label} to ${path} (mode 0600)\n`);
 }
-const out = values["tokens-out"];
-if (!values["tokens-file"] && tokens.size > 0) emit(out, "Tico tokens (Authorization: Bearer <token> on /mcp)", ticoById);
-if (!values["owner-tokens-file"] && ownerTokens.size > 0) emit(out && `${out}.owners`, "Owner tokens (/api/my-business, /api/my-business/action, /api/owner-reply)", ownerById);
-if (givenAdminToken === undefined) emit(out && `${out}.admin`, "Admin token (/api/tick, /api/admin/stats)", adminToken);
-
-const kernel = new JosephTownKernel(
+const kernel = restored ?? new JosephTownKernel(
   {
     seed,
     privateSeed,
@@ -140,33 +159,81 @@ const kernel = new JosephTownKernel(
 
 let server: Server;
 try {
-  server = createTownHttpServer({ kernel, tokens, ownerTokens, adminToken, corsOrigin: values["cors-origin"], turnBarrier: values["turn-barrier"], turnTimeoutMs });
+  server = createTownHttpServer({ kernel, tokens, ownerTokens, adminToken, corsOrigin: values["cors-origin"], turnBarrier: values["turn-barrier"], turnTimeoutMs, webDir: values["web-dir"], onAdvance: saveIfDue });
 } catch (err) {
   fail((err as Error).message);
 }
+const tokenDirArg = values["tokens-dir"];
+if (tokenDirArg === "") fail("--tokens-dir requires a directory.");
+const tokenDir = tokenDirArg === undefined ? undefined : resolve(tokenDirArg);
+if (tokenDir !== undefined) {
+  const ticoDir = join(tokenDir, "tico");
+  const ownerDir = join(tokenDir, "owners");
+  try {
+    const tokenDirs = [tokenDir, ticoDir, ownerDir];
+    for (const directory of tokenDirs) {
+      if (!lstatSync(directory, { throwIfNoEntry: false })) mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (!lstatSync(directory).isDirectory()) throw new Error(`Token directory must be a real directory: ${directory}`);
+    }
+    for (const directory of tokenDirs) chmodSync(directory, 0o700);
+    for (const [id, token] of Object.entries(ticoById)) writePrivateFileAtomic(join(ticoDir, `${id}.token`), `${token}\n`);
+    for (const [id, token] of Object.entries(ownerById)) writePrivateFileAtomic(join(ownerDir, `${id}.owner.token`), `${token}\n`);
+    writePrivateFileAtomic(join(tokenDir, "admin.token"), `${adminToken}\n`);
+  } catch (err) {
+    fail(`Cannot write --tokens-dir: ${(err as Error).message}`, 1);
+  }
+  process.stderr.write(`Wrote isolated tokens to ${tokenDir} (mode 0600)\n`);
+}
+if (!tokenDir || values["tokens-out"]) {
+  const out = values["tokens-out"];
+  if (!values["tokens-file"] && tokens.size > 0) emit(out, "Tico tokens (Authorization: Bearer <token> on /mcp)", ticoById);
+  if (!values["owner-tokens-file"] && ownerTokens.size > 0) emit(out && `${out}.owners`, "Owner tokens (/api/my-business, /api/my-business/action, /api/owner-reply)", ownerById);
+  if (givenAdminToken === undefined) emit(out && `${out}.admin`, "Admin token (/api/tick, /api/admin/stats)", adminToken);
+}
+
 server.listen(port, values.host, () => {
   const address = server.address();
   const actual = typeof address === "object" && address ? address.port : port;
-  process.stderr.write(`Joseph, OR (${businessIds.length} businesses, ${kernel.population.citizens.length} residents, seed ${seed}, ${tokens.size} on MCP) on http://${values.host}:${actual}/mcp\n`);
+  process.stderr.write(`Joseph, OR (${businessIds.length} businesses, ${kernel.population.citizens.length} residents, seed ${kernel.config.seed}, ${tokens.size} on MCP) on http://${values.host}:${actual}/mcp\n`);
 });
-const autoTick = autoTickMs !== undefined ? setInterval(() => (kernel.finished ? clearInterval(autoTick) : kernel.stepMinutes(5)), autoTickMs) : undefined;
+const autoTick = autoTickMs === undefined || kernel.finished ? undefined : setInterval(() => {
+  kernel.stepMinutes(5);
+  saveIfDue();
+  if (kernel.finished) clearInterval(autoTick);
+}, autoTickMs);
 
-function writeReplay(): void {
+let checkpointDay = kernel.state.day;
+let savedCompletion = false;
+
+function writeReplay(): boolean {
   const path = values["replay-out"];
-  if (!path) return;
+  if (!path) return true;
   try {
     writePrivateFileAtomic(path, `${JSON.stringify(kernel.exportReplay())}\n`);
     process.stderr.write(`Replay written to ${path}\n`);
+    return true;
   } catch (err) {
     process.stderr.write(`Failed to write --replay-out ${path}: ${(err as Error).message}\n`);
     process.exitCode = 1;
+    return false;
   }
 }
+
+function saveIfDue(): void {
+  if (savedCompletion) return;
+  const due = checkpointDays !== undefined && kernel.state.day - checkpointDay >= checkpointDays;
+  if ((kernel.finished || due) && writeReplay()) {
+    checkpointDay = kernel.state.day;
+    savedCompletion = kernel.finished;
+  }
+}
+
+saveIfDue();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     if (autoTick) clearInterval(autoTick);
     server.close();
-    writeReplay();
+    if (!savedCompletion) writeReplay();
     process.exit();
   });
 }

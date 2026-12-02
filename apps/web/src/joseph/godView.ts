@@ -1,14 +1,32 @@
+import { addDays, townWeekdayOf, type TownPack } from "@tico-town/kernel";
 import { businessInspector, citizenCard, civicCard, moverCard, replayCitizenCard } from "./cards.js";
 import { byId, clock12, count, fill, h, longDate, moneyShort, pct, titleCase, weekdayShort } from "./dom.js";
 import { LiveSlot } from "./liveSession.js";
 import { createMapSurface, type MapSurface } from "./mapView.js";
 import { TownOverlay, type Hit } from "./overlay.js";
 import { ACTIVITY_COLORS, ACTIVITY_LEGEND, ATTRACTION_COLOR, CIVIC_COLOR, CREDIT_UNION_COLOR, LIGHT_COLORS, LIGHT_LABELS, TOURIST_COLOR, TRUCK_COLOR, placesCollection, type BizLight, type TownGeo } from "./townGeo.js";
-import { LiveTown, SPEEDS, citizenId, normalizeServerUrl, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame } from "./townSource.js";
+import { DEFAULT_START, LiveTown, SPEEDS, citizenId, normalizeServerUrl, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame } from "./townSource.js";
 
 type Selection = { type: "citizen"; idx: number } | { type: "business"; id: string } | { type: "civic"; id: string } | { type: "mover"; id: string; kind: string } | null;
 
 const HOME_VIEW = { center: [-117.2296, 45.3543] as [number, number], zoom: 15.6, pitch: 35 };
+
+export function nextChiefJosephDays(pack: TownPack, date: string): { date: string; label: string } {
+  const peaks = pack.economics.calendarEvents.events.filter((event) => /Chief Joseph/i.test(event.name)).map((event) => {
+    let saturday = event.start;
+    while (saturday < event.end && townWeekdayOf(saturday) !== "sa") saturday = addDays(saturday, 1);
+    return { date: saturday, label: `${event.name} ${saturday.slice(0, 4)}` };
+  });
+  const firstEligibleDate = date < DEFAULT_START.date ? DEFAULT_START.date : addDays(date, 1);
+  return peaks.find((peak) => peak.date >= firstEligibleDate) ?? peaks[0]!;
+}
+
+export function januaryFreeze(pack: TownPack): { date: string; minF: number } {
+  const january = pack.weather.filter((row) => row[0].slice(5, 7) === "01");
+  const snowy = january.filter((row) => row[2] <= 10 && row[4] > 0);
+  const coldest = (snowy.length ? snowy : january).reduce((best, row) => row[2] < best[2] ? row : best);
+  return { date: coldest[0], minF: coldest[2] };
+}
 
 export interface GodViewHandle {
   show(): void;
@@ -16,6 +34,8 @@ export interface GodViewHandle {
   /** The frame on screen right now (live or local). */
   current(): TownFrame | null;
   liveBase(): string | null;
+  isConnecting(): boolean;
+  connectTo(origin: string): Promise<void>;
   /** Swaps to the canvas renderer, as a lost WebGL context does. */
   remountCanvas(): Promise<void>;
 }
@@ -59,6 +79,9 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   let scrubIdx: number | null = null;
   let selection: Selection = null;
   let liveProfile: { id: string; profile: CitizenProfile } | null = null;
+  let profileRequest: { id: string; day: number; minute: number } | null = null;
+  let localSort = sortEl.value;
+  const privateSorts = [...sortEl.options].filter((option) => option.value === "profit" || option.value === "cash");
   let lightsSig = "";
   let pitched = true;
   let visible = true;
@@ -173,34 +196,17 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     syncPlay();
   });
 
-  function nextCjd(): { date: string; label: string } {
-    const date = local.kernel.date;
-    const events = local.pack.economics.calendarEvents.events.filter((e) => /Chief Joseph/i.test(e.name));
-    // The next rodeo ahead; past the last one, start over at the first (the kernel rebuilds).
-    const ev = events.find((e) => e.start > date) ?? events[0]!;
-    return { date: ev.start, label: `${ev.name} ${ev.start.slice(0, 4)}` };
-  }
-
-  function nextFreeze(): { date: string; minF: number } {
-    const date = local.kernel.date;
-    const jan = local.pack.weather.filter((r) => r[0].slice(5, 7) === "01");
-    const record = jan.reduce((a, r) => (r[2] < a[2] ? r : a));
-    const ahead = jan.filter((r) => r[0] > date);
-    if (ahead.length === 0 || record[0] > date) return { date: record[0], minF: record[2] };
-    const year = ahead[0]![0].slice(0, 4);
-    const coldest = ahead.filter((r) => r[0].startsWith(year)).reduce((a, r) => (r[2] < a[2] ? r : a));
-    return { date: coldest[0], minF: coldest[2] };
-  }
+  const freeze = januaryFreeze(local.pack);
+  jumpFreeze.title = `Jump to ${longDate(freeze.date)} (${freeze.minF}°F)`;
 
   jumpCjd.addEventListener("click", () => {
-    const t = nextCjd();
+    const t = nextChiefJosephDays(local.pack, current()?.date ?? local.kernel.date);
     scrubIdx = null;
     void local.goTo(t.date, 10 * 60, `Fast-forwarding to ${t.label}…`);
   });
   jumpFreeze.addEventListener("click", () => {
-    const t = nextFreeze();
     scrubIdx = null;
-    void local.goTo(t.date, 7 * 60, `Fast-forwarding to the ${Math.round(t.minF)}°F freeze on ${longDate(t.date)}…`);
+    void local.goTo(freeze.date, 7 * 60, `Fast-forwarding to the ${freeze.minF}°F freeze on ${longDate(freeze.date)}…`);
   });
 
   scrub.addEventListener("input", () => {
@@ -217,11 +223,17 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     render(local.frames[idx]!, true);
   });
 
-  local.onBusy((busy, label, progress) => {
-    loadingEl.hidden = !busy;
+  function syncLocalControls(): void {
+    const showingLive = Boolean(live) || slot.connecting;
+    loadingEl.hidden = showingLive || !local.busy;
+    for (const button of [jumpCjd, jumpFreeze, playBtn]) button.disabled = showingLive || local.busy;
+    if (visible) local.setSuspended(showingLive);
+  }
+
+  local.onBusy((_busy, label, progress) => {
     loadingLabel.textContent = label;
     loadingBar.style.width = `${Math.round(progress * 100)}%`;
-    for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = busy || Boolean(live);
+    syncLocalControls();
   });
 
   // ---------------------------------------------------------------- live server
@@ -248,7 +260,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       // Tracked before the first await, so its callbacks can tell whether it is still ours.
       let made: LiveTown | null = null;
       const ours = () => made !== null && slot.owns(made);
-      const client = await slot.connect(
+      const connection = slot.connect(
         () =>
           (made = new LiveTown(
             base,
@@ -259,6 +271,9 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
                 // First live frame: leave replay before it renders, so the scrubber reads Live.
                 live = made;
                 scrubIdx = null;
+                localSort = sortEl.value;
+                sortEl.value = "customers";
+                for (const option of privateSorts) option.disabled = true;
                 scrubLabel.textContent = "Live";
               }
               liveFrame = f;
@@ -271,11 +286,13 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
           )),
         (c) => c.start(),
       );
+      syncLocalControls();
+      const client = await connection;
       if (!client) return;
+      local.pause();
       live = client;
       scrubIdx = null;
       connectBtn.textContent = "Disconnect";
-      for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = true;
       scrub.disabled = true;
       for (const b of speedsEl.querySelectorAll("button")) (b as HTMLButtonElement).disabled = true;
     } catch (err) {
@@ -283,6 +300,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       if (wasPlaying) local.play();
     } finally {
       connectBtn.disabled = false;
+      syncLocalControls();
       syncPlay();
     }
   }
@@ -292,10 +310,13 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     live = null;
     liveFrame = null;
     liveProfile = null;
+    profileRequest = null;
+    for (const option of privateSorts) option.disabled = false;
+    sortEl.value = localSort;
     // Back to the newest local frame: a scrub position from before connecting would freeze the view.
     scrubIdx = null;
     connectBtn.textContent = "Connect";
-    for (const b of [jumpCjd, jumpFreeze, playBtn]) b.disabled = false;
+    syncLocalControls();
     scrub.disabled = false;
     for (const b of speedsEl.querySelectorAll("button")) (b as HTMLButtonElement).disabled = false;
     setStatus("Local simulation");
@@ -314,6 +335,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   function select(hit: Hit | null): void {
     selection = hit;
     liveProfile = null;
+    profileRequest = null;
     if (overlay) {
       overlay.selectedCitizen = hit?.type === "citizen" ? hit.idx : null;
       overlay.selectedBusiness = hit?.type === "business" || hit?.type === "civic" ? hit.id : null;
@@ -383,21 +405,20 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       fill(inspectorEl, citizenCard(p, local.citizenExtras(sel.idx), handlers, close));
       return;
     }
-    if (liveProfile?.id === id) fill(inspectorEl, citizenCard(liveProfile.profile, null, handlers, close));
-    else fill(inspectorEl, h("div", { class: "jv-empty" }, h("span", { class: "muted", text: `Loading ${id}…` })));
     const client = live;
-    client
-      ?.citizen(id)
-      .then((profile) => {
-        if (live !== client || selection?.type !== "citizen" || citizenId(selection.idx) !== id) return;
-        liveProfile = { id, profile };
-        fill(inspectorEl, citizenCard(profile, null, handlers, close));
-      })
-      .catch((err: Error) => {
-        // Disconnect aborts the lookup; its "cancelled" error belongs to a session that's gone.
-        if (live !== client) return;
-        setStatus(`Citizen: ${err.message}`, "warn");
-      });
+    if (!client || (profileRequest?.id === id && profileRequest.day === f.day && profileRequest.minute === f.minuteOfDay)) return;
+    if (liveProfile?.id !== id) fill(inspectorEl, h("div", { class: "jv-empty" }, h("span", { class: "muted", text: `Loading ${id}…` })));
+    const request = { id, day: f.day, minute: f.minuteOfDay };
+    profileRequest = request;
+    void client.citizen(id).then((profile) => {
+      if (profileRequest !== request) return;
+      liveProfile = { id, profile };
+      fill(inspectorEl, citizenCard(profile, null, handlers, close));
+    }).catch((err: Error) => {
+      if (profileRequest !== request) return;
+      profileRequest = null;
+      setStatus(`Citizen: ${err.message}`, "warn");
+    });
   }
 
   // ---------------------------------------------------------------- telemetry & directory
@@ -498,10 +519,14 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       surface.setPlaces(placesCollection(geo.places, lights(f)));
     }
     renderHud(f);
+    if (f.source === "local") {
+      const peak = nextChiefJosephDays(local.pack, f.date);
+      jumpCjd.title = `Jump to ${peak.label} on ${longDate(peak.date)}`;
+    }
     renderKpis(f);
     syncPlay();
     renderDirectory(f);
-    if (selection?.type !== "citizen" || f.source === "local" || liveProfile === null || f.seq % 2 === 0) renderInspector(f);
+    renderInspector(f);
     const n = local.frames.length;
     if (!live) {
       scrub.max = String(Math.max(0, n - 1));
@@ -524,7 +549,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   return {
     show() {
       visible = true;
-      local.setSuspended(false);
+      syncLocalControls();
       overlay?.resume();
       requestAnimationFrame(() => {
         surface?.resize();
@@ -539,6 +564,11 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     },
     current,
     liveBase: () => live?.base ?? null,
+    isConnecting: () => slot.connecting,
+    connectTo(origin) {
+      serverInput.value = origin;
+      return connect();
+    },
     remountCanvas: () => mountSurface("canvas"),
   };
 }

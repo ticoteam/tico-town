@@ -1,6 +1,10 @@
+import { createReadStream, realpathSync, statSync, accessSync, constants } from "node:fs";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   TOWN_MCP_TOOLS,
+  TOWN_RULES,
   buildCitizenProfile,
   buildOwnerPortal,
   buildTownPublicState,
@@ -14,7 +18,7 @@ import {
   DEFAULT_TURN_TIMEOUT_MS,
   MAX_TURN_TIMEOUT_MS,
   MIN_TOKEN_LENGTH,
-  SUPPORTED_PROTOCOL_VERSIONS,
+  negotiateProtocolVersion,
   bearer,
   makeTokenMatcher,
   readBody,
@@ -26,7 +30,6 @@ import {
   handleJsonRpcMessage,
   isObject,
   toolResult,
-  validateToolArguments,
   type JsonRpcResponse,
   type McpRequestHandler,
 } from "./server.js";
@@ -83,6 +86,9 @@ export function parseOwnerAction(raw: unknown): { ok: true; action: TownAction }
     if (!ok) return { ok: false, error: `${type}.${name} must be ${kind === "id" ? `a string id (1–${MAX_ID_LENGTH} chars)` : kind === "text" ? `text (1–${MAX_REASON_LENGTH} chars)` : kind === "number" ? "a finite number" : "true or false"}.` };
     action[name] = v;
   }
+  if ((type === "draw_credit" || type === "repay_credit") && ((action.amount as number) < 0.01 || (action.amount as number) > TOWN_RULES.maxCreditAmount)) {
+    return { ok: false, error: `${type}.amount must be between 0.01 and ${TOWN_RULES.maxCreditAmount}.` };
+  }
   return { ok: true, action: action as unknown as TownAction };
 }
 
@@ -102,11 +108,8 @@ export function createTownMcpHandler(kernel: JosephTownKernel, businessId: strin
   function callMethod(method: string, params: Record<string, unknown>): unknown {
     switch (method) {
       case "initialize": {
-        const requested = params.protocolVersion;
-        const protocolVersion =
-          typeof requested === "string" && (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
         return {
-          protocolVersion,
+          protocolVersion: negotiateProtocolVersion(params.protocolVersion),
           serverInfo: TOWN_SERVER_INFO,
           capabilities: { tools: {} },
           instructions:
@@ -124,8 +127,6 @@ export function createTownMcpHandler(kernel: JosephTownKernel, businessId: strin
         const tool = toolsByName.get(name);
         if (!tool) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, `Unknown tool: ${clipName(name)}`);
         if (!isObject(args)) throw new RpcError(JSON_RPC_ERROR.INVALID_PARAMS, "tools/call `arguments` must be an object.");
-        const invalid = validateToolArguments(tool, args);
-        if (invalid) return toolResult({ ok: false, error: `Invalid arguments: ${invalid}` });
         if (name === "end_turn" && options.turnBarrier && args.minute === undefined) {
           return toolResult({ ok: false, error: `end_turn needs minute (the turn you are ending, now ${kernel.now}) while the turn barrier is on.` });
         }
@@ -154,7 +155,32 @@ export interface TownHttpServerOptions {
   /** `POST /api/tick` with `waitForBarrier` waits for every MCP business's `end_turn`. Default off. */
   turnBarrier?: boolean;
   turnTimeoutMs?: number;
+  webDir?: string;
+  /** Runs after admin time advancement, including the final tick. */
+  onAdvance?: () => void;
 }
+
+const STATIC_TYPES = new Map([
+  [".html", "text/html; charset=utf-8"], [".js", "text/javascript; charset=utf-8"],
+  [".mjs", "text/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"],
+  [".json", "application/json; charset=utf-8"], [".geojson", "application/geo+json"],
+  [".svg", "image/svg+xml"], [".png", "image/png"], [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"], [".gif", "image/gif"], [".webp", "image/webp"],
+  [".avif", "image/avif"], [".ico", "image/x-icon"], [".wasm", "application/wasm"],
+  [".woff", "font/woff"], [".woff2", "font/woff2"], [".txt", "text/plain; charset=utf-8"],
+]);
+
+function staticFile(root: string, path: string) {
+  const actual = realpathSync(resolve(root, `.${path}`));
+  const rel = relative(root, actual);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return;
+  const stat = statSync(actual);
+  if (stat.isFile()) return { actual, size: stat.size };
+}
+
+const reservedPath = (path: string) =>
+  path === "/api" || path.startsWith("/api/") || path === "/mcp" || path.startsWith("/mcp/") || path === "/health" || path.startsWith("/health/");
+const MISSING_STATIC_FILE_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "ELOOP", "ENAMETOOLONG", "EINVAL"]);
 
 /**
  * HTTP server for the Joseph, OR living town:
@@ -166,6 +192,12 @@ export interface TownHttpServerOptions {
  */
 export function createTownHttpServer(options: TownHttpServerOptions): Server {
   const { kernel, tokens, adminToken, corsOrigin } = options;
+  const webRoot = options.webDir === undefined ? undefined : realpathSync(options.webDir);
+  if (webRoot !== undefined) {
+    const index = staticFile(webRoot, "/index.html");
+    if (!index) throw new Error("--web-dir must contain a readable index.html.");
+    accessSync(index.actual, constants.R_OK);
+  }
   const ownerTokens = options.ownerTokens ?? new Map<string, string>();
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const allTokens = [...tokens.keys(), ...ownerTokens.keys()];
@@ -279,15 +311,26 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     }
     const params = await readJson(req, res);
     if (!params) return;
-    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs"].includes(k));
+    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs", "expectedAbsoluteMinute", "requireAllTurns"].includes(k));
     if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
-    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs } = params;
+    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs, expectedAbsoluteMinute, requireAllTurns = false } = params;
     if (minutes !== undefined && days !== undefined) return send(res, 400, { error: "Send minutes or days, not both." });
     if (minutes !== undefined && (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_TICK_MINUTES)) {
       return send(res, 400, { error: `minutes must be an integer from 1 to ${MAX_TICK_MINUTES}.` });
     }
     if (days !== undefined && (!Number.isInteger(days) || (days as number) < 1 || (days as number) > kernel.totalDays)) {
       return send(res, 400, { error: `days must be an integer from 1 to ${kernel.totalDays}.` });
+    }
+    if (expectedAbsoluteMinute !== undefined) {
+      if (!Number.isSafeInteger(expectedAbsoluteMinute) || (expectedAbsoluteMinute as number) < 0) {
+        return send(res, 400, { error: "expectedAbsoluteMinute must be a non-negative integer." });
+      }
+      if (expectedAbsoluteMinute !== kernel.now) {
+        return send(res, 409, { error: "The clock has already moved.", absoluteMinute: kernel.now });
+      }
+    }
+    if (typeof requireAllTurns !== "boolean" || (requireAllTurns && !wait)) {
+      return send(res, 400, { error: "requireAllTurns must be a boolean and requires waitForBarrier." });
     }
     if (typeof wait !== "boolean") return send(res, 400, { error: "waitForBarrier must be a boolean." });
     if (wait && !turnBarrier) return send(res, 400, { error: "waitForBarrier needs a server started with the turn barrier on." });
@@ -300,10 +343,14 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       timedOut = await waitForBarrier(timeoutMs as number);
       for (const id of timedOut) turnTimeouts[id] = (turnTimeouts[id] ?? 0) + 1;
     }
+    if (requireAllTurns && timedOut.length > 0) {
+      return send(res, 409, { error: "The turn barrier timed out without advancing.", absoluteMinute: kernel.now, timedOut, turnTimeouts: { ...turnTimeouts } });
+    }
     if (turnBarrier) endedTurn.clear();
     if (days !== undefined) kernel.runDays(days as number);
     else kernel.stepMinutes((minutes as number | undefined) ?? 5);
-    send(res, 200, { date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, finished: kernel.finished, kpis: kernel.kpis(), ...(turnBarrier ? { timedOut, turnTimeouts: { ...turnTimeouts } } : {}) });
+    options.onAdvance?.();
+    send(res, 200, { date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished, kpis: kernel.kpis(), ...(turnBarrier ? { timedOut, turnTimeouts: { ...turnTimeouts } } : {}) });
   }
 
   function handleAdminStats(req: IncomingMessage, res: ServerResponse): void {
@@ -314,6 +361,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       date: kernel.date,
       day: kernel.state.day,
       minute: kernel.state.minute,
+      absoluteMinute: kernel.now,
       mcpBusinesses: mcpBusinessIds,
       turnBarrier,
       endedTurn: [...endedTurn].filter(([, m]) => m === kernel.now).map(([id]) => id).sort(),
@@ -356,8 +404,40 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     send(res, result.accepted ? 200 : 409, result);
   }
 
+  async function serveStatic(req: IncomingMessage, res: ServerResponse, rawPath: string): Promise<void> {
+    if (!webRoot || (req.method !== "GET" && req.method !== "HEAD")) return send(res, 404, { error: "Not found." });
+    let path: string;
+    try {
+      path = decodeURIComponent(rawPath);
+    } catch {
+      return send(res, 400, { error: "Invalid path." });
+    }
+    if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || path.includes("\0") ||
+        path.split("/").some((segment) => segment.startsWith(".")) || reservedPath(path)) {
+      return send(res, 404, { error: "Not found." });
+    }
+    if (path === "/") path = "/index.html";
+    let file: ReturnType<typeof staticFile>;
+    try {
+      file = staticFile(webRoot, path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!code || !MISSING_STATIC_FILE_CODES.has(code)) throw error;
+    }
+    if (!file) return send(res, 404, { error: "Not found." });
+    const extension = extname(path).toLowerCase();
+    res.writeHead(200, {
+      "Content-Type": STATIC_TYPES.get(extension) ?? "application/octet-stream",
+      "Content-Length": file.size,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": extension !== ".html" && path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    });
+    if (req.method === "HEAD") res.end();
+    else await pipeline(createReadStream(file.actual), res);
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    const path = (req.url ?? "/").split("?", 1)[0]!;
     if (req.method === "OPTIONS" && corsOrigin) {
       req.resume();
       return send(res, 204, undefined, {
@@ -392,14 +472,14 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       case "/health":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
-        return send(res, 200, { ok: true, town: kernel.pack.meta.id, date: kernel.date, minute: kernel.state.minute, finished: kernel.finished });
+        return send(res, 200, { ok: true, town: kernel.pack.meta.id, date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished });
       case "/api/state":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
         return send(res, 200, buildTownPublicState(kernel));
       default:
         req.resume();
-        return send(res, 404, { error: "Not found." });
+        return serveStatic(req, res, path);
     }
   }
 

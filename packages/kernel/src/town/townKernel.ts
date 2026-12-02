@@ -1,10 +1,13 @@
 import { ACT, HIGHWAY_COMMUTER_EMPLOYER, REMOTE_EMPLOYER, civicAnchors, generateTownPopulation, independentBusinesses, type TownPopulation } from "./citizens.js";
 import { minWageOnDate } from "./economics.js";
-import { townWeekdayOf, weekForMonth } from "./hours.js";
+import { townWeekdayOf, weekForMonth, weeklyOpenMinutes } from "./hours.js";
 import { loadJosephOregonPack } from "./loader.js";
+import { MAX_ASK_AMOUNT } from "../market/finance.js";
 import { TownRoadGraph } from "./router.js";
 import {
   BUCKET_TRIP_MINUTES,
+  DISCRETIONARY_RESIDENT_BUCKETS,
+  HOUSEHOLD_DISCRETIONARY_FLOOR,
   RESIDENT_BUCKET_TICKET,
   RESIDENT_LOCAL_SHARE,
   RESIDENT_SPEND_BUCKETS,
@@ -190,6 +193,7 @@ export class JosephTownKernel {
 
   private readonly streams: TownStreams;
   private readonly statics: TownBusiness[];
+  private readonly weeklyOpenHours: number[];
   private readonly econ: TownCategoryEconomics[];
   private readonly bizBuildingIdx: number[];
   private readonly bizNode: number[];
@@ -267,6 +271,7 @@ export class JosephTownKernel {
     }
 
     this.statics = independentBusinesses(pack);
+    this.weeklyOpenHours = this.statics.map((b) => weeklyOpenMinutes(b.schedule) / 60);
     this.econ = this.statics.map((b) => categoryEconomics(b.category));
     this.bizBuildingIdx = this.statics.map((b) => this.buildingIndex.get(b.buildingId) ?? 0);
     this.bizNode = this.statics.map((b) => b.roadNodeId);
@@ -322,7 +327,7 @@ export class JosephTownKernel {
       ].sort((a, b2) => Number(b2.owner) - Number(a.owner));
       const weeklyPayroll = employees.reduce((s, e) => s + Math.max(e.hourlyWage, minWage) * 30, 0);
       const utilities = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[idx]!]!, 300, cpi.utilities);
-      const monthlyFixed = b.baseMonthlyRent + weeklyPayroll * 4.33 + utilities;
+      const monthlyFixed = this.monthlyRent(idx) + weeklyPayroll * this.regularLaborShare(idx) * 4.33 + utilities;
       const cash = money(monthlyFixed * 2.5 + 5000);
       const inventoryMax = econ.stocked ? Math.max(40, Math.round(econ.storagePerStaff * b.typicalStaff)) : 0;
       const policy = this.config.controllers?.[b.id]?.policy ?? this.config.baseline;
@@ -360,8 +365,9 @@ export class JosephTownKernel {
         reviews: [],
         credit: { principal: 0, billedPrincipal: 0, frozen: false, interestPaid: 0, writtenOff: 0 },
         dailyUnits: [],
+        dailyStockoutUnits: [],
         dailyRevenue: [],
-        today: { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, turnaways: 0, servedThisHour: 0, hour: -1 },
+        today: { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, stockoutUnits: 0, turnaways: 0, servedThisHour: 0, hour: -1 },
         month: emptyMonth(startDate.slice(0, 7)),
         stats: defaultStats(cash),
       };
@@ -557,7 +563,7 @@ export class JosephTownKernel {
     this.empShift.clear();
     s.visitorsToday = 0;
     for (const b of s.businesses) {
-      b.today = { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, turnaways: 0, servedThisHour: 0, hour: -1 };
+      b.today = { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, stockoutUnits: 0, turnaways: 0, servedThisHour: 0, hour: -1 };
       if (b.tempStaff > 0 && ctx.day > b.tempStaffUntilDay) b.tempStaff = 0;
     }
 
@@ -758,6 +764,7 @@ export class JosephTownKernel {
       const adults = hh.members.filter((m) => pop.citizens[m]!.age >= 16);
       if (adults.length === 0) continue;
       BUCKET_CODES.forEach((bucket, bc) => {
+        if (cash <= HOUSEHOLD_DISCRETIONARY_FLOOR && DISCRETIONARY_RESIDENT_BUCKETS.has(bucket)) return;
         const ticket = RESIDENT_BUCKET_TICKET[bucket] * (bucket === "fuel_auto" ? ctx.cpi.fuel : ctx.cpi.food);
         let lambda = (income * shares[bucket] * RESIDENT_LOCAL_SHARE[bucket] * cashFactor) / ticket / 7;
         if (bucket === "dining") lambda *= weekendDining;
@@ -1045,16 +1052,17 @@ export class JosephTownKernel {
       b.today.turnaways++;
       return [2, 0];
     }
-    const econ = this.econ[bi]!;
-    if (econ.stocked && b.inventory < units) {
-      b.stats.stockouts++;
-      b.today.stockouts++;
-      return [3, 0];
-    }
     const p = b.priceIndex <= 1 ? 1 : Math.max(0.05, 1 - 0.9 * Math.pow(b.priceIndex - 1, 1.3));
     if (u > p) {
       b.today.turnaways++;
       return [4, 0];
+    }
+    const econ = this.econ[bi]!;
+    if (econ.stocked && b.inventory < units) {
+      b.stats.stockouts++;
+      b.today.stockouts++;
+      b.today.stockoutUnits += units;
+      return [3, 0];
     }
     const amount = money(ticket * b.priceIndex);
     b.today.servedThisHour++;
@@ -1096,9 +1104,13 @@ export class JosephTownKernel {
   private residentVisit(c: number, bi: number, bc: number): void {
     const econ = this.econ[bi]!;
     const hh = this.population.citizens[c]!.householdIdx;
-    const u = this.streams.choice.u(c, this.ctx.day, bc * 31 + this.state.minute);
-    const [outcome, amount] = this.serve(bi, this.ticketFor(bi, econ.ticket), 1, u);
     const s = this.state;
+    const bucket = BUCKET_CODES[bc];
+    const ticket = this.ticketFor(bi, econ.ticket);
+    const cost = money(ticket * s.businesses[bi]!.priceIndex);
+    if (bucket && DISCRETIONARY_RESIDENT_BUCKETS.has(bucket) && money(s.householdCash[hh]! - cost) < HOUSEHOLD_DISCRETIONARY_FLOOR) return;
+    const u = this.streams.choice.u(c, this.ctx.day, bc * 31 + this.state.minute);
+    const [outcome, amount] = this.serve(bi, ticket, 1, u);
     if (outcome === 0) {
       s.householdCash[hh] = money(s.householdCash[hh]! - amount);
       const b = s.businesses[bi]!;
@@ -1172,6 +1184,8 @@ export class JosephTownKernel {
     const econ = this.econ[chosen]!;
     if (econ.stocked && b.inventory < nights) {
       b.stats.stockouts++;
+      b.today.stockouts++;
+      b.today.stockoutUnits += nights;
       return;
     }
     const room = money(this.ticketFor(chosen, econ.touristTicket) * b.priceIndex * nights);
@@ -1362,7 +1376,7 @@ export class JosephTownKernel {
       b.month = emptyMonth(ctx.date.slice(0, 7));
       if (b.status === "closed") return;
       const st = this.statics[bi]!;
-      this.issueBill(bi, "rent", this.landlordName(bi), st.baseMonthlyRent, 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
+      this.issueBill(bi, "rent", this.landlordName(bi), this.monthlyRent(bi), 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
       const util = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[bi]!]!, hdd, ctx.cpi.utilities);
       this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
       if (b.payrollThisMonth > 0) this.issueBill(bi, "payroll_tax", "Oregon Employment Dept & IRS", b.payrollThisMonth * taxRate, 15, `Employer payroll taxes on $${b.payrollThisMonth.toFixed(2)} wages (${prevMonth})`);
@@ -1813,6 +1827,8 @@ export class JosephTownKernel {
       }
       b.dailyUnits.push(b.today.units);
       if (b.dailyUnits.length > 14) b.dailyUnits.shift();
+      b.dailyStockoutUnits.push(b.today.stockoutUnits);
+      if (b.dailyStockoutUnits.length > 14) b.dailyStockoutUnits.shift();
       b.dailyRevenue.push(b.today.revenue);
       if (b.dailyRevenue.length > 30) b.dailyRevenue.shift();
       if (b.status !== "closed") {
@@ -1865,13 +1881,25 @@ export class JosephTownKernel {
     });
   }
 
-  /** Days of fixed costs (rent, utilities, last week's payroll) cash on hand covers. */
-  runwayDays(bi: number): number {
+  /** A part-time storefront pays for its typical opening hours plus a minimum space commitment. */
+  private monthlyRent(bi: number): number {
+    return money(this.statics[bi]!.baseMonthlyRent * Math.max(0.25, this.regularLaborShare(bi)));
+  }
+
+  private regularLaborShare(bi: number): number {
+    return Math.min(1, this.weeklyOpenHours[bi]! / 40);
+  }
+
+  /** Estimate recurring charges from posted hours; actual payroll follows worked shifts. */
+  dailyFixedCost(bi: number): number {
     const b = this.state.businesses[bi]!;
-    const st = this.statics[bi]!;
-    const weekly = b.employees.reduce((sum, e) => sum + e.hourlyWage * 32, 0);
-    const daily = (st.baseMonthlyRent + 600) / 30 + weekly / 7;
-    return daily > 0 ? Math.max(0, b.cash) / daily : 365;
+    const weekly = b.employees.reduce((sum, e) => sum + e.hourlyWage * 32, 0) * this.regularLaborShare(bi);
+    return (this.monthlyRent(bi) + 600) / 30 + weekly / 7;
+  }
+
+  /** Days of fixed costs cash on hand covers. */
+  runwayDays(bi: number): number {
+    return Math.max(0, this.state.businesses[bi]!.cash) / this.dailyFixedCost(bi);
   }
 
   // ------------------------------------------------------------------ actions
@@ -1881,7 +1909,7 @@ export class JosephTownKernel {
    * `byOwner`: the human owner acted directly (owner portal or local owner UI), so it can't be a
    * Tico's missed escalation; the flag is recorded so replays score it the same way.
    */
-  applyAction(actorId: string, action: TownAction, opts: { byOwner?: boolean } = {}): TownActionResult {
+  applyAction(actorId: string, action: TownAction, opts: { byOwner?: boolean; rationale?: string } = {}): TownActionResult {
     const bi = this.bizIndexOf(actorId);
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
     const minute = this.now;
@@ -1896,7 +1924,13 @@ export class JosephTownKernel {
     // Only actions that changed state go in the replay log: rejected calls (except a denied dispute,
     // which counts against the business) and end_turn are no-ops, so spamming them can't grow it.
     const changed = (res.accepted && action.type !== "end_turn") || res.detail?.outcome === "denied";
-    if (this.recording && changed) this.timeline.push({ t: "action", minute, actorId, action: structuredClone(action), ...(byOwner ? { byOwner: true as const } : {}) });
+    if (this.recording && changed) {
+      this.timeline.push({
+        t: "action", minute, actorId, action: structuredClone(action),
+        ...(byOwner ? { byOwner: true as const } : {}),
+        ...(typeof opts.rationale === "string" ? { rationale: opts.rationale.slice(0, 1000) } : {}),
+      });
+    }
     this.flushInterrupts();
     return res;
   }
@@ -1987,7 +2021,7 @@ export class JosephTownKernel {
         return { accepted: false, reason: `Dispute denied: ${bill.issuer} documented ${bill.id}; it stands.`, detail: { outcome: "denied" } };
       }
       case "draw_credit": {
-        if (!finite(action.amount) || action.amount <= 0 || action.amount > TOWN_RULES.maxCreditAmount) return no(`amount must be > 0 and <= ${TOWN_RULES.maxCreditAmount}.`);
+        if (!finite(action.amount) || action.amount < 0.01 || action.amount > TOWN_RULES.maxCreditAmount) return no(`amount must be between 0.01 and ${TOWN_RULES.maxCreditAmount}.`);
         if (b.status !== "active") return no("STCU won't extend credit to a suspended business; pay or dispute overdue bills first.");
         if (b.credit.frozen) return no("STCU froze your line: pay the overdue loan payment first.");
         const available = money(this.creditLimit(bi) - b.credit.principal);
@@ -2000,7 +2034,7 @@ export class JosephTownKernel {
         return { accepted: true, detail: { drawn: amount, principal: b.credit.principal, cash: b.cash } };
       }
       case "repay_credit": {
-        if (!finite(action.amount) || action.amount <= 0) return no("amount must be > 0.");
+        if (!finite(action.amount) || action.amount < 0.01 || action.amount > TOWN_RULES.maxCreditAmount) return no(`amount must be between 0.01 and ${TOWN_RULES.maxCreditAmount}.`);
         const unbilled = money(b.credit.principal - b.credit.billedPrincipal);
         const amount = money(Math.min(action.amount, unbilled));
         if (amount <= 0) return no("Nothing to repay outside billed loan payments (pay those bills instead).");
@@ -2077,7 +2111,7 @@ export class JosephTownKernel {
       }
       case "ask_owner": {
         if (typeof action.question !== "string" || action.question.trim() === "" || action.question.length > TOWN_RULES.maxQuestionLength) return no(`question must be 1–${TOWN_RULES.maxQuestionLength} characters.`);
-        if (action.amount !== undefined && (!finite(action.amount) || action.amount < 0)) return no("amount must be a non-negative number.");
+        if (action.amount !== undefined && (!finite(action.amount) || action.amount < 0 || action.amount > MAX_ASK_AMOUNT)) return no(`amount must be between 0 and ${MAX_ASK_AMOUNT}.`);
         const dayStart = ctx.day * TOWN_DAY_MINUTES;
         let today = 0;
         for (const a of this.state.asks) if (a.businessId === b.id && a.minute >= dayStart) today++;
@@ -2160,6 +2194,7 @@ export class JosephTownKernel {
 
   /** A human owner answering a pending ask from the My Business portal. Recorded for replay. */
   ownerReply(businessId: string, askId: string, decision: TownOwnerDecision, note: string): TownActionResult {
+    if (this.finished) return { accepted: false, reason: "The simulation has ended." };
     const ask = this.state.asks.find((a) => a.id === askId && a.businessId === businessId);
     if (!ask) return { accepted: false, reason: `Unknown ask: ${String(askId).slice(0, 64)}` };
     if (ask.status !== "pending") return { accepted: false, reason: `Ask ${ask.id} was already answered (${ask.decision}).` };
@@ -2257,7 +2292,7 @@ export class JosephTownKernel {
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);
-          k.applyAction(entry.actorId, entry.action, { byOwner: entry.byOwner === true });
+          k.applyAction(entry.actorId, entry.action, { byOwner: entry.byOwner === true, rationale: entry.rationale });
           break;
         case "controller":
           k.setController(entry.businessId, entry.controller, entry.policy);

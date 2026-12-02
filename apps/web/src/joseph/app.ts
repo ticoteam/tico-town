@@ -12,8 +12,7 @@ export interface JosephApp {
   onOpenBusiness(cb: () => void): void;
 }
 
-function startFromQuery(): { date: string; minute: number } {
-  const q = new URLSearchParams(location.search);
+function startFromQuery(q: URLSearchParams): { date: string; minute: number } {
   const date = q.get("start");
   const t = q.get("t");
   const m = t && /^(\d{1,2}):(\d{2})$/.exec(t);
@@ -23,7 +22,7 @@ function startFromQuery(): { date: string; minute: number } {
   };
 }
 
-export function initJoseph(): JosephApp {
+export function initJoseph(url = new URL(window.location.href)): JosephApp {
   const topbar = document.querySelector<HTMLElement>(".topbar");
   const syncTop = () => topbar && document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
   syncTop();
@@ -41,7 +40,9 @@ export function initJoseph(): JosephApp {
 
   let openCb: () => void = () => undefined;
   let current: "god" | "business" | null = null;
-  const q = new URLSearchParams(location.search);
+  const q = url.searchParams;
+  const sameOrigin = q.get("live") === "1" ? url.origin : null;
+  let autoConnect = sameOrigin !== null;
   const seatId = q.get("business") ?? DEFAULT_SEAT;
 
   const god = initGodView(local, geo, {
@@ -51,13 +52,15 @@ export function initJoseph(): JosephApp {
       openCb();
     },
   });
-  const biz = initMyBusiness(local, geo, { placeName, defaultServer: () => god.liveBase() });
+  const biz = initMyBusiness(local, geo, { placeName, defaultServer: () => god.liveBase() ?? sameOrigin });
 
-  const start = startFromQuery();
+  if (sameOrigin && url.hash === "#business") biz.openLive(sameOrigin);
+
+  const start = startFromQuery(q);
   void local.goTo(start.date, start.minute, `Simulating Joseph from Jan 1, 2023 to ${start.date}…`).then(() => {
     if (local.kernel.business(seatId)) local.takeSeat(seatId);
     local.publish();
-    if (q.get("paused") !== "1") local.play();
+    if (q.get("paused") !== "1" && !god.liveBase() && !god.isConnecting() && !biz.isLive()) local.play();
     // The owner may already be in Live Token mode; booting mustn't switch them back to local.
     if (!biz.isLive()) biz.open(local.seat?.businessId ?? seatId);
     if (current === "god") god.show();
@@ -69,6 +72,10 @@ export function initJoseph(): JosephApp {
       if (mode === "god") {
         biz.hide();
         god.show();
+        if (autoConnect && sameOrigin) {
+          autoConnect = false;
+          void god.connectTo(sameOrigin);
+        }
       } else if (mode === "business") {
         god.hide();
         biz.show();

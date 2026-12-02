@@ -97,7 +97,7 @@ pnpm import-town --town joseph-or --cache-dir .cache  # keep raw responses to re
 
 #### Living town (`--town joseph-or`)
 
-`JosephTownKernel` turns the pack into a deterministic town that runs 2023-01-01 → 2026-11-30 (1,430 days, under 15 s headless):
+`JosephTownKernel` turns the pack into a deterministic town that runs 2023-01-01 → 2026-11-30 (1,430 days, under 15 CPU seconds in the headless benchmark):
 
 - **Residents:** 1,054 in 518 households in real homes, matching ACS. 432 work: at the 39 independents, at civic anchors, remotely (64), or up Highway 82.
 - **Daily life:** Friday paychecks, rent and utilities on the 1st, layoffs that cut spending, ATUS-shaped days walked along real streets, and per-citizen favorite businesses spread by word of mouth.
@@ -108,17 +108,41 @@ pnpm import-town --town joseph-or --cache-dir .cache  # keep raw responses to re
 `stepMinutes(5)` (live) and `stepDay()` (fast-forward) give identical state. Every run exports a replay log that re-runs hash-for-hash.
 
 ```bash
-pnpm bench -- --mode joseph [--seeds 2] [--days 1430] [--json]   # diligent vs naive owners, replay-verified
-node packages/mcp-server/dist/httpCli.js --town joseph-or --mcp-businesses cheyenne-cafe,1917-lumber-company \
-  --tokens-out tokens.json [--human-owner] [--turn-barrier] [--auto-tick-ms 200] [--replay-out replay.json]
+pnpm bench -- --mode joseph --seeds 3 --json
+
+# Local live map with scripted businesses and wall-clock ticks.
+node packages/mcp-server/dist/httpCli.js --town joseph-or \
+  --web-dir apps/web/dist --auto-tick-ms 200 --tokens-dir .joseph-local
+
+# MCP-controlled businesses with an admin-driven clock and human owner replies.
+node packages/mcp-server/dist/httpCli.js --town joseph-or \
+  --mcp-businesses cheyenne-cafe,1917-lumber-company --turn-barrier --human-owner \
+  --web-dir apps/web/dist --tokens-dir .joseph-live --replay-out .joseph-live/replay.json --checkpoint-days 1
 ```
+
+Use one clock mode per server. Open `http://127.0.0.1:8787/?live=1` for God View and
+`http://127.0.0.1:8787/?live=1#business` for My Business. Paste the owner token into the page.
+`--web-dir` serves the built UI and API on the same origin. For a non-loopback bind behind TLS
+termination, the CLI flag is `--allow-insecure-bind`.
+
+`--tokens-dir` writes individual `tico/<id>.token`, `owners/<id>.owner.token` and `admin.token`
+files with mode 0600. Existing JSON-map consumers can keep using `--tokens-out`.
+Resume a run with `--replay-in <file>` and the original business set. Supply the original input
+credential files to preserve live tokens across restarts. Replay validates the original pack and
+simulation hashes. Replay files from earlier economics calibrations require their original build.
+`--replay-out` saves on completion and clean shutdown. With
+`--checkpoint-days <n>`, it also saves at least every n simulated days when the driver advances time.
+
+The [Joseph EC2 runbook](deploy/ec2/README.md#joseph-oregon) covers the 10- or 39-business Compose stack
+and its barrier-aware tick driver.
 
 | Endpoint | Auth | What |
 | --- | --- | --- |
 | `POST /mcp` | Tico token | `get_town_status`, `get_my_business`, `set_business_pricing`, `order_wholesale`, `list_bills`, `pay_bill`, `dispute_bill`, `get_inbox`, `draw_credit`, `repay_credit`, `list_receivables`, `collect_receivable`, `respond_to_contract`, `hire_temp_staff`, `repair_equipment`, `ask_owner`, `end_turn`. Each token is bound to one business. Lists use keyset paging, and every reply is ≤ 16 KiB. |
+| `GET /health` | none | Town identifier, clock with `absoluteMinute`, and completion status. |
 | `GET /api/state`, `GET /api/citizen/:id` | none | Public god view: weather, KPIs, 39 business cards, citizen positions, movers. It never includes the private seed, bill truth or buyer behavior. |
 | `GET /api/my-business`, `POST /api/owner-reply` | owner token | Owner portal, plus `{ askId, decision: approve \| caution \| deny, note }`. Without `--human-owner`, a scripted owner answers at once. |
 | `POST /api/my-business/action` | owner token | The owner acts directly on their own business: `{ action: { type, ... } }` for `pay_bill`, `dispute_bill`, `collect_receivable`, `draw_credit`, `repay_credit`, `set_business_pricing`, `order_wholesale`, `hire_temp_staff`, `repair_equipment`, `respond_to_contract`. Returns `{ result, portal }`, or 400 with `{ error }`. |
-| `POST /api/tick`, `GET /api/admin/stats` | admin token | `{ minutes \| days, waitForBarrier?, timeoutMs? }` |
+| `POST /api/tick`, `GET /api/admin/stats` | admin token | Tick takes `{ minutes \| days, waitForBarrier?, timeoutMs?, expectedAbsoluteMinute?, requireAllTurns? }` and returns the clock with `absoluteMinute`. |
 
 Any business can be hot-swapped between MCP control and the scripted `diligent` / `naive` baselines with `kernel.setController(id, "mcp" | "scripted", policy?)`.
