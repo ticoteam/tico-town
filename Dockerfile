@@ -21,6 +21,8 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=build /app/packages/kernel/package.json node_modules/@tico-town/kernel/package.json
 COPY --from=build /app/packages/kernel/dist node_modules/@tico-town/kernel/dist
+# Town Packs: dist/town/loader.js imports ../../data/towns/*.json.
+COPY --from=build /app/packages/kernel/data node_modules/@tico-town/kernel/data
 COPY --from=build /app/packages/mcp-server/package.json packages/mcp-server/package.json
 COPY --from=build /app/packages/mcp-server/dist packages/mcp-server/dist
 RUN mkdir -p /data/replays /data/tokens && chown -R node:node /data && chmod 700 /data/tokens
