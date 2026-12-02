@@ -66,6 +66,8 @@ const turnTimeoutMs = Number(values["turn-timeout-ms"]);
 if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > 600_000) fail(`Invalid --turn-timeout-ms: ${values["turn-timeout-ms"]}`);
 const autoTickMs = values["auto-tick-ms"] !== undefined ? Number(values["auto-tick-ms"]) : undefined;
 if (autoTickMs !== undefined && (!Number.isInteger(autoTickMs) || autoTickMs < 10)) fail(`Invalid --auto-tick-ms: ${values["auto-tick-ms"]} (min 10)`);
+// The wall-clock auto-tick would move time without waiting for anyone's end_turn.
+if (autoTickMs !== undefined && values["turn-barrier"]) fail("--auto-tick-ms cannot be combined with --turn-barrier (drive the clock with POST /api/tick instead).");
 
 const pack = loadJosephOregonPack();
 const businessIds = independentBusinesses(pack).map((b) => b.id);

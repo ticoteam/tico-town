@@ -237,6 +237,13 @@ export function ownerReceivableView(r: TownReceivable) {
   };
 }
 
+/** Earliest due day among `bills` (a loop, so no argument-count limit on long lists). */
+function nextDueDay(bills: ReadonlyArray<{ dueMinute: number }>): number | null {
+  let min = Infinity;
+  for (const x of bills) if (x.dueMinute < min) min = x.dueMinute;
+  return min === Infinity ? null : Math.floor(min / 1440);
+}
+
 function bizIdx(k: JosephTownKernel, businessId: string): number {
   return k.state.businesses.findIndex((b) => b.id === businessId);
 }
@@ -338,11 +345,11 @@ export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
       unpaid: unpaid.length,
       overdue: unpaid.filter((x) => x.status === "overdue").length,
       totalDue: round(unpaid.reduce((s, x) => s + k.totalDue(x), 0)),
-      nextDueDay: unpaid.length > 0 ? Math.floor(Math.min(...unpaid.map((x) => x.dueMinute)) / 1440) : null,
+      nextDueDay: nextDueDay(unpaid),
     },
     receivables: { open: ar.length, amount: round(ar.reduce((s, r) => s + r.amount, 0)), overdue: ar.filter((r) => r.status === "overdue").length },
     contractOffers: k.state.offers
-      .filter((o) => o.businessId === b.id && o.status === "open")
+      .filter((o) => o.businessId === b.id && o.status === "open" && k.now < o.expiresMinute)
       .slice(0, 5)
       .map((o) => ({ id: o.id, kind: o.kind, buyer: o.buyer, amount: o.amount, units: o.units, expiresDay: Math.floor(o.expiresMinute / 1440) })),
     ownerAsks: k.state.asks

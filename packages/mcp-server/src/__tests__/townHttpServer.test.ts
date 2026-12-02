@@ -1,12 +1,15 @@
+import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import type { Server } from "node:http";
-import { JosephTownKernel, MCP_MAX_PAYLOAD_BYTES, TOWN_MCP_TOOLS } from "@tico-town/kernel";
+import { JosephTownKernel, MCP_MAX_PAYLOAD_BYTES, TOWN_MCP_TOOLS, loadJosephOregonPack } from "@tico-town/kernel";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createTownHttpServer } from "../index.js";
 
 const CAFE_TICO = "tok-cheyenne-cafe-0123456789abcdef";
 const CAFE_OWNER = "own-cheyenne-cafe-0123456789abcdef";
 const LUMBER_TICO = "tok-1917-lumber-0123456789abcdef";
+const LUMBER_OWNER = "own-1917-lumber-0123456789abcdef";
 const ADMIN = "admin-0123456789abcdef-secret";
 
 let server: Server | undefined;
@@ -23,16 +26,20 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start(kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true }), turnBarrier = false) {
+async function start(kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true }), turnBarrier = false, maxBodyBytes?: number) {
   server = createTownHttpServer({
     kernel,
     tokens: new Map([
       [CAFE_TICO, "cheyenne-cafe"],
       [LUMBER_TICO, "1917-lumber-company"],
     ]),
-    ownerTokens: new Map([[CAFE_OWNER, "cheyenne-cafe"]]),
+    ownerTokens: new Map([
+      [CAFE_OWNER, "cheyenne-cafe"],
+      [LUMBER_OWNER, "1917-lumber-company"],
+    ]),
     adminToken: ADMIN,
     turnBarrier,
+    ...(maxBodyBytes ? { maxBodyBytes } : {}),
     turnTimeoutMs: 200,
   });
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
@@ -157,5 +164,91 @@ describe("Joseph town HTTP server", () => {
     expect(() => createTownHttpServer({ kernel, tokens: new Map([["short", "cheyenne-cafe"]]) })).toThrow(/at least/);
     expect(() => createTownHttpServer({ kernel, tokens: new Map([[CAFE_TICO, "nope"]]) })).toThrow(/unknown business/);
     expect(() => createTownHttpServer({ kernel, tokens: new Map([[CAFE_TICO, "cheyenne-cafe"]]), ownerTokens: new Map([[CAFE_TICO, "cheyenne-cafe"]]) })).toThrow(/differ/);
+  });
+});
+
+const HTTP_CLI = fileURLToPath(new URL("../../dist/httpCli.js", import.meta.url));
+
+describe("Joseph town HTTP server: review fixes", () => {
+  it("S2: answers get_my_business and /api/my-business as the first requests on a fresh kernel", async () => {
+    const { base } = await start();
+    const portal = await get(base, "/api/my-business", CAFE_OWNER);
+    expect(portal.status).toBe(200);
+    expect((await portal.json()).id).toBe("cheyenne-cafe");
+    const { base: base2 } = await (async () => {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      return start();
+    })();
+    const mine = await call(base2, CAFE_TICO, "get_my_business");
+    expect(mine.isError).toBe(false);
+    expect(mine.payload.result.id).toBe("cheyenne-cafe");
+  });
+
+  it("S6: counts an end_turn only for the minute it ended, even if the clock moved some other way", async () => {
+    const { kernel, base } = await start(undefined, true);
+    expect((await call(base, CAFE_TICO, "end_turn", { minute: kernel.now + 5 })).isError).toBe(true);
+    expect((await call(base, CAFE_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
+    expect((await call(base, LUMBER_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
+    // The clock moves without the barrier (as a wall-clock auto-tick would): old acks no longer count.
+    kernel.stepMinutes(5);
+    const tick = await post(base, "/api/tick", ADMIN, { minutes: 5, waitForBarrier: true, timeoutMs: 50 });
+    expect((await tick.json()).timedOut).toEqual(["1917-lumber-company", "cheyenne-cafe"]);
+    const stats = await (await get(base, "/api/admin/stats", ADMIN)).json();
+    expect(stats.endedTurn).toEqual([]);
+  });
+
+  it("S6: the CLI refuses --auto-tick-ms with --turn-barrier", async () => {
+    const child = spawn(process.execPath, [HTTP_CLI, "--town", "joseph-or", "--port", "0", "--turn-barrier", "--auto-tick-ms", "100"]);
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    expect(code).toBe(2);
+    expect(stderr).toMatch(/--auto-tick-ms cannot be combined with --turn-barrier/);
+  }, 30_000);
+
+  it("S15: keeps owners to their own business", async () => {
+    const { kernel, base } = await start();
+    kernel.stepMinutes(600);
+    const asked = await call(base, CAFE_TICO, "ask_owner", { topic: "credit_draw", question: "Draw $3,000?", amount: 3000 });
+    const askId = asked.payload.result.createdId as string;
+    const lumberPortal = await (await get(base, "/api/my-business", LUMBER_OWNER)).json();
+    expect(lumberPortal.id).toBe("1917-lumber-company");
+    expect(JSON.stringify(lumberPortal)).not.toContain(askId);
+    const cross = await post(base, "/api/owner-reply", LUMBER_OWNER, { askId, decision: "approve", note: "Not mine." });
+    expect(cross.status).toBe(409);
+    expect(kernel.state.asks.find((a) => a.id === askId)!.status).toBe("pending");
+    expect((await post(base, "/api/owner-reply", CAFE_OWNER, { askId, decision: "deny" })).status).toBe(200);
+  });
+
+  it("S15: answers 413 for oversized bodies on /mcp, /api/tick, and /api/owner-reply", async () => {
+    const { base } = await start(undefined, false, 1024);
+    const big = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(4096) } });
+    const mcp = await fetch(`${base}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${CAFE_TICO}` }, body: big });
+    expect(mcp.status).toBe(413);
+    expect((await post(base, "/api/tick", ADMIN, { minutes: 5, pad: "x".repeat(4096) })).status).toBe(413);
+    expect((await post(base, "/api/owner-reply", CAFE_OWNER, { askId: "ask-1", decision: "approve", note: "x".repeat(4096) })).status).toBe(413);
+  });
+});
+
+describe("Joseph town HTTP server: Round 2 fixes", () => {
+  it("N5: returns at once from a barrier tick after the run has finished", async () => {
+    const short = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645 }, { ...loadJosephOregonPack(), weather: loadJosephOregonPack().weather.slice(0, 2) });
+    const { kernel, base } = await start(short, true);
+    kernel.runToEnd();
+    expect(kernel.finished).toBe(true);
+    const started = Date.now();
+    const res = await post(base, "/api/tick", ADMIN, { minutes: 5, waitForBarrier: true, timeoutMs: 5000 });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.timedOut).toEqual([]);
+    expect(body.turnTimeouts).toEqual({ "1917-lumber-company": 0, "cheyenne-cafe": 0 });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("N6: answers 400 for a malformed percent-encoded citizen id", async () => {
+    const { base } = await start();
+    const res = await get(base, "/api/citizen/%E0%A4%A");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid citizen id." });
   });
 });

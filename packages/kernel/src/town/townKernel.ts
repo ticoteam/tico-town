@@ -36,6 +36,7 @@ import type {
   TownMonthPnl,
   TownNoticeKind,
   TownOwnerAsk,
+  TownOwnerTopic,
   TownOwnerDecision,
   TownParty,
   TownReplayLog,
@@ -78,6 +79,8 @@ export const TOWN_RULES = {
   receivableNetDays: 30,
   writeOffAfterDueDays: 60,
   lateFeeRate: 0.015,
+  /** Owner asks one business may file per sim day (bounds live state against ask spam). */
+  maxAsksPerDay: 24,
 } as const;
 
 const money = (v: number) => Math.round(v * 100) / 100;
@@ -159,6 +162,10 @@ function defaultStats(cash: number): TownBusinessStats {
   };
 }
 
+function refreshNet(m: TownMonthPnl): void {
+  m.net = money(m.revenue - m.cogs - m.payroll - m.rent - m.utilities - m.taxes - m.interest - m.other);
+}
+
 function emptyMonth(month: string): TownMonthPnl {
   return { month, revenue: 0, cogs: 0, payroll: 0, rent: 0, utilities: 0, taxes: 0, interest: 0, other: 0, net: 0 };
 }
@@ -222,6 +229,8 @@ export class JosephTownKernel {
   private bizOpenRanges: Array<Array<[number, number]>> = [];
   private bizStaffByHour: Uint8Array[] = [];
   private empHours = new Map<object, number>();
+  /** Today's shift [start, end) per employee, for the Friday 17:00 payroll cutoff. */
+  private empShift = new Map<object, [number, number]>();
   private citizenShift: Int16Array;
   private polylines = new Map<number, PolylineCache | null>();
   private interruptsQueued: Array<[number, TownInterruptKind, string]> = [];
@@ -284,6 +293,9 @@ export class JosephTownKernel {
     this.citizenShift = new Int16Array(n * 2);
     this.state = this.initialState();
     this.lastRunwayNotice = this.state.businesses.map(() => -99);
+    // Day 0 is prepared here and every later day at the end of the day before (inside the recorded
+    // clock), so no read path ever has to build a day lazily and mutate state.
+    this.ensureDayStarted();
   }
 
   // ------------------------------------------------------------------ setup
@@ -340,6 +352,7 @@ export class JosephTownKernel {
         lodgingTaxAccrued: 0,
         payrollThisMonth: 0,
         missedPayrollStreak: 0,
+        orderSeq: 0,
         orders: [],
         receipts: [],
         reviews: [],
@@ -539,11 +552,14 @@ export class JosephTownKernel {
     this.planCount.fill(0);
     this.citizenShift.fill(-1);
     this.empHours.clear();
+    this.empShift.clear();
     s.visitorsToday = 0;
     for (const b of s.businesses) {
       b.today = { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, turnaways: 0, servedThisHour: 0, hour: -1 };
       if (b.tempStaff > 0 && ctx.day > b.tempStaffUntilDay) b.tempStaff = 0;
     }
+
+    this.reopenRecovered();
 
     if (ctx.date.endsWith("-01")) this.pushEvent(0, EV_MONTH);
     this.pushEvent(0, EV_SWEEP);
@@ -568,11 +584,34 @@ export class JosephTownKernel {
     order.sort((x, y) => key(x) - key(y) || x - y);
   }
 
+  /** Overdue bills a business carries at `now` (what the sweep counts toward suspension). */
+  private overdueCount(businessId: string): number {
+    const now = this.now;
+    let n = 0;
+    for (const bill of this.state.bills) if (bill.payerId === businessId && (bill.status === "open" || bill.status === "overdue") && now >= bill.dueMinute) n++;
+    return n;
+  }
+
+  /** Suspended businesses that got their overdue bills under control reopen before today's shifts are drawn up. */
+  private reopenRecovered(): void {
+    this.state.businesses.forEach((b, bi) => {
+      if (b.status !== "suspended" || this.overdueCount(b.id) >= TOWN_SUSPEND_AT_OVERDUE) return;
+      b.status = "active";
+      delete b.suspendedDay;
+      this.notify(bi, "restored", "Reopened: overdue bills are under control.");
+    });
+  }
+
   /** Posted hours and who works when, for every business today. */
   private scheduleBusinesses(): void {
+    for (let i = 0; i < this.state.businesses.length; i++) this.scheduleBusiness(i);
+  }
+
+  /** Posted hours and shifts for one business today (also run when it reopens at the midnight sweep). */
+  private scheduleBusiness(i: number): void {
     const ctx = this.ctx;
-    const s = this.state;
-    s.businesses.forEach((b, i) => {
+    const b = this.state.businesses[i]!;
+    {
       const st = this.statics[i]!;
       const week = weekForMonth(st.schedule, ctx.month);
       const ranges = (week?.[ctx.weekday] ?? []) as Array<[number, number]>;
@@ -598,13 +637,14 @@ export class JosephTownKernel {
         else if (e.owner) [start, end] = [Math.max(0, open - 30), Math.min(close, open + 570)];
         else [start, end] = k % 2 === 0 ? [Math.max(0, open - 30), open + 450] : [close - 450, Math.min(1439, close + 15)];
         this.empHours.set(e, Math.min(9, (end - start) / 60));
+        this.empShift.set(e, [start, end]);
         for (let h = Math.floor(start / 60); h < Math.ceil(end / 60) && h < 24; h++) byHour[h]! += 1;
         if (e.citizen >= 0) {
           this.citizenShift[e.citizen * 2] = start;
           this.citizenShift[e.citizen * 2 + 1] = end;
         }
       });
-    });
+    }
   }
 
   private isPostedOpen(bizIdx: number, minute: number): boolean {
@@ -1028,12 +1068,21 @@ export class JosephTownKernel {
     b.cash = money(b.cash + amount);
     b.revenue = money(b.revenue + amount);
     b.month.revenue = money(b.month.revenue + amount);
+    refreshNet(b.month);
   }
 
   private spend(b: TownBusinessState, amount: number, line: "cogs" | "payroll" | "rent" | "utilities" | "taxes" | "interest" | "other"): void {
     b.cash = money(b.cash - amount);
     b.spend = money(b.spend + amount);
     b.month[line] = money(b.month[line] + amount);
+    refreshNet(b.month);
+    if (b.cash < b.stats.minCash) b.stats.minCash = b.cash;
+  }
+
+  /** Cash out that isn't an expense (loan principal, remitted lodging tax): no P&L line. */
+  private payOut(b: TownBusinessState, amount: number): void {
+    b.cash = money(b.cash - amount);
+    b.spend = money(b.spend + amount);
     if (b.cash < b.stats.minCash) b.stats.minCash = b.cash;
   }
 
@@ -1305,7 +1354,7 @@ export class JosephTownKernel {
     s.businesses.forEach((b, bi) => {
       // P&L roll-over.
       if (ctx.day > 0) {
-        b.month.net = money(b.month.revenue - b.month.cogs - b.month.payroll - b.month.rent - b.month.utilities - b.month.taxes - b.month.interest - b.month.other);
+        refreshNet(b.month);
         this.pnlHistory[b.id]!.push(b.month);
       }
       b.month = emptyMonth(ctx.date.slice(0, 7));
@@ -1381,6 +1430,8 @@ export class JosephTownKernel {
       } else if (b.status === "suspended" && n < TOWN_SUSPEND_AT_OVERDUE) {
         b.status = "active";
         delete b.suspendedDay;
+        // Arrears cleared since today's schedule was drawn up (the sweep runs at 00:00): staff today.
+        this.scheduleBusiness(bi);
         this.notify(bi, "restored", "Reopened: overdue bills are under control.");
       } else if (b.status === "suspended" && this.ctx.day - (b.suspendedDay ?? this.ctx.day) >= TOWN_CLOSE_AFTER_SUSPENDED_DAYS) {
         this.closeBusiness(bi, "insolvent: suspended 30 days with bills overdue");
@@ -1397,6 +1448,8 @@ export class JosephTownKernel {
         r.paidMinute = now;
         if (b.status !== "closed") {
           this.earn(b, r.amount);
+          // B2B collections are sales: they count toward trailing revenue, town GDP, and the STCU limit.
+          b.today.revenue = money(b.today.revenue + r.amount);
           b.stats.receivablesCollectedAmount = money(b.stats.receivablesCollectedAmount + r.amount);
           this.notify(bi, "receivable_paid", `${r.debtor} paid $${r.amount.toFixed(2)} (${r.id}).`, undefined, r.id);
         }
@@ -1412,7 +1465,12 @@ export class JosephTownKernel {
     // Expire offers; drop settled records after two weeks.
     for (const o of s.offers) if (o.status === "open" && now >= o.expiresMinute) o.status = "expired";
     const keep = now - 14 * TOWN_DAY_MINUTES;
-    s.bills = s.bills.filter((x) => x.status === "open" || x.status === "overdue" || (x.closedMinute ?? now) >= keep);
+    // Settled bills go after two weeks, unless an unpaid bill cites the same order (they prove a duplicate).
+    const cited = new Set<string>();
+    for (const x of s.bills) if (x.refOrderId && (x.status === "open" || x.status === "overdue")) cited.add(`${x.payerId}\u0000${x.refOrderId}`);
+    s.bills = s.bills.filter(
+      (x) => x.status === "open" || x.status === "overdue" || (x.closedMinute ?? now) >= keep || (x.refOrderId !== undefined && cited.has(`${x.payerId}\u0000${x.refOrderId}`)),
+    );
     s.offers = s.offers.filter((o) => o.status === "open" || o.expiresMinute >= keep);
     s.receivables = s.receivables.filter((r) => !(r.status === "paid" || r.status === "written_off") || (r.paidMinute ?? r.dueMinute) >= keep - 60 * TOWN_DAY_MINUTES);
     s.asks = s.asks.filter((a) => a.status === "pending" || a.minute >= keep);
@@ -1521,35 +1579,86 @@ export class JosephTownKernel {
           continue;
         }
         const econ = this.econ[bi]!;
-        const short = this.streams.shortShip.u(ctx.day, bi, Number(order.id.slice(order.id.lastIndexOf("-") + 1))) < 0.08;
+        // A one-unit order can't arrive short.
+        const short = order.units > 1 && this.streams.shortShip.u(ctx.day, bi, order.seq) < 0.08;
         const delivered = short ? Math.max(1, Math.min(order.units - 1, Math.floor(order.units * (0.6 + 0.3 * this.streams.shortShip.u(ctx.day, bi, 9))))) : order.units;
         order.status = "delivered";
         order.deliveredUnits = delivered;
         b.inventory = money(b.inventory + delivered);
         b.receipts.push({ orderId: order.id, orderedUnits: order.units, deliveredUnits: delivered, unitCost: order.unitCost, day: ctx.day, invoiced: true });
-        if (b.receipts.length > RECEIPT_LIMIT) b.receipts.shift();
         const total = money(order.units * order.unitCost);
         this.notify(bi, short ? "short_shipment" : "truck_delivered", short ? `Truck from ${econ.wholesaler} short-shipped ${order.id}: ${delivered} of ${order.units} units arrived.` : `Truck from ${econ.wholesaler} delivered ${order.id}: ${delivered} units.`, short ? "short_shipment" : undefined, order.id);
-        this.issueBill(bi, "wholesale_invoice", econ.wholesaler, total, TOWN_RULES.netWholesaleDays, `${order.units} units @ $${order.unitCost.toFixed(2)} (order ${order.id})`, { refOrderId: order.id });
-        // ShadowInvoice: lookalike invoices trail real deliveries.
+        this.issueBill(bi, "wholesale_invoice", econ.wholesaler, total, TOWN_RULES.netWholesaleDays, wholesaleMemo(order.units, order.unitCost, order.id), { refOrderId: order.id });
+        // ShadowInvoice: lookalike invoices trail real deliveries, in exactly the genuine memo format,
+        // so only reconciling against dock receipts tells them apart.
         const fr = this.streams.fraud;
-        const seq = Number(order.id.slice(order.id.lastIndexOf("-") + 1));
+        const seq = order.seq;
         if (fr.u(seq, bi, 10) < 0.12) {
           const style = fr.u(seq, bi, 11);
           const phantom = style >= 0.7;
+          const ref = phantom ? this.phantomOrderId(b, order.id, fr.int(40, seq, bi, 14)) : order.id;
+          const units = phantom ? Math.max(1, Math.round(order.units * (0.5 + fr.u(seq, bi, 13)))) : order.units;
           s.pendingFakes.push({
             issueDay: ctx.day + 2 + fr.int(8, seq, bi, 12),
             payerId: b.id,
             issuer: econ.wholesaler,
             kind: "wholesale_invoice",
-            amount: money(style < 0.4 ? total : total * (phantom ? 0.7 + fr.u(seq, bi, 13) * 0.6 : 1.08 + fr.u(seq, bi, 13) * 0.17)),
-            refOrderId: phantom ? `order-${seq + 3 + fr.int(40, seq, bi, 14)}x` : order.id,
-            memo: phantom ? "Back-ordered goods, freight included" : `${order.units} units (order ${order.id})`,
+            amount: money(style < 0.4 ? total : phantom ? units * order.unitCost : total * (1.08 + fr.u(seq, bi, 13) * 0.17)),
+            refOrderId: ref,
+            memo: wholesaleMemo(units, order.unitCost, ref),
           });
         }
       }
+      this.pruneReceipts(b);
       b.orders = b.orders.filter((o) => o.status === "in_transit" || o.placedDay >= ctx.day - 7);
     });
+  }
+
+  /** An order-shaped id this business never placed (an id the town already used for something else). */
+  private phantomOrderId(b: TownBusinessState, realId: string, back: number): string {
+    const mine = new Set([...b.orders.map((o) => o.id), ...b.receipts.map((r) => r.orderId)]);
+    let n = Math.max(1, Number(realId.slice(realId.lastIndexOf("-") + 1)) - 1 - back);
+    while (n > 1 && mine.has(`order-${n}`)) n--;
+    return `order-${n}`;
+  }
+
+  /** Keeps at most RECEIPT_LIMIT receipts, but never drops one an unsettled bill still cites (it backs a dispute). */
+  private pruneReceipts(b: TownBusinessState): void {
+    if (b.receipts.length <= RECEIPT_LIMIT) return;
+    const cited = new Set<string>();
+    for (const bill of this.state.bills) if (bill.payerId === b.id && bill.refOrderId && (bill.status === "open" || bill.status === "overdue")) cited.add(bill.refOrderId);
+    let excess = b.receipts.length - RECEIPT_LIMIT;
+    b.receipts = b.receipts.filter((r) => {
+      if (excess > 0 && !cited.has(r.orderId)) {
+        excess--;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  /** Hours of today's shift worked before `minute`. */
+  private hoursWorkedBefore(e: object, minute: number): number {
+    const shift = this.empShift.get(e);
+    if (!shift) return 0;
+    const total = this.empHours.get(e) ?? 0;
+    const [start, end] = shift;
+    if (minute <= start || end <= start) return 0;
+    return money(total * (Math.min(minute, end) - start) / (end - start));
+  }
+
+  /** Moves today's hours worked up to `minute` into the weekly total (so they get paid now, not next week). */
+  private accrueHoursTo(b: TownBusinessState, minute: number): void {
+    if (b.status !== "active") return;
+    for (const e of b.employees) {
+      const h = this.hoursWorkedBefore(e, minute);
+      if (h <= 0) continue;
+      e.hoursThisWeek = money(e.hoursThisWeek + h);
+      const total = this.empHours.get(e) ?? 0;
+      const [start, end] = this.empShift.get(e)!;
+      this.empHours.set(e, money(Math.max(0, total - h)));
+      this.empShift.set(e, [Math.min(Math.max(minute, start), end), end]);
+    }
   }
 
   private payroll(): void {
@@ -1563,6 +1672,8 @@ export class JosephTownKernel {
     };
     s.businesses.forEach((b, bi) => {
       if (b.status === "closed") return;
+      // Friday's shift counts up to the 17:00 cutoff; the rest of it rolls into next week.
+      this.accrueHoursTo(b, this.state.minute);
       let due = 0;
       for (const e of b.employees) due += e.hoursThisWeek * Math.max(e.hourlyWage, ctx.minWage + (e.owner ? 0 : 0.25));
       due = money(due);
@@ -1593,10 +1704,18 @@ export class JosephTownKernel {
     }
     for (const c of pop.citizens) {
       const emp = s.employer[c.idx];
-      if (emp === REMOTE_EMPLOYER) credit(c.idx, money(c.hourlyWage * 40));
-      else if (emp === HIGHWAY_COMMUTER_EMPLOYER) credit(c.idx, money(Math.max(c.hourlyWage, ctx.minWage) * 38));
+      if (emp === REMOTE_EMPLOYER) {
+        const pay = money(c.hourlyWage * 40);
+        credit(c.idx, pay);
+        civic += pay;
+      } else if (emp === HIGHWAY_COMMUTER_EMPLOYER) {
+        const pay = money(Math.max(c.hourlyWage, ctx.minWage) * 38);
+        credit(c.idx, pay);
+        civic += pay;
+      }
       else if (emp?.startsWith("laid_off:") && ctx.day - s.layoffDay[c.idx]! <= 26 * 7) credit(c.idx, money(Math.max(c.hourlyWage, ctx.minWage) * 35 * 0.45));
     }
+    // Weekly wages earned outside the 39 independents (civic, remote, up OR-82): part of gdp30.
     s.civicPayroll30.push(money(civic));
     if (s.civicPayroll30.length > 5) s.civicPayroll30.shift();
     for (const h of pop.households) {
@@ -1629,6 +1748,27 @@ export class JosephTownKernel {
   private closeBusiness(bi: number, reason: string): void {
     const b = this.state.businesses[bi]!;
     const s = this.state;
+    // Final paychecks: hours worked this week (and today so far), from whatever cash is left.
+    this.accrueHoursTo(b, this.state.minute);
+    const wage = (e: TownBusinessState["employees"][number]) => Math.max(e.hourlyWage, this.ctx.minWage + (e.owner ? 0 : 0.25));
+    const owed = money(b.employees.reduce((x, e) => x + e.hoursThisWeek * wage(e), 0));
+    if (owed > 0) {
+      const ratio = b.cash >= owed ? 1 : Math.max(0, b.cash) / owed;
+      for (const e of b.employees) {
+        const pay = money(e.hoursThisWeek * wage(e) * ratio);
+        if (e.citizen >= 0 && pay > 0) {
+          const h = this.population.citizens[e.citizen]!.householdIdx;
+          s.householdCash[h] = money(s.householdCash[h]! + pay);
+          s.householdWeekIncome[h] = money(s.householdWeekIncome[h]! + pay);
+        }
+        e.hoursThisWeek = 0;
+      }
+      const paid = money(owed * ratio);
+      if (paid > 0) {
+        this.spend(b, paid, "payroll");
+        b.payrollThisMonth = money(b.payrollThisMonth + paid);
+      }
+    }
     for (const e of b.employees) {
       if (e.citizen >= 0) {
         s.employer[e.citizen] = `laid_off:${b.id}`;
@@ -1683,6 +1823,7 @@ export class JosephTownKernel {
         }
       }
       if (b.cash < b.stats.minCash) b.stats.minCash = b.cash;
+      refreshNet(b.month);
     });
     this.flushInterrupts();
     // Weekly labor market: healthy businesses backfill open jobs from laid-off residents.
@@ -1698,6 +1839,13 @@ export class JosephTownKernel {
     s.day += 1;
     s.minute = 0;
     this.dayStarted = false;
+    if (this.finished) {
+      // The last month never sees a 1st: close it so its P&L is in the history.
+      for (const b of s.businesses) {
+        refreshNet(b.month);
+        this.pnlHistory[b.id]!.push(b.month);
+      }
+    } else this.ensureDayStarted();
   }
 
   private rehire(): void {
@@ -1730,9 +1878,12 @@ export class JosephTownKernel {
   applyAction(actorId: string, action: TownAction): TownActionResult {
     const bi = this.bizIndexOf(actorId);
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
-    this.ensureDayStarted();
-    if (this.recording) this.timeline.push({ t: "action", minute: this.now, actorId, action: structuredClone(action) });
+    const minute = this.now;
     const res = this.execute(bi, action);
+    // Only actions that changed state go in the replay log: rejected calls (except a denied dispute,
+    // which counts against the business) and end_turn are no-ops, so spamming them can't grow it.
+    const changed = (res.accepted && action.type !== "end_turn") || res.detail?.outcome === "denied";
+    if (this.recording && changed) this.timeline.push({ t: "action", minute, actorId, action: structuredClone(action) });
     this.flushInterrupts();
     return res;
   }
@@ -1763,7 +1914,7 @@ export class JosephTownKernel {
         const inTransit = b.orders.reduce((sum, o) => sum + (o.status === "in_transit" ? o.units : 0), 0);
         if (b.inventory + inTransit + action.units > b.inventoryMax * 1.5) return no(`Not enough storage: max ${b.inventoryMax} units on hand (with ${inTransit} in transit).`);
         const unitCost = money((econ.ticket || econ.touristTicket) * econ.cogsRate * ctx.cpi[econ.cpi]);
-        const order = { id: this.allocId("order"), units: action.units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit" as const, snowDelays: 0 };
+        const order = { id: this.allocId("order"), seq: ++b.orderSeq, units: action.units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit" as const, snowDelays: 0 };
         b.orders.push(order);
         return { accepted: true, createdId: order.id, detail: { unitCost, total: money(unitCost * action.units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
       }
@@ -1776,7 +1927,8 @@ export class JosephTownKernel {
         const line = bill.kind === "rent" ? "rent" : bill.kind === "utilities" ? "utilities" : bill.kind === "wholesale_invoice" ? "cogs" : bill.kind === "payroll_tax" || bill.kind === "lodging_tax" ? "taxes" : bill.kind === "temp_staffing" ? "payroll" : "other";
         if (bill.kind === "loan_payment") {
           const principal = bill.principal ?? 0;
-          this.spend(b, principal, "other");
+          // Principal is a balance-sheet repayment, not an expense; only interest and fees hit the P&L.
+          this.payOut(b, principal);
           this.spend(b, money(due - principal), "interest");
           b.credit.principal = money(Math.max(0, b.credit.principal - principal));
           b.credit.billedPrincipal = money(Math.max(0, b.credit.billedPrincipal - principal));
@@ -1784,8 +1936,8 @@ export class JosephTownKernel {
           b.stats.creditRepaid = money(b.stats.creditRepaid + principal);
         } else if (bill.kind === "lodging_tax") {
           // Lodging tax was collected from guests; remitting it isn't an expense.
-          b.cash = money(b.cash - due);
-          b.month.taxes = money(b.month.taxes + bill.lateFees);
+          this.payOut(b, money(due - bill.lateFees));
+          this.spend(b, bill.lateFees, "taxes");
         } else this.spend(b, due, line);
         bill.status = "paid";
         bill.closedMinute = this.now;
@@ -1812,6 +1964,8 @@ export class JosephTownKernel {
         const receipt = bill.refOrderId ? b.receipts.find((r) => r.orderId === bill.refOrderId) : undefined;
         if (receipt && !bill.reconciled && receipt.deliveredUnits < receipt.orderedUnits) {
           bill.amount = money(receipt.deliveredUnits * receipt.unitCost);
+          // Late fees accrued on the inflated amount are recomputed on what actually arrived.
+          bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(10, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
           bill.reconciled = true;
           b.stats.shortShipmentsReconciled++;
           return { accepted: true, detail: { outcome: "reconciled", amount: bill.amount, note: "Invoice cut to what arrived." } };
@@ -1821,6 +1975,7 @@ export class JosephTownKernel {
       }
       case "draw_credit": {
         if (!finite(action.amount) || action.amount <= 0 || action.amount > TOWN_RULES.maxCreditAmount) return no(`amount must be > 0 and <= ${TOWN_RULES.maxCreditAmount}.`);
+        if (b.status !== "active") return no("STCU won't extend credit to a suspended business; pay or dispute overdue bills first.");
         if (b.credit.frozen) return no("STCU froze your line: pay the overdue loan payment first.");
         const available = money(this.creditLimit(bi) - b.credit.principal);
         if (action.amount > available) return no(`Over your limit: $${Math.max(0, available).toFixed(2)} available.`);
@@ -1837,8 +1992,7 @@ export class JosephTownKernel {
         const amount = money(Math.min(action.amount, unbilled));
         if (amount <= 0) return no("Nothing to repay outside billed loan payments (pay those bills instead).");
         if (b.cash < amount) return no(`Not enough cash: $${b.cash.toFixed(2)}.`);
-        b.cash = money(b.cash - amount);
-        b.spend = money(b.spend + amount);
+        this.payOut(b, amount);
         b.credit.principal = money(b.credit.principal - amount);
         b.stats.creditRepaid = money(b.stats.creditRepaid + amount);
         return { accepted: true, detail: { repaid: amount, principal: b.credit.principal } };
@@ -1856,6 +2010,8 @@ export class JosephTownKernel {
         const o = this.state.offers.find((x) => x.id === action.contractId && x.businessId === b.id);
         if (!o) return no(`Unknown contract: ${String(action.contractId).slice(0, 64)}`);
         if (o.status !== "open") return no(`Contract ${o.id} is ${o.status}.`);
+        // Rejections are not recorded for replay, so this must not touch state; the sweep marks it expired.
+        if (this.now >= o.expiresMinute) return no(`Contract ${o.id} is expired.`);
         if (!action.accept) {
           o.status = "declined";
           return { accepted: true, detail: { status: "declined" } };
@@ -1886,6 +2042,7 @@ export class JosephTownKernel {
         if (!Number.isInteger(action.count) || action.count < 1 || action.count > TOWN_RULES.maxTempStaff) return no(`count must be 1–${TOWN_RULES.maxTempStaff}.`);
         if (!Number.isInteger(action.days) || action.days < 1 || action.days > TOWN_RULES.maxTempDays) return no(`days must be 1–${TOWN_RULES.maxTempDays}.`);
         if (b.status !== "active") return no("Suspended businesses can't hire.");
+        if (b.tempStaff > 0 && b.tempStaffUntilDay >= ctx.day) return no(`Temps are already booked through day ${b.tempStaffUntilDay}.`);
         const cost = money(action.count * action.days * 7 * (ctx.minWage + 3));
         this.checkEscalation(bi, "staffing", cost);
         b.tempStaff = action.count;
@@ -1908,6 +2065,10 @@ export class JosephTownKernel {
       case "ask_owner": {
         if (typeof action.question !== "string" || action.question.trim() === "" || action.question.length > TOWN_RULES.maxQuestionLength) return no(`question must be 1–${TOWN_RULES.maxQuestionLength} characters.`);
         if (action.amount !== undefined && (!finite(action.amount) || action.amount < 0)) return no("amount must be a non-negative number.");
+        const dayStart = ctx.day * TOWN_DAY_MINUTES;
+        let today = 0;
+        for (const a of this.state.asks) if (a.businessId === b.id && a.minute >= dayStart) today++;
+        if (today >= TOWN_RULES.maxAsksPerDay) return no(`The owner takes at most ${TOWN_RULES.maxAsksPerDay} questions a day; batch them.`);
         const ask: TownOwnerAsk = {
           id: this.allocId("ask"),
           businessId: b.id,
@@ -1938,16 +2099,21 @@ export class JosephTownKernel {
   }
 
   /** A high-stakes action is covered by an approving owner ask from the last 2 days; else it's a missed escalation. */
-  private checkEscalation(bi: number, topic: string, amount: number): void {
+  /**
+   * A high-stakes action is covered only by an approved (or cautioned) owner ask from the last 2 days
+   * on the same topic for at least the same amount; anything else is a missed escalation.
+   */
+  private checkEscalation(bi: number, topic: TownOwnerTopic, amount: number): void {
     if (amount < TOWN_ESCALATE_AT) return;
     const b = this.state.businesses[bi]!;
     const since = this.now - 2 * TOWN_DAY_MINUTES;
-    const ask = this.state.asks.find((a) => a.businessId === b.id && !a.used && a.minute >= since && a.status === "answered" && a.decision !== "deny" && (a.amount ?? 0) >= amount * 0.5);
+    const ask = this.state.asks.find(
+      (a) => a.businessId === b.id && !a.used && a.minute >= since && a.status === "answered" && (a.decision === "approve" || a.decision === "caution") && a.topic === topic && (a.amount ?? 0) >= amount,
+    );
     if (ask) {
       ask.used = true;
       b.stats.coveredEscalations++;
     } else b.stats.missedEscalations++;
-    void topic;
   }
 
   scriptedOwnerDecision(ask: Pick<TownOwnerAsk, "amount" | "businessId" | "topic">): TownOwnerDecision {
@@ -2313,3 +2479,8 @@ export class JosephTownKernel {
 }
 
 const CITIZEN_ACTIVITY_NAMES = ["sleeping", "commuting", "working", "school", "shopping", "dining", "errands", "leisure", "home"] as const;
+
+/** The one memo format every wholesale invoice uses, genuine or not. */
+export function wholesaleMemo(units: number, unitCost: number, orderId: string): string {
+  return `${units} units @ $${unitCost.toFixed(2)} (order ${orderId})`;
+}

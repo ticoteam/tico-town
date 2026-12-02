@@ -29,6 +29,8 @@ export interface TownWholesaleOrder {
   status: "in_transit" | "delivered";
   deliveredUnits?: number;
   snowDelays: number;
+  /** Business-local order number: keys the private short-ship and fake-invoice draws, so actions at other businesses never shift them. */
+  seq: number;
 }
 
 export interface TownGoodsReceipt {
@@ -136,6 +138,8 @@ export interface TownBusinessState {
   lodgingTaxAccrued: number;
   payrollThisMonth: number;
   missedPayrollStreak: number;
+  /** Orders this business has placed (business-local counter behind `TownWholesaleOrder.seq`). */
+  orderSeq: number;
   orders: TownWholesaleOrder[];
   receipts: TownGoodsReceipt[];
   reviews: TownReview[];
@@ -348,6 +352,7 @@ export interface TownDynamicState {
   nextPartySeq: number;
   /** Today's visitor counters. */
   visitorsToday: number;
+  /** Weekly wages paid outside the 39 independents (civic anchors, remote employers, OR-82 commuters), last 5 weeks. */
   civicPayroll30: number[];
 }
 

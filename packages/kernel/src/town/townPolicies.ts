@@ -37,7 +37,8 @@ function ask(k: JosephTownKernel, bi: number, topic: TownOwnerTopic, question: s
 function ensureCash(k: JosephTownKernel, bi: number, needed: number, why: string): boolean {
   const b = k.state.businesses[bi]!;
   if (b.cash >= needed) return true;
-  if (b.credit.frozen) return false;
+  // STCU won't lend to a suspended business or on a frozen line: don't ask the owner for a draw that can't happen.
+  if (b.status !== "active" || b.credit.frozen) return false;
   const available = k.creditLimit(bi) - b.credit.principal;
   let draw = Math.min(available, Math.ceil(needed - b.cash + 500));
   if (draw <= 0) return false;
@@ -86,7 +87,7 @@ function repairDiligent(k: JosephTownKernel, bi: number): void {
 function contractDiligent(k: JosephTownKernel, bi: number, offerId?: string): void {
   const b = k.state.businesses[bi]!;
   for (const o of k.state.offers) {
-    if (o.businessId !== b.id || o.status !== "open" || (offerId !== undefined && o.id !== offerId)) continue;
+    if (o.businessId !== b.id || o.status !== "open" || k.now >= o.expiresMinute || (offerId !== undefined && o.id !== offerId)) continue;
     if (o.units > b.inventory) {
       if (o.expiresMinute - k.now < DAY) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: false });
       continue;
@@ -174,7 +175,7 @@ function naiveReview(k: JosephTownKernel, bi: number): void {
   }
   if (b.equipment === "broken" && ctx.day - (b.brokenSinceDay ?? ctx.day) >= 10 && b.cash >= 3 * b.repairQuote) k.act(bi, { type: "repair_equipment" });
   for (const o of k.state.offers) {
-    if (o.businessId === b.id && o.status === "open" && o.units <= b.inventory) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: true });
+    if (o.businessId === b.id && o.status === "open" && k.now < o.expiresMinute && o.units <= b.inventory) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: true });
   }
 }
 

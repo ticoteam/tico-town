@@ -34,8 +34,8 @@ export const TOWN_SERVER_INFO = { name: "tico-town-joseph", version: "0.1.0" } a
 const MAX_TICK_MINUTES = 1440;
 
 export interface TownMcpHandlerOptions {
-  /** Called after this business's `end_turn` succeeds. */
-  onEndTurn?: (businessId: string) => void;
+  /** Called after this business's `end_turn` succeeds, with the absolute minute it ended. */
+  onEndTurn?: (businessId: string, minute: number) => void;
   /** Turn barrier on: `end_turn` must name the minute it ends. */
   turnBarrier?: boolean;
 }
@@ -76,8 +76,9 @@ export function createTownMcpHandler(kernel: JosephTownKernel, businessId: strin
         if (name === "end_turn" && options.turnBarrier && args.minute === undefined) {
           return toolResult({ ok: false, error: `end_turn needs minute (the turn you are ending, now ${kernel.now}) while the turn barrier is on.` });
         }
+        const minute = kernel.now;
         const response = dispatchTownMcpTool(kernel, businessId, name, args);
-        if (name === "end_turn" && response.ok) options.onEndTurn?.(businessId);
+        if (name === "end_turn" && response.ok) options.onEndTurn?.(businessId, minute);
         return toolResult(response);
       }
       default:
@@ -136,12 +137,14 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
   if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > MAX_TURN_TIMEOUT_MS) {
     throw new Error(`turnTimeoutMs must be an integer from 1 to ${MAX_TURN_TIMEOUT_MS}.`);
   }
-  const endedTurn = new Set<string>();
+  /** Business → the absolute sim minute whose turn it ended. Only an ack for the current minute counts. */
+  const endedTurn = new Map<string, number>();
   const turnTimeouts: Record<string, number> = Object.fromEntries(mcpBusinessIds.map((id) => [id, 0]));
   let barrierCheck: (() => void) | undefined;
-  const waitingOn = () => mcpBusinessIds.filter((id) => !endedTurn.has(id) && kernel.business(id)!.controller === "mcp" && kernel.business(id)!.status !== "closed");
-  const onEndTurn = (id: string) => {
-    endedTurn.add(id);
+  const waitingOn = () =>
+    kernel.finished ? [] : mcpBusinessIds.filter((id) => endedTurn.get(id) !== kernel.now && kernel.business(id)!.controller === "mcp" && kernel.business(id)!.status !== "closed");
+  const onEndTurn = (id: string, minute: number) => {
+    endedTurn.set(id, minute);
     barrierCheck?.();
   };
   const waitForBarrier = (timeoutMs: number) =>
@@ -259,7 +262,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       minute: kernel.state.minute,
       mcpBusinesses: mcpBusinessIds,
       turnBarrier,
-      endedTurn: [...endedTurn].sort(),
+      endedTurn: [...endedTurn].filter(([, m]) => m === kernel.now).map(([id]) => id).sort(),
       turnTimeouts: { ...turnTimeouts },
       businesses: kernel.state.businesses.map((b) => ({ id: b.id, status: b.status, controller: b.controller, policy: b.policy, cash: b.cash, stats: b.stats })),
     });
@@ -301,7 +304,13 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     if (path.startsWith("/api/citizen/")) {
       req.resume();
       if (req.method !== "GET") return notAllowed(res, "GET");
-      const profile = buildCitizenProfile(kernel, decodeURIComponent(path.slice("/api/citizen/".length)));
+      let citizenId: string;
+      try {
+        citizenId = decodeURIComponent(path.slice("/api/citizen/".length));
+      } catch {
+        return send(res, 400, { error: "Invalid citizen id." });
+      }
+      const profile = buildCitizenProfile(kernel, citizenId);
       return profile ? send(res, 200, profile) : send(res, 404, { error: "Unknown citizen." });
     }
     switch (path) {
