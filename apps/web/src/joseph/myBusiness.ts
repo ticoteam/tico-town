@@ -247,11 +247,11 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       flash(res, confirmText(action, res, okText, requested));
     } catch (err) {
       if (!session.active) return;
-      // The server answered and refused; anything else (timeout, dropped connection) may have landed.
-      if (err instanceof HttpError) {
+      // 4xx means the server refused before committing; 5xx or transport failure may have landed.
+      if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
         flash({ accepted: false, reason: err.message }, "");
         void refreshLive();
-      } else unconfirmed(CONNECTION_LOST);
+      } else unconfirmed(err instanceof HttpError ? `Server error (${err.status}) — refreshing to check whether the action took effect.` : CONNECTION_LOST);
     }
   }
 

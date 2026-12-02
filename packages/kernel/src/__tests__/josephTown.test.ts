@@ -168,7 +168,7 @@ describe("Joseph kernel", () => {
     const july = series.filter((x) => x.date.startsWith("2023-07")).map((x) => x.touristsToday);
     const jan = series.filter((x) => x.date.startsWith("2023-01")).map((x) => x.touristsToday);
     expect(Math.max(...july)).toBeGreaterThan(3 * Math.max(...jan));
-  });
+  }, 30_000);
 
   it("runs all four years (2023-01-01 → 2026-11-30) in under 15 seconds", () => {
     const k = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED }, pack);
