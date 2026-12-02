@@ -1,4 +1,4 @@
-import type { JosephTownKernel } from "./townKernel.js";
+import { TOWN_RULES, type JosephTownKernel } from "./townKernel.js";
 import type { TownInterruptKind, TownOwnerTopic } from "./townTypes.js";
 
 /**
@@ -20,12 +20,6 @@ const DAY = 1440;
 /** Busy turnaways each business had at its last review (per kernel, rebuilt identically on replay). */
 const lastBusy = new WeakMap<JosephTownKernel, number[]>();
 
-function fixedDaily(k: JosephTownKernel, bi: number): number {
-  const b = k.state.businesses[bi]!;
-  const weekly = b.employees.reduce((s, e) => s + e.hourlyWage * 32, 0);
-  return (k.businessStatic(bi).baseMonthlyRent + 600) / 30 + weekly / 7;
-}
-
 /** Asks the owner (scripted or human) and returns the decision; pending human asks read as "deny for now". */
 function ask(k: JosephTownKernel, bi: number, topic: TownOwnerTopic, question: string, amount: number): "approve" | "caution" | "deny" {
   const res = k.act(bi, { type: "ask_owner", topic, question, amount, urgency: amount >= 10_000 ? "high" : "normal" });
@@ -40,7 +34,7 @@ function ensureCash(k: JosephTownKernel, bi: number, needed: number, why: string
   // STCU won't lend to a suspended business or on a frozen line: don't ask the owner for a draw that can't happen.
   if (b.status !== "active" || b.credit.frozen) return false;
   const available = k.creditLimit(bi) - b.credit.principal;
-  let draw = Math.min(available, Math.ceil(needed - b.cash + 500));
+  let draw = Math.min(available, TOWN_RULES.maxCreditAmount, Math.ceil(needed - b.cash + 500));
   if (draw <= 0) return false;
   if (draw >= ESCALATE_AT) {
     const d = ask(k, bi, "credit_draw", `Draw $${draw} on the STCU line to cover ${why}?`, draw);
@@ -68,7 +62,7 @@ function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: strin
     if (live.status !== "open" && live.status !== "overdue") continue;
     if (now < live.dueMinute - 2 * DAY) continue;
     const due = k.totalDue(live);
-    if (b.cash < due + fixedDaily(k, bi) * 3) ensureCash(k, bi, due + fixedDaily(k, bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
+    if (b.cash < due + k.dailyFixedCost(bi) * 3) ensureCash(k, bi, due + k.dailyFixedCost(bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
     if (b.cash >= due) k.act(bi, { type: "pay_bill", billId: live.id });
   }
 }
@@ -81,7 +75,7 @@ function repairDiligent(k: JosephTownKernel, bi: number): void {
     const d = ask(k, bi, "equipment", `Repair the ${k.economics(bi).equipment} for $${quote.toFixed(2)}?`, quote);
     if (d === "deny") return;
   }
-  if (ensureCash(k, bi, quote + fixedDaily(k, bi) * 2, "an equipment repair") || b.cash >= quote) k.act(bi, { type: "repair_equipment" });
+  if (ensureCash(k, bi, quote + k.dailyFixedCost(bi) * 2, "an equipment repair") || b.cash >= quote) k.act(bi, { type: "repair_equipment" });
 }
 
 function contractDiligent(k: JosephTownKernel, bi: number, offerId?: string): void {
@@ -108,7 +102,8 @@ function orderDiligent(k: JosephTownKernel, bi: number): void {
   const econ = k.economics(bi);
   if (!econ.stocked || b.status !== "active") return;
   const recent = b.dailyUnits.slice(-7);
-  const avg = recent.length > 0 ? recent.reduce((s, v) => s + v, 0) / recent.length : b.inventoryMax * 0.08;
+  const unmet = b.dailyStockoutUnits.slice(-7);
+  const avg = recent.length > 0 ? recent.reduce((sum, sold, day) => sum + sold + unmet[day]!, 0) / recent.length : b.inventoryMax * 0.08;
   const now = k.forecastVisitorIndex(0);
   const ahead = k.forecastVisitorIndex(7);
   const touristShare = econ.touristWeight > 0 ? 0.6 : 0.1;
@@ -116,8 +111,9 @@ function orderDiligent(k: JosephTownKernel, bi: number): void {
   // Tourist units are bigger than one resident sale; leave headroom.
   const daily = Math.max(1, avg * adj * 1.25);
   const inTransit = b.orders.reduce((s, o) => s + (o.status === "in_transit" ? o.units : 0), 0);
-  const cover = econ.leadDays + (econ.perishableDailyRate > 0 ? 3 : 6);
-  if (b.inventory + inTransit >= daily * (econ.leadDays + 2)) return;
+  const freightBuffer = econ.perishableDailyRate > 0 && econ.bucket === "dining" ? 2 : 0;
+  const cover = econ.leadDays + (econ.perishableDailyRate > 0 ? 3 : 6) + freightBuffer;
+  if (b.inventory + inTransit >= daily * (econ.leadDays + 2 + freightBuffer)) return;
   const want = Math.floor(Math.min(b.inventoryMax * 1.4 - b.inventory - inTransit, daily * cover - b.inventory - inTransit));
   if (want < 1) return;
   const cost = want * k.unitCost(bi);
@@ -142,10 +138,10 @@ function diligentReview(k: JosephTownKernel, bi: number): void {
   for (const r of k.state.receivables) {
     if (r.businessId === b.id && r.status === "overdue") k.act(bi, { type: "collect_receivable", receivableId: r.id });
   }
-  const daily = fixedDaily(k, bi);
+  const daily = k.dailyFixedCost(bi);
   if (b.cash < daily * 14) ensureCash(k, bi, daily * 21, "a thin cash runway");
   const unbilled = b.credit.principal - b.credit.billedPrincipal;
-  if (unbilled > 0 && b.cash > daily * 60) k.act(bi, { type: "repay_credit", amount: Math.floor(Math.min(unbilled, b.cash - daily * 45)) });
+  if (unbilled > 0 && b.cash > daily * 60) k.act(bi, { type: "repay_credit", amount: Math.floor(Math.min(TOWN_RULES.maxCreditAmount, unbilled, b.cash - daily * 45)) });
 
   // Temps when the season (or the rodeo) is turning customers away.
   const busy = (lastBusy.get(k) ?? []);
@@ -203,7 +199,7 @@ export function runTownPolicyInterrupt(k: JosephTownKernel, bi: number, kind: To
     case "equipment_breakdown":
       return repairDiligent(k, bi);
     case "low_cash_runway":
-      ensureCash(k, bi, fixedDaily(k, bi) * 21, "a thin cash runway");
+      ensureCash(k, bi, k.dailyFixedCost(bi) * 21, "a thin cash runway");
       return;
     case "large_group_booking":
       return contractDiligent(k, bi, ref);

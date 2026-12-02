@@ -1,0 +1,90 @@
+name: tico-town-joseph
+
+x-town-image: &town-image
+  image: ${JOSEPH_TOWN_IMAGE:-tico-town-joseph:local}
+  build:
+    context: ../..
+  init: true
+
+services:
+  joseph-init:
+    <<: *town-image
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["node", "/opt/joseph-launch.mjs", "init"]
+    healthcheck: { disable: true }
+    volumes:
+      - ./joseph-launch.mjs:/opt/joseph-launch.mjs:ro
+      - ./data/joseph:/run/tico-town
+
+  tico-town:
+    <<: *town-image
+    user: "10001:10001"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    entrypoint: ["node", "/opt/joseph-launch.mjs", "server"]
+    command:
+      - --town
+      - joseph-or
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8787"
+      - --web-dir
+      - /app/apps/web/dist
+      - --tokens-dir
+      - /run/tico-town/split
+      - --turn-barrier
+      - --human-owner
+      - --replay-out
+      - /run/tico-town/joseph-replay.json
+      - --checkpoint-days
+      - ${JOSEPH_CHECKPOINT_DAYS:-1}
+    environment:
+      JOSEPH_SEED: ${JOSEPH_SEED:-1}
+    depends_on:
+      joseph-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${JOSEPH_TOWN_PORT:-8787}:8787"
+    volumes:
+      - ./joseph-launch.mjs:/opt/joseph-launch.mjs:ro
+      - ./data/joseph:/run/tico-town
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(async r => { if (!r.ok || (await r.json()).town !== 'joseph-or') process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 5s
+      timeout: 3s
+      start_period: 90s
+      retries: 3
+    networks: [joseph]
+
+  joseph-clock:
+    <<: *town-image
+    profiles: [clock]
+    user: "10001:10001"
+    entrypoint: ["node", "/opt/joseph-tick-driver.mjs"]
+    command: ["--jsonl", "/var/log/joseph/kpis.jsonl"]
+    environment:
+      JOSEPH_URL: http://tico-town:8787
+      JOSEPH_VIEW_URL: http://127.0.0.1:${JOSEPH_TOWN_PORT:-8787}
+      JOSEPH_TICK_MINUTES: ${JOSEPH_TICK_MINUTES:-60}
+      JOSEPH_TICK_TIMEOUT_MS: ${JOSEPH_TICK_TIMEOUT_MS:-120000}
+      JOSEPH_TICK_INTERVAL_MS: ${JOSEPH_TICK_INTERVAL_MS:-0}
+      JOSEPH_RUN_DAYS: ${JOSEPH_RUN_DAYS:-3}
+    depends_on:
+      tico-town:
+        condition: service_healthy
+    healthcheck: { disable: true }
+    volumes:
+      - ./joseph-tick-driver.mjs:/opt/joseph-tick-driver.mjs:ro
+      - type: bind
+        source: ./data/joseph/split/admin.token
+        target: /run/tico-town/admin.token
+        read_only: true
+        bind: { create_host_path: false }
+      - ./data/joseph/logs:/var/log/joseph
+    networks: [joseph]
+
+networks:
+  joseph:
+    driver: bridge

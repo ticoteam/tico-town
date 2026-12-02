@@ -1,0 +1,39 @@
+{
+  "presets": {
+    "iconic": [
+      "1917-lumber-company",
+      "arrowhead-chocolates",
+      "bronze-antler-bed-and-breakfast",
+      "cheyenne-cafe",
+      "embers-brewhouse",
+      "joseph-hardware-inc",
+      "mt-joseph-family-foods",
+      "pauls-service-station",
+      "stubborn-mule-saloon-and-steakhouse",
+      "valley-bronze-gallery"
+    ],
+    "half": [
+      "1917-lumber-company",
+      "arrowhead-chocolates",
+      "aspen-grove-gallery",
+      "bronze-antler-bed-and-breakfast",
+      "cheyenne-cafe",
+      "copper-creek-mercantile",
+      "embers-brewhouse",
+      "five-peaks-rv-park",
+      "indian-lodge-motel",
+      "joseph-fly-shope-and-lamb-trading",
+      "joseph-hardware-inc",
+      "la-laguna-family-mexican-restaurant",
+      "mt-joseph-family-foods",
+      "old-towns-cafe",
+      "pauls-service-station",
+      "stein-distillery",
+      "stubborn-mule-saloon-and-steakhouse",
+      "valley-bronze-gallery",
+      "winding-waters-clinic",
+      "winding-waters-river-expeditions"
+    ],
+    "all": "all"
+  }
+}

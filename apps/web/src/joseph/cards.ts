@@ -13,7 +13,7 @@ export interface CardHandlers {
 }
 
 function stat(label: string, value: string, tone?: "good" | "bad" | "warn"): HTMLElement {
-  return h("div", { class: "jv-stat" }, h("small", { text: label }), h("strong", { class: tone ?? "", text: value }));
+  return h("div", { class: "jv-stat" }, h("small", { text: label }), h("strong", { class: tone ?? "", title: value, text: value }));
 }
 
 export function lightBadge(light: BizLight): HTMLElement {

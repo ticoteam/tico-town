@@ -23,8 +23,12 @@ import {
 } from "./server.js";
 
 export const MARKET_SERVER_INFO = { name: "tico-town-market", version: "0.1.0" } as const;
-/** Single-message JSON-RPC only (no batches), so only the 2024-11-05 revision is offered. */
-export const SUPPORTED_PROTOCOL_VERSIONS = [MCP_PROTOCOL_VERSION] as const;
+/** Streamable HTTP uses single JSON-RPC requests and can reply with JSON instead of SSE. */
+export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", MCP_PROTOCOL_VERSION] as const;
+
+export function negotiateProtocolVersion(requested: unknown) {
+  return SUPPORTED_PROTOCOL_VERSIONS.find((version) => version === requested) ?? SUPPORTED_PROTOCOL_VERSIONS[0];
+}
 /** Scripted baselines act after every step of this many minutes during `POST /api/tick`. */
 export const TICK_STEP_MINUTES = 5;
 export const DEFAULT_MAX_BODY_BYTES = 256 * 1024;
@@ -59,13 +63,8 @@ export function createMarketMcpHandler(kernel: MarketKernel, entityId: string, o
   function callMethod(method: string, params: Record<string, unknown>): unknown {
     switch (method) {
       case "initialize": {
-        const requested = params.protocolVersion;
-        const protocolVersion =
-          typeof requested === "string" && (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
-            ? requested
-            : SUPPORTED_PROTOCOL_VERSIONS[0];
         return {
-          protocolVersion,
+          protocolVersion: negotiateProtocolVersion(params.protocolVersion),
           serverInfo: MARKET_SERVER_INFO,
           capabilities: { tools: {} },
           instructions:

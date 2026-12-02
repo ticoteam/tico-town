@@ -230,7 +230,7 @@ button:focus-visible {
 }
 .jv-light::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); }
 
-.jv-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.jv-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .jv-stat { display: flex; flex-direction: column; gap: 1px; padding: 7px 8px; border-radius: 8px; background: rgba(2, 6, 15, 0.35); min-width: 0; }
 .jv-stat small { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jv-stat strong { font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -283,7 +283,6 @@ button:focus-visible {
   .jv-server input { flex: 1; width: auto; }
   .jv-legend { display: none; }
   .jv-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .jv-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* ------------------------------------------------------------------ My Business */

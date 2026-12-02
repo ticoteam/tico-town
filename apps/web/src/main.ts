@@ -331,7 +331,8 @@ requestAnimationFrame(loop);
 
 // Modes: Joseph, OR God View is the default; `#business`, `#market` and `#garage` open the others.
 const market = initMarketView();
-const joseph = initJoseph();
+const entryUrl = new URL(window.location.href);
+const joseph = initJoseph(entryUrl);
 const tabs = {
   god: document.getElementById("tab-god")!,
   business: document.getElementById("tab-biz")!,
@@ -361,5 +362,5 @@ function setMode(mode: Mode): void {
 
 joseph.onOpenBusiness(() => setMode("business"));
 for (const key of Object.keys(tabs) as Mode[]) tabs[key].addEventListener("click", () => setMode(key));
-const initial = (Object.keys(HASHES) as Mode[]).find((m) => HASHES[m] && HASHES[m] === location.hash) ?? "god";
+const initial = (Object.keys(HASHES) as Mode[]).find((m) => HASHES[m] && HASHES[m] === entryUrl.hash) ?? "god";
 setMode(initial);

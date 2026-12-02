@@ -1,3 +1,7 @@
+import { request as requestHttp } from "node:http";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -26,7 +30,7 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start(kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true }), turnBarrier = false, maxBodyBytes?: number) {
+async function start(kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_273_645, humanOwner: true }), turnBarrier = false, maxBodyBytes?: number, webDir?: string) {
   server = createTownHttpServer({
     kernel,
     tokens: new Map([
@@ -39,6 +43,7 @@ async function start(kernel = new JosephTownKernel({ seed: 3, privateSeed: 918_2
     ]),
     adminToken: ADMIN,
     turnBarrier,
+    webDir,
     ...(maxBodyBytes ? { maxBodyBytes } : {}),
     turnTimeoutMs: 200,
   });
@@ -164,6 +169,78 @@ describe("Joseph town HTTP server", () => {
     expect(() => createTownHttpServer({ kernel, tokens: new Map([["short", "cheyenne-cafe"]]) })).toThrow(/at least/);
     expect(() => createTownHttpServer({ kernel, tokens: new Map([[CAFE_TICO, "nope"]]) })).toThrow(/unknown business/);
     expect(() => createTownHttpServer({ kernel, tokens: new Map([[CAFE_TICO, "cheyenne-cafe"]]), ownerTokens: new Map([[CAFE_TICO, "cheyenne-cafe"]]) })).toThrow(/differ/);
+  });
+});
+
+describe("Joseph PR 12 HTTP contracts", () => {
+  it("negotiates all three revisions and exposes the absolute clock throughout the barrier", async () => {
+    const { kernel, base } = await start(undefined, true);
+    for (const protocolVersion of ["2025-06-18", "2025-03-26", "2024-11-05"]) {
+      const res = await rpcRaw(base, CAFE_TICO, "initialize", { protocolVersion });
+      expect(res.body.result.protocolVersion).toBe(protocolVersion);
+    }
+    kernel.stepMinutes(1445);
+    const status = await call(base, CAFE_TICO, "get_town_status");
+    const minute = status.payload.result.absoluteMinute;
+    expect(minute).toBe(1445);
+    expect(await (await get(base, "/health")).json()).toMatchObject({ day: 1, minute: 5, absoluteMinute: minute });
+    expect((await call(base, CAFE_TICO, "end_turn", { minute })).isError).toBe(false);
+    const pending = await post(base, "/api/tick", ADMIN, { minutes: 15, waitForBarrier: true, timeoutMs: 10, expectedAbsoluteMinute: minute, requireAllTurns: true });
+    expect(pending.status).toBe(409);
+    expect(await pending.json()).toMatchObject({ absoluteMinute: minute, timedOut: ["1917-lumber-company"] });
+    expect((await call(base, LUMBER_TICO, "end_turn", { minute })).isError).toBe(false);
+    const advanced = await post(base, "/api/tick", ADMIN, { minutes: 15, waitForBarrier: true, expectedAbsoluteMinute: minute, requireAllTurns: true });
+    expect(await advanced.json()).toMatchObject({ absoluteMinute: minute + 15, timedOut: [] });
+    expect((await post(base, "/api/tick", ADMIN, { minutes: 15, expectedAbsoluteMinute: minute })).status).toBe(409);
+    const repayment = await post(base, "/api/my-business/action", CAFE_OWNER, { action: { type: "repay_credit", amount: 250_001 } });
+    expect(repayment.status).toBe(400);
+    expect(await repayment.json()).toMatchObject({ error: expect.stringContaining("250000") });
+  });
+
+  it("serves and caches built files within the real web root and reserves API routes", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "joseph-web-"));
+    const web = join(fixture, "web");
+    try {
+      mkdirSync(join(web, "assets"), { recursive: true });
+      writeFileSync(join(web, "index.html"), "<title>Joseph</title>");
+      writeFileSync(join(web, "assets", "town-abcd.js"), "export {};");
+      for (const prefix of ["api", "mcp", "health"]) {
+        mkdirSync(join(web, prefix));
+        writeFileSync(join(web, prefix, "reserved"), "reserved");
+      }
+      writeFileSync(join(fixture, "private.txt"), "fixture outside the web root");
+      symlinkSync(join(fixture, "private.txt"), join(web, "assets", "outside.txt"));
+      const { base } = await start(undefined, false, undefined, web);
+      const page = await get(base, "/?live=1");
+      expect(page.headers.get("content-type")).toMatch(/^text\/html/);
+      expect(page.headers.get("cache-control")).toBe("no-cache");
+      expect(await page.text()).toBe("<title>Joseph</title>");
+      const head = await fetch(`${base}/assets/town-abcd.js`, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-type")).toMatch(/javascript/);
+      expect(head.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(head.headers.get("content-length")).toBe("10");
+      expect(await head.text()).toBe("");
+      expect(await (await get(base, "/assets/town-abcd.js")).text()).toBe("export {};");
+      for (const path of ["/assets/outside.txt", "/private.txt", "/api/reserved", "/%61pi/reserved", "/mcp/reserved", "/health/reserved", `/${"a".repeat(300)}`]) {
+        expect((await get(base, path)).status, path).toBe(404);
+      }
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const req = requestHttp(base, { path: "/assets/%2E%2E/%2E%2E/private.txt" }, (res) => { res.resume(); resolve(res.statusCode); });
+        req.on("error", reject);
+        req.end();
+      });
+      expect(status).toBe(404);
+      expect(await (await get(base, "/health")).json()).toMatchObject({ town: "joseph-or" });
+      expect((await get(base, "/mcp")).status).toBe(405);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it("documents every advertised Joseph tool", () => {
+    const page = readFileSync(new URL("../../../../examples/tico-town-company/integrations/tico-town-joseph.md", import.meta.url), "utf8");
+    for (const tool of TOWN_MCP_TOOLS) expect(page).toContain(`| \`${tool.name}\` |`);
   });
 });
 
@@ -340,3 +417,96 @@ describe("Joseph town HTTP server: PR #11 owner actions (S3)", () => {
     expect(kernel.exportReplay().timeline.at(-1)).toMatchObject({ t: "action", byOwner: true });
   });
 });
+
+async function launchJoseph(args: string[]) {
+  const child = spawn(process.execPath, [HTTP_CLI, "--town", "joseph-or", "--port", "0", ...args]);
+  let stderr = "";
+  const closed = new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  const base = await new Promise<string>((resolve, reject) => {
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+      const url = /on (http:\/\/127\.0\.0\.1:\d+)\/mcp/.exec(stderr);
+      if (url) resolve(url[1]!);
+    });
+    void closed.then((code) => reject(new Error(`Joseph CLI exited with ${code}: ${stderr}`)), reject);
+  });
+  return {
+    base,
+    get stderr() { return stderr; },
+    stop() {
+      child.kill("SIGTERM");
+      return closed;
+    },
+  };
+}
+
+it.each([
+  { directory: "root", entry: "symlink" },
+  { directory: "tico", entry: "symlink" },
+  { directory: "owners", entry: "symlink" },
+  { directory: "owners", entry: "file" },
+])("refuses a $entry at the $directory token directory", async ({ directory, entry }) => {
+  const fixture = mkdtempSync(join(tmpdir(), "joseph-token-dirs-"));
+  const target = join(fixture, "target");
+  const tokenDir = join(fixture, "split");
+  try {
+    mkdirSync(target);
+    if (directory !== "root") mkdirSync(tokenDir);
+    const destination = directory === "root" ? tokenDir : join(tokenDir, directory);
+    if (entry === "symlink") symlinkSync(target, destination, "dir");
+    else writeFileSync(destination, "fixture");
+    await expect(launchJoseph(["--mcp-businesses", "cheyenne-cafe", "--tokens-dir", `${tokenDir}/`]).then(async (child) => {
+      await child.stop();
+    })).rejects.toThrow(/Cannot write --tokens-dir:.*real directory/);
+    expect(readdirSync(target)).toEqual([]);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+it("exports isolated 0600 files, checkpoints, resumes, and saves the completed run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "joseph-cli-"));
+  const tokensDir = join(dir, "split");
+  const adminPath = join(tokensDir, "admin.token");
+  const replay = join(dir, "run.json");
+  let child: Awaited<ReturnType<typeof launchJoseph>> | undefined;
+  try {
+    const directories = [tokensDir, join(tokensDir, "tico"), join(tokensDir, "owners")];
+    for (const directory of directories) {
+      mkdirSync(directory);
+      chmodSync(directory, 0o755);
+    }
+    writeFileSync(adminPath, "old data", { mode: 0o644 });
+    child = await launchJoseph(["--mcp-businesses", "cheyenne-cafe,1917-lumber-company", "--tokens-dir", tokensDir, "--replay-out", replay, "--checkpoint-days", "1"]);
+    for (const directory of directories) expect(statSync(directory).mode & 0o777).toBe(0o700);
+    const files = [adminPath, ...["cheyenne-cafe", "1917-lumber-company"].flatMap((id) => [join(tokensDir, "tico", `${id}.token`), join(tokensDir, "owners", `${id}.owner.token`)])];
+    const credentials = files.map((file) => {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      return readFileSync(file, "utf8").trim();
+    });
+    expect(new Set(credentials).size).toBe(files.length);
+    for (const token of credentials) expect(child.stderr).not.toContain(token);
+    expect((await call(child.base, credentials[1]!, "get_my_business")).payload.result.id).toBe("cheyenne-cafe");
+    const advance = await post(child.base, "/api/tick", credentials[0]!, { days: 1 });
+    expect((await advance.json()).absoluteMinute).toBe(1440);
+    expect(JSON.parse(readFileSync(replay, "utf8")).finalDay).toBe(1);
+    expect((await call(child.base, credentials[1]!, "set_business_pricing", { priceIndex: 1.15, rationale: "Cover the rush." })).isError).toBe(false);
+    expect(await child.stop()).toBe(0);
+    const before = JSON.parse(readFileSync(replay, "utf8"));
+    child = await launchJoseph(["--replay-in", replay, "--replay-out", replay, "--tokens-dir", tokensDir]);
+    const owner = readFileSync(files[2]!, "utf8").trim();
+    expect(await (await get(child.base, "/health")).json()).toMatchObject({ absoluteMinute: 1440 });
+    expect((await (await get(child.base, "/api/my-business", owner)).json()).priceIndex).toBe(1.15);
+    const finish = await post(child.base, "/api/tick", readFileSync(adminPath, "utf8").trim(), { days: 1430 });
+    expect(await finish.json()).toMatchObject({ finished: true });
+    const final = JSON.parse(readFileSync(replay, "utf8"));
+    expect(final.finalDay).toBe(1430);
+    expect(final.timeline.slice(0, before.timeline.length)).toEqual(before.timeline);
+  } finally {
+    if (child) await child.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);

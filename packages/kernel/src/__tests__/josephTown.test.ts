@@ -1,3 +1,4 @@
+import { cpuUsage } from "node:process";
 import { describe, expect, it } from "vitest";
 import {
   JosephTownKernel,
@@ -111,6 +112,74 @@ describe("Joseph kernel", () => {
     expect(answered.answeredBy).toBe("scripted");
   });
 
+  it("rejects a human owner reply after the replay is complete", () => {
+    const id = "cheyenne-cafe";
+    const shortPack = { ...pack, weather: pack.weather.slice(0, 1) };
+    const k = new JosephTownKernel({ seed: 1, humanOwner: true, controllers: { [id]: { controller: "mcp" } } }, shortPack);
+    k.stepMinutes(1435);
+    const ask = k.applyAction(id, { type: "ask_owner", topic: "credit_draw", question: "Can we borrow?", amount: 3000 });
+    expect(ask.accepted).toBe(true);
+    k.stepMinutes(5);
+    expect(k.finished).toBe(true);
+    expect(k.state.asks.find((request) => request.id === ask.createdId)?.status).toBe("pending");
+    const replay = k.exportReplay();
+    expect(k.ownerReply(id, ask.createdId!, "approve", "Approved.")).toEqual({ accepted: false, reason: "The simulation has ended." });
+    expect(k.exportReplay()).toEqual(replay);
+  });
+
+  it("rejects unbounded amounts and invalid direct MCP arguments without changing replay state", () => {
+    const k = new JosephTownKernel({ seed: 1, humanOwner: true, controllers: { "cheyenne-cafe": { controller: "mcp" } } }, pack);
+    const id = "cheyenne-cafe";
+    const before = k.exportReplay();
+    const ask = { topic: "credit_draw" as const, question: "Can we borrow?", amount: 1e308 };
+    expect(k.applyAction(id, { type: "ask_owner", ...ask }).accepted).toBe(false);
+    expect(dispatchTownMcpTool(k, id, "ask_owner", ask).ok).toBe(false);
+    expect(k.applyAction(id, { type: "draw_credit", amount: 0.001 }).accepted).toBe(false);
+    expect(k.applyAction(id, { type: "repay_credit", amount: 250_001 }, { byOwner: true })).toMatchObject({ accepted: false, reason: expect.stringContaining("250000") });
+    for (const [tool, args] of [
+      ["list_bills", { limit: 0 }],
+      ["list_bills", { limit: NaN }],
+      ["list_receivables", { limit: 21 }],
+      ["get_inbox", { limit: 51 }],
+      ["get_inbox", { sinceSeq: -1 }],
+      ["get_inbox", { sinceSeq: NaN }],
+      ["get_my_business", { constructor: id }],
+      ["set_business_pricing", { priceIndex: 1.1, businessId: id }],
+    ] as const) expect(dispatchTownMcpTool(k, id, tool, args).ok, tool).toBe(false);
+    expect(k.exportReplay()).toEqual(before);
+    expect(dispatchTownMcpTool(k, id, "ask_owner", { ...ask, amount: 10_000_000 }).ok).toBe(true);
+    expect(k.state.asks.at(-1)?.amount).toBe(10_000_000);
+  });
+
+  it("checks discretionary affordability again when a planned purchase happens", () => {
+    const diningPack = structuredClone(pack);
+    const shares = diningPack.economics.cexBudgetShares;
+    for (const bucket of Object.keys(shares) as Array<keyof typeof shares>) shares[bucket] = bucket === "dining" ? 0.5 : 0;
+    const solvent = new JosephTownKernel({ seed: 1 }, diningPack);
+    const constrained = new JosephTownKernel({ seed: 1 }, diningPack);
+    solvent.stepDay();
+    constrained.stepDay();
+    // The day and its errands are already scheduled. Remove the available spending money.
+    constrained.state.householdCash.fill(-1500);
+    constrained.stepDay();
+    solvent.stepDay();
+    expect(constrained.state.householdCash.every((cash) => cash === -1500)).toBe(true);
+    expect(constrained.business("cheyenne-cafe")!.revenue).toBeLessThan(solvent.business("cheyenne-cafe")!.revenue);
+  });
+
+  it("preserves clipped action rationales across replay and continuation", () => {
+    const k = new JosephTownKernel({ seed: 1 }, pack);
+    const rationale = "Preserve winter cash runway. ".repeat(50);
+    k.stepMinutes(600);
+    expect(dispatchTownMcpTool(k, "cheyenne-cafe", "set_business_pricing", { priceIndex: 1.05, rationale }).ok).toBe(true);
+    const log = JSON.parse(JSON.stringify(k.exportReplay()));
+    expect(log.timeline.at(-1).rationale).toBe(rationale.slice(0, 1000));
+    const resumed = JosephTownKernel.replay(log, pack);
+    resumed.runDays(4);
+    k.runDays(4);
+    expect(resumed.exportReplay()).toEqual(k.exportReplay());
+  });
+
   it("keeps every MCP reply under 16 KiB and free of oracle fields", () => {
     const k = new JosephTownKernel({ seed: 6, privateSeed: PRIVATE_SEED }, pack);
     k.runDays(240);
@@ -170,15 +239,23 @@ describe("Joseph kernel", () => {
     expect(Math.max(...july)).toBeGreaterThan(3 * Math.max(...jan));
   }, 30_000);
 
-  it("runs all four years (2023-01-01 → 2026-11-30) in under 15 seconds", () => {
+  it("runs all four years (2023-01-01 → 2026-11-30) in under 15 CPU seconds", () => {
     const k = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED }, pack);
-    const started = performance.now();
-    k.runToEnd();
-    const elapsed = performance.now() - started;
+    const started = cpuUsage();
+    let cafeSales = 0;
+    for (let day = 0; day < k.totalDays; day++) {
+      k.stepMinutes(1439);
+      cafeSales += k.business("cheyenne-cafe")!.today.sales;
+      k.stepMinutes(1);
+    }
+    const elapsed = cpuUsage(started);
     expect(k.finished).toBe(true);
     expect(k.state.day).toBe(1430);
     expect(k.getDailyHashes()).toHaveLength(1430);
-    expect(elapsed).toBeLessThan(15_000);
-    expect(k.kpis().aliveBusinesses).toBeGreaterThan(20);
-  }, 60_000);
+    expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status").result).toMatchObject({ day: 1430, time: "00:00", absoluteMinute: k.now });
+    expect(elapsed.user + elapsed.system).toBeLessThan(15_000_000);
+    expect(k.kpis().aliveBusinesses / k.state.businesses.length).toBeGreaterThanOrEqual(0.90);
+    const cafeStockouts = k.business("cheyenne-cafe")!.stats.stockouts;
+    expect(cafeStockouts / (cafeSales + cafeStockouts)).toBeLessThan(0.05);
+  }, 120_000);
 });

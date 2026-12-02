@@ -9,10 +9,11 @@ COPY packages/kernel/package.json packages/kernel/
 COPY packages/mcp-server/package.json packages/mcp-server/
 COPY packages/bench/package.json packages/bench/
 COPY apps/web/package.json apps/web/
-RUN pnpm install --frozen-lockfile --filter "@tico-town/mcp-server..."
+RUN pnpm install --frozen-lockfile --filter "@tico-town/mcp-server..." --filter "@tico-town/web..."
 COPY packages/kernel packages/kernel
 COPY packages/mcp-server packages/mcp-server
-RUN pnpm --filter "@tico-town/mcp-server..." build && rm -rf packages/*/dist/__tests__
+COPY apps/web apps/web
+RUN pnpm --filter "@tico-town/mcp-server..." --filter "@tico-town/web..." build && rm -rf packages/*/dist/__tests__
 
 # Runtime: compiled JS only. The server has no third-party runtime dependencies.
 FROM node:22-slim
@@ -25,6 +26,7 @@ COPY --from=build /app/packages/kernel/dist node_modules/@tico-town/kernel/dist
 COPY --from=build /app/packages/kernel/data node_modules/@tico-town/kernel/data
 COPY --from=build /app/packages/mcp-server/package.json packages/mcp-server/package.json
 COPY --from=build /app/packages/mcp-server/dist packages/mcp-server/dist
+COPY --from=build /app/apps/web/dist apps/web/dist
 RUN mkdir -p /data/replays /data/tokens && chown -R node:node /data && chmod 700 /data/tokens
 USER node
 EXPOSE 8787

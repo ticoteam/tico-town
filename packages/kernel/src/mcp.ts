@@ -13,6 +13,63 @@ export interface McpToolDefinition {
   };
 }
 
+interface PropertySchema {
+  type?: "string" | "number" | "integer" | "boolean";
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  enum?: unknown[];
+}
+
+/** Longest caller-supplied name echoed back in an error. */
+export const MAX_ECHOED_NAME_LENGTH = 64;
+
+/** A caller-supplied name, cut to `MAX_ECHOED_NAME_LENGTH` characters so an error can never blow the reply budget. */
+export function clipName(value: string): string {
+  return value.length > MAX_ECHOED_NAME_LENGTH ? `${value.slice(0, MAX_ECHOED_NAME_LENGTH)}...` : value;
+}
+
+/** Checks tool arguments against the subset of JSON Schema the Tico Town tools use. */
+export function validateToolArguments(tool: McpToolDefinition, args: Record<string, unknown>): string | null {
+  for (const key of tool.inputSchema.required ?? []) {
+    if (args[key] === undefined) return `Missing required argument: ${key}`;
+  }
+  if (tool.inputSchema.additionalProperties === false) {
+    const unknown = Object.keys(args).find((key) => !Object.hasOwn(tool.inputSchema.properties, key));
+    if (unknown !== undefined) return `Unknown argument: ${clipName(unknown)}`;
+  }
+  for (const [key, raw] of Object.entries(tool.inputSchema.properties)) {
+    const value = args[key];
+    if (value === undefined) continue;
+    const schema = raw as PropertySchema;
+    const typeOk =
+      schema.type === undefined ||
+      (schema.type === "integer"
+        ? Number.isInteger(value)
+        : schema.type === "number"
+          ? typeof value === "number" && Number.isFinite(value)
+          : typeof value === schema.type);
+    if (!typeOk) return `Argument ${key} must be of type ${schema.type}.`;
+    if (schema.minimum !== undefined && (value as number) < schema.minimum) {
+      return `Argument ${key} must be >= ${schema.minimum}.`;
+    }
+    if (schema.maximum !== undefined && (value as number) > schema.maximum) {
+      return `Argument ${key} must be <= ${schema.maximum}.`;
+    }
+    if (schema.minLength !== undefined && (value as string).length < schema.minLength) {
+      return `Argument ${key} must be at least ${schema.minLength} characters.`;
+    }
+    if (schema.maxLength !== undefined && (value as string).length > schema.maxLength) {
+      return `Argument ${key} must be at most ${schema.maxLength} characters.`;
+    }
+    if (schema.enum && !schema.enum.includes(value)) {
+      return `Argument ${key} must be one of: ${schema.enum.join(", ")}.`;
+    }
+  }
+  return null;
+}
+
 export const TICO_TOWN_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "get_world_state",

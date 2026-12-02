@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { JosephTownKernel, buildOwnerPortal, buildTownPublicState, loadJosephOregonPack } from "@tico-town/kernel";
+import { JosephTownKernel, buildCitizenProfile, buildOwnerPortal, buildTownPublicState, loadJosephOregonPack } from "@tico-town/kernel";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { businessInspector, replayCitizenCard } from "../cards.js";
 import { initJoseph } from "../app.js";
 import { clock12 } from "../dom.js";
-import { initGodView } from "../godView.js";
+import { initGodView, januaryFreeze, nextChiefJosephDays } from "../godView.js";
 import { CanvasSurface, type MapSurface } from "../mapView.js";
 import { initMyBusiness } from "../myBusiness.js";
 import { TownOverlay } from "../overlay.js";
@@ -90,7 +90,7 @@ function fakeServer(k: JosephTownKernel) {
         const result = k.applyAction(CAFE, action);
         return json(result.accepted ? { result, portal: buildOwnerPortal(k, CAFE) } : { error: result.reason, result }, result.accepted ? 200 : 400);
       }
-      if (path.startsWith("/api/citizen/")) return json({ id: "c-0001", name: "Late Profile" });
+      if (path.startsWith("/api/citizen/")) return json(buildCitizenProfile(k, path.split("/").at(-1)!));
       return json({ error: "Not found." }, 404);
     };
     if (hold?.(url)) {
@@ -119,6 +119,10 @@ beforeEach(() => {
   town.publish();
 });
 afterEach(() => {
+  for (const id of ["god-connect", "bz-connect"]) {
+    const button = $<HTMLButtonElement>(id);
+    if (button?.textContent === "Disconnect") button.click();
+  }
   town.pause();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -200,6 +204,26 @@ describe("S2: Disconnect wipes private data and drops late answers", () => {
     expect($("bz-drawer").hidden).toBe(true);
     expect($("bz-name").textContent).not.toBe("Cheyenne Cafe");
     expect(biz).toBeDefined();
+  });
+
+  it("disables every owner operation and clears storefront focus when disconnected", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    k.applyAction(CAFE, { type: "set_business_pricing", priceIndex: 1.5 });
+    const b = k.business(CAFE)!;
+    b.equipment = "broken";
+    b.repairQuote = 900;
+    vi.stubGlobal("fetch", fakeServer(k).fetchMock);
+    const biz = await connectOwner(mountBusiness());
+    await until(() => biz.overlay() !== null);
+    const overlay = biz.overlay()!;
+    const clearFocus = vi.spyOn(overlay, "setFocus");
+    const controls = ["bz-price", "bz-credit-amt", "bz-draw", "bz-repay", "bz-order-units", "bz-order", "bz-temp-count", "bz-temp-days", "bz-hire", "bz-repair"];
+    expect(controls.every((id) => !$<HTMLInputElement>(id).disabled)).toBe(true);
+    expect($("bz-price-val").textContent).toBe("1.50×");
+    $("bz-connect").click();
+    expect(controls.every((id) => $<HTMLInputElement>(id).disabled)).toBe(true);
+    expect($("bz-price-val").textContent).toBe("1.00×");
+    expect(clearFocus).toHaveBeenCalledWith(undefined);
   });
 
   it("drops a portal poll that answers after Disconnect", async () => {
@@ -424,6 +448,28 @@ describe("S9 + S12: overlay", () => {
     overlay.destroy();
   });
 
+  it("keeps a long focused storefront label inside the mobile canvas", async () => {
+    const surface = fakeSurface(() => null);
+    surface.project = () => [385, 100];
+    vi.spyOn(surface.container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 390, 300));
+    const ctx = fakeContext();
+    const fillText = vi.fn();
+    ctx.fillText = fillText;
+    ctx.measureText = () => ({ width: 290 } as TextMetrics);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((kind: string) => kind === "2d" ? ctx : null);
+    const id = "stubborn-mule-saloon-and-steakhouse";
+    const overlay = new TownOverlay(surface, geo, { streetLabels: false, businessLabels: true, weatherFx: false, focusBusinessId: id });
+    try {
+      overlay.setFrame({ ...town.latest!, residents: 0, movers: [] }, 0, true);
+      await until(() => fillText.mock.calls.some(([text]) => text === "Stubborn Mule Saloon & Steakhouse"));
+      const [, left, , width] = fillText.mock.calls.find(([text]) => text === "Stubborn Mule Saloon & Steakhouse")!;
+      expect(left).toBeGreaterThanOrEqual(4);
+      expect(left + Math.min(width, 290)).toBeLessThanOrEqual(386);
+    } finally {
+      overlay.destroy();
+    }
+  });
+
   it("pauses and resumes its animation loop", () => {
     const overlay = new TownOverlay(fakeSurface(() => null), geo, { streetLabels: false, businessLabels: false, weatherFx: false });
     expect(overlay.running).toBe(true);
@@ -622,5 +668,112 @@ describe("PR #11 CodeRabbit: Live Token mode without the map feed, and unconfirm
     $<HTMLButtonElement>("bz-draw").click();
     await until(() => /Not enough credit/.test($("bz-ops-result").textContent ?? ""));
     expect($("bz-ops-result").className).toContain("bad");
+  });
+});
+
+describe("Joseph PR 12 live deep links and calendar", () => {
+  it("finds the record snowy January freeze and the next Chief Joseph Days Saturday", () => {
+    expect(januaryFreeze(pack)).toEqual({ date: "2024-01-13", minF: -21.6 });
+    expect(nextChiefJosephDays(pack, "2023-01-01").date).toBe("2024-07-27");
+    expect(nextChiefJosephDays(pack, "2024-07-26").date).toBe("2024-07-27");
+    expect(nextChiefJosephDays(pack, "2024-07-27").date).toBe("2025-07-26");
+  });
+
+  it("auto-connects God View on the same origin and restores the local sort on disconnect", async () => {
+    const srv = fakeServer(town.kernel);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const app = initJoseph(new URL("http://127.0.0.1:8799/?live=1&start=2023-01-01&paused=1"));
+    const sort = $<HTMLSelectElement>("god-sort");
+    sort.value = "cash";
+    app.setMode("god");
+    await until(() => $("god-connect").textContent === "Disconnect");
+    expect(srv.calls.map((c) => c.url)).toEqual(["http://127.0.0.1:8799/api/state"]);
+    expect($<HTMLInputElement>("god-server").value).toBe("http://127.0.0.1:8799");
+    expect(sort.value).toBe("customers");
+    expect([...sort.options].filter((option) => option.disabled).map((option) => option.value)).toEqual(["profit", "cash"]);
+    $("god-connect").click();
+    expect(sort.value).toBe("cash");
+    expect([...sort.options].some((option) => option.disabled)).toBe(false);
+    app.setMode(null);
+  });
+
+  it("keeps local boot progress and playback off God View while connecting and live", async () => {
+    const boot = vi.spyOn(LocalTown.prototype, "goTo");
+    let connect!: (frame: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { connect = resolve; })));
+    const app = initJoseph(new URL("http://localhost:8787/?live=1&start=2023-01-02"));
+    app.setMode("god");
+    const local = boot.mock.contexts[0] as LocalTown;
+    expect(local.busy).toBe(true);
+    expect($("god-loading").hidden).toBe(true);
+    await boot.mock.results[0]!.value;
+    expect(local.playing).toBe(false);
+    connect(json(buildTownPublicState(town.kernel)));
+    await until(() => $("god-connect").textContent === "Disconnect");
+    expect(local.playing).toBe(false);
+
+    const advance = local.goTo("2023-01-03", 600, "Preparing the local map");
+    expect(local.busy).toBe(true);
+    expect($("god-loading").hidden).toBe(true);
+    await advance;
+    $("god-connect").click();
+    local.pause();
+    app.setMode(null);
+  });
+
+  it("opens My Business with the origin filled and keeps the local clock paused", async () => {
+    const boot = vi.spyOn(LocalTown.prototype, "goTo");
+    const srv = fakeServer(town.kernel);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const app = initJoseph(new URL("https://joseph.example/?live=1&start=2023-01-01&token=ignored#business"));
+    app.setMode("business");
+    expect($("bz-mode-live").getAttribute("aria-checked")).toBe("true");
+    expect($<HTMLInputElement>("bz-server").value).toBe("https://joseph.example");
+    expect($<HTMLInputElement>("bz-token").value).toBe("");
+    expect($<HTMLInputElement>("bz-price").disabled).toBe(true);
+    expect(srv.calls).toHaveLength(0);
+    await boot.mock.results[0]!.value;
+    expect((boot.mock.contexts[0] as LocalTown).playing).toBe(false);
+    app.setMode(null);
+  });
+
+  it("retries a failed citizen request without advancing the live clock", async () => {
+    const srv = fakeServer(town.kernel);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const clicks = captureClicks();
+    const god = initGodView(town, geo, { openMyBusiness: () => undefined, placeName: (b) => b ?? "home" });
+    await until(() => clicks.length > 0);
+    await god.connectTo("http://localhost:8787");
+    srv.fetchMock.mockResolvedValueOnce(json({ error: "Unavailable" }, 503));
+    vi.spyOn(TownOverlay.prototype, "hitTest").mockReturnValue({ type: "citizen", idx: 0 });
+    const minute = town.kernel.now;
+    clicks.at(-1)!(10, 10);
+    await until(() => ($("god-status").textContent ?? "").includes("Citizen:"));
+    expect($("god-inspector").textContent).toContain("Loading c-0001");
+    await until(() => $("god-inspector").querySelector(".jv-citizen") !== null, 5000);
+    expect(srv.fetchMock.mock.calls.filter(([url]) => url.endsWith("/api/citizen/c-0001"))).toHaveLength(2);
+    expect(town.kernel.now).toBe(minute);
+  });
+
+  it("only reloads a selected citizen profile when the live clock moves", async () => {
+    const k = new JosephTownKernel({ seed: 3 }, pack);
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    const clicks = captureClicks();
+    const god = initGodView(town, geo, { openMyBusiness: () => undefined, placeName: (b) => b ?? "home" });
+    await until(() => clicks.length > 0);
+    await god.connectTo("http://127.0.0.1:8787");
+    vi.spyOn(TownOverlay.prototype, "hitTest").mockReturnValue({ type: "citizen", idx: 0 });
+    clicks.at(-1)!(10, 10);
+    const profileCalls = () => srv.calls.filter((c) => c.url.includes("/api/citizen/")).length;
+    expect(profileCalls()).toBe(1);
+    god.show();
+    god.show();
+    await tick(30);
+    expect(profileCalls()).toBe(1);
+    k.stepMinutes(5);
+    await until(() => profileCalls() === 2, 3000);
+    $("god-connect").click();
+    god.hide();
   });
 });

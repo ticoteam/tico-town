@@ -146,9 +146,10 @@ export interface TownBusinessState {
   credit: TownCreditLine;
   /** Stock units used per day, last 14 days (newest last). */
   dailyUnits: number[];
+  dailyStockoutUnits: number[];
   /** Revenue per day, last 30 days (newest last). */
   dailyRevenue: number[];
-  today: { visits: number; sales: number; units: number; revenue: number; stockouts: number; turnaways: number; servedThisHour: number; hour: number };
+  today: { visits: number; sales: number; units: number; revenue: number; stockouts: number; stockoutUnits: number; turnaways: number; servedThisHour: number; hour: number };
   month: TownMonthPnl;
   stats: TownBusinessStats;
 }
@@ -379,7 +380,7 @@ export interface TownActionResult {
 
 export type TownTimelineEntry =
   | { t: "step"; minutes: number }
-  | { t: "action"; minute: number; actorId: string; action: TownAction; byOwner?: true }
+  | { t: "action"; minute: number; actorId: string; action: TownAction; byOwner?: true; rationale?: string }
   | { t: "controller"; minute: number; businessId: string; controller: TownController; policy?: TownBaselinePolicy }
   | { t: "owner_reply"; minute: number; businessId: string; askId: string; decision: TownOwnerDecision; note: string };
 

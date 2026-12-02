@@ -1,6 +1,7 @@
-import type { McpToolDefinition, McpToolResponse } from "../mcp.js";
+import { validateToolArguments, type McpToolDefinition, type McpToolResponse } from "../mcp.js";
 import { MCP_ENVELOPE_RESERVE_BYTES, MCP_INBOX_LIMIT, MCP_MAX_PAYLOAD_BYTES, MCP_PAGE_LIMIT } from "../market/marketMcp.js";
 import { CITIZEN_ACTIVITIES, HIGHWAY_COMMUTER_EMPLOYER, REMOTE_EMPLOYER } from "./citizens.js";
+import { MAX_ASK_AMOUNT } from "../market/finance.js";
 import { TOWN_ESCALATE_AT, TOWN_RULES, type JosephTownKernel } from "./townKernel.js";
 import type { TownAction, TownActionResult, TownBill, TownOwnerTopic, TownReceivable } from "./townTypes.js";
 
@@ -156,7 +157,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         topic: { type: "string", enum: OWNER_TOPICS },
         question: { type: "string", minLength: 1, maxLength: TOWN_RULES.maxQuestionLength },
-        amount: { type: "number", minimum: 0, maximum: 10_000_000 },
+        amount: { type: "number", minimum: 0, maximum: MAX_ASK_AMOUNT },
         urgency: { type: "string", enum: ["low", "normal", "high"] },
         rationale,
       },
@@ -166,7 +167,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "end_turn",
-    description: "Finish your turn so the clock can move (turn-barrier servers). Pass the current minute to avoid ending a later turn by mistake.",
+    description: "Finish your turn so the clock can move (turn-barrier servers). Pass absoluteMinute from get_town_status to avoid ending a later turn by mistake.",
     inputSchema: { type: "object", properties: { minute: { type: "integer", minimum: 0 } }, additionalProperties: false },
   },
 ];
@@ -261,7 +262,8 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     town: "Joseph, Oregon",
     date: ctx.date,
     time: hhmm(k.state.minute),
-    day: ctx.day,
+    day: k.state.day,
+    absoluteMinute: k.now,
     totalDays: k.totalDays,
     weekday: ctx.weekday,
     weather: { maxF: ctx.weather.maxF, minF: ctx.weather.minF, condition: ctx.weather.condition, snowCm: ctx.weather.snowCm, precipMm: ctx.weather.precipMm },
@@ -438,12 +440,19 @@ export function dispatchTownMcpTool(k: JosephTownKernel, businessId: string, too
   return res.ok ? { ok: true, result: { accepted: true, note: "Reply trimmed to fit the payload cap." } } : { ok: false, error: clip(res.error ?? "Response too large.", 300) };
 }
 
+const toolsByName = new Map(TOWN_MCP_TOOLS.map((tool) => [tool.name, tool]));
+
 function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown>): McpToolResponse {
   if (!k.business(businessId)) return { ok: false, error: `Unknown business: ${clip(businessId)}` };
   const invalid = (message: string): McpToolResponse => ({ ok: false, error: `Invalid arguments: ${message}` });
-  const str = (v: unknown): v is string => typeof v === "string";
-  const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  const act = (action: TownAction) => fromResult(action, k.applyAction(businessId, action));
+  const tool = toolsByName.get(toolName);
+  if (!tool) return { ok: false, error: `Unknown MCP tool: ${clip(toolName)}` };
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return invalid("arguments must be an object.");
+  const rationale = Object.hasOwn(args, "rationale") && typeof args.rationale === "string" ? args.rationale.slice(0, 1000) : undefined;
+  const input: Record<string, unknown> = { ...args, ...(rationale !== undefined ? { rationale } : {}) };
+  const error = validateToolArguments(tool, input);
+  if (error) return invalid(error);
+  const act = (action: TownAction) => fromResult(action, k.applyAction(businessId, action, { rationale }));
   const read = (build: () => unknown): McpToolResponse => {
     try {
       const res = { ok: true, result: structuredClone(build()) };
@@ -459,54 +468,40 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
     case "get_my_business":
       return read(() => buildMyBusinessView(k, businessId));
     case "set_business_pricing":
-      if (!num(args.priceIndex)) return invalid("priceIndex (number) required.");
-      return act({ type: "set_business_pricing", priceIndex: args.priceIndex });
+      return act({ type: "set_business_pricing", priceIndex: input.priceIndex as number });
     case "order_wholesale":
-      if (!num(args.units)) return invalid("units (integer) required.");
-      return act({ type: "order_wholesale", units: args.units });
+      return act({ type: "order_wholesale", units: input.units as number });
     case "list_bills":
-      if (args.status !== undefined && !(BILL_FILTERS as readonly unknown[]).includes(args.status)) return invalid(`status must be one of ${BILL_FILTERS.join(", ")}.`);
-      return read(() => buildTownBillsPage(k, businessId, args));
+      return read(() => buildTownBillsPage(k, businessId, input));
     case "pay_bill":
-      if (!str(args.billId)) return invalid("billId (string) required.");
-      return act({ type: "pay_bill", billId: args.billId });
+      return act({ type: "pay_bill", billId: input.billId as string });
     case "dispute_bill":
-      if (!str(args.billId) || !str(args.reason)) return invalid("billId and reason (strings) required.");
-      return act({ type: "dispute_bill", billId: args.billId, reason: args.reason });
+      return act({ type: "dispute_bill", billId: input.billId as string, reason: input.reason as string });
     case "get_inbox":
-      return read(() => buildTownInboxPage(k, businessId, args));
+      return read(() => buildTownInboxPage(k, businessId, input));
     case "draw_credit":
     case "repay_credit":
-      if (!num(args.amount)) return invalid("amount (number) required.");
-      return act({ type: toolName, amount: args.amount });
+      return act({ type: toolName, amount: input.amount as number });
     case "list_receivables":
-      if (args.status !== undefined && !(RECEIVABLE_FILTERS as readonly unknown[]).includes(args.status)) return invalid(`status must be one of ${RECEIVABLE_FILTERS.join(", ")}.`);
-      return read(() => buildTownReceivablesPage(k, businessId, args));
+      return read(() => buildTownReceivablesPage(k, businessId, input));
     case "collect_receivable":
-      if (!str(args.receivableId)) return invalid("receivableId (string) required.");
-      return act({ type: "collect_receivable", receivableId: args.receivableId });
+      return act({ type: "collect_receivable", receivableId: input.receivableId as string });
     case "respond_to_contract":
-      if (!str(args.contractId) || typeof args.accept !== "boolean") return invalid("contractId (string) and accept (boolean) required.");
-      return act({ type: "respond_to_contract", contractId: args.contractId, accept: args.accept });
+      return act({ type: "respond_to_contract", contractId: input.contractId as string, accept: input.accept as boolean });
     case "hire_temp_staff":
-      if (!num(args.count) || !num(args.days)) return invalid("count and days (integers) required.");
-      return act({ type: "hire_temp_staff", count: args.count, days: args.days });
+      return act({ type: "hire_temp_staff", count: input.count as number, days: input.days as number });
     case "repair_equipment":
       return act({ type: "repair_equipment" });
-    case "ask_owner": {
-      if (!str(args.topic) || !(OWNER_TOPICS as readonly string[]).includes(args.topic) || !str(args.question)) return invalid(`topic (${OWNER_TOPICS.join("|")}) and question required.`);
-      if (args.amount !== undefined && !num(args.amount)) return invalid("amount must be a number.");
-      if (args.urgency !== undefined && args.urgency !== "low" && args.urgency !== "normal" && args.urgency !== "high") return invalid("urgency must be low, normal, or high.");
+    case "ask_owner":
       return act({
         type: "ask_owner",
-        topic: args.topic as TownOwnerTopic,
-        question: args.question,
-        ...(args.amount !== undefined ? { amount: args.amount as number } : {}),
-        ...(args.urgency !== undefined ? { urgency: args.urgency as "low" | "normal" | "high" } : {}),
+        topic: input.topic as TownOwnerTopic,
+        question: input.question as string,
+        ...(input.amount !== undefined ? { amount: input.amount as number } : {}),
+        ...(input.urgency !== undefined ? { urgency: input.urgency as "low" | "normal" | "high" } : {}),
       });
-    }
     case "end_turn":
-      if (args.minute !== undefined && args.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(args.minute, 20)}.` };
+      if (input.minute !== undefined && input.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(input.minute, 20)}.` };
       return act({ type: "end_turn" });
     default:
       return { ok: false, error: `Unknown MCP tool: ${clip(toolName)}` };

@@ -92,6 +92,13 @@ export class TownOverlay {
     this.opts.focusBusinessId = businessId;
   }
 
+  clearFrame(): void {
+    this.frame = null;
+    this.selectedBusiness = null;
+    this.selectedCitizen = null;
+    this.movers.clear();
+  }
+
   destroy(): void {
     this.stopped = true;
     cancelAnimationFrame(this.raf);
@@ -494,9 +501,11 @@ export class TownOverlay {
       if (x < -20 || y < 0 || x > w || y > h) continue;
       const size = it.pri >= 5 ? 12.5 : it.pri === 1 ? 10.5 : 11;
       ctx.font = `${it.pri >= 2 ? 700 : 600} ${size}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif`;
-      const text = it.text.length > 30 ? `${it.text.slice(0, 29)}…` : it.text;
-      const tw = ctx.measureText(text).width;
-      const lx = x + 8;
+      const focused = it.pri >= 5;
+      const text = !focused && it.text.length > 30 ? `${it.text.slice(0, 29)}…` : it.text;
+      const maxWidth = Math.max(1, w - 8);
+      const tw = Math.min(ctx.measureText(text).width, focused ? maxWidth : Infinity);
+      const lx = focused ? Math.max(4, Math.min(x + 8, w - 4 - tw)) : x + 8;
       const box: [number, number, number, number] = [lx - 2, y - 8, lx + tw + 2, y + 8];
       if (boxes.some((b) => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) continue;
       boxes.push(box);
@@ -506,8 +515,9 @@ export class TownOverlay {
       ctx.fill();
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = "rgba(3,6,12,0.9)";
-      ctx.strokeText(text, lx, y);
-      ctx.fillText(text, lx, y);
+      const textArgs: [string, number, number, number?] = focused ? [text, lx, y, maxWidth] : [text, lx, y];
+      ctx.strokeText(...textArgs);
+      ctx.fillText(...textArgs);
     }
   }
 

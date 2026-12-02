@@ -122,3 +122,87 @@ messages).
 | `tico-town.sh` | Runs inside the market image: `init`, `server`, `clock`. |
 | `update-tico.sh` | Update Tico, roll the Tico containers, log the version. |
 | `data/` | Runtime only (git-ignored): `replays/`, `tokens/`, `tico/`, `tico-version.log`. |
+
+## Joseph, Oregon
+
+The Joseph stack runs the town clock, MCP, and built web UI on the same port. The default
+`iconic` preset connects ten Tico servers. `all` enrolls all 39 independents and needs a runner
+and a working bot for each. Remaining storefronts in the ten-business preset use the scripted
+baseline. Use a separate host port if the market stack is already bound to 8787.
+
+From `deploy/ec2`, with Node.js 22+, Docker and Compose 2.24+, generate the service file for your
+preset. Set `TICO_GIT_REF` to the upstream release or commit you are validating. The server and
+runners should use matching releases. The optional local `tico.env` holds Tico provider settings.
+
+```bash
+node joseph-compose.mjs --preset iconic > joseph.generated.json
+joseph() { docker compose -f docker-compose.joseph.yml -f joseph.generated.json "$@"; }
+joseph config --quiet
+joseph up --build --wait tico-town
+joseph up -d --build
+```
+
+The first `up` creates the isolated files before Docker starts the services that mount them.
+The town health check requires `town: "joseph-or"`. The initializer creates per-run credentials
+and reuses them on restart. Each Tico server mounts its own mode-0600 bearer at
+`/run/tico-town/token`, its own data volume, and the Joseph integration page. The clock
+mounts only the admin bearer. Human owner tokens are in
+`data/joseph/split/owners/<business-id>.owner.token`. Access these private files through
+your operator account with the appropriate UID or host privileges.
+
+### Connect operators and start the clock
+
+The generated Tico services run the upstream server image. Enroll one runner per selected
+business on the Compose network and configure its model and bot using your pinned upstream
+Tico release. Sign in through the instance's loopback port (8801 onward by default) using
+its own `/data/local-owner.token`. The server's public URL stays
+`http://127.0.0.1:8765` for upstream local-owner bootstrap. For example, obtain a join code
+from Settings > Computers for Cheyenne Cafe, then join its runner on the private bridge.
+
+```bash
+docker run -d --name runner-cheyenne-cafe --restart unless-stopped --init \
+  --network tico-town-joseph_joseph --user 0 --security-opt no-new-privileges:true \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add SETGID --cap-add SETUID \
+  -v runner-cheyenne-cafe:/home/runner ghcr.io/ticoteam/tico-runner:<matching-release> \
+  join --url http://tico-cheyenne-cafe:8765 --code <join-code> --label cheyenne-cafe
+```
+
+Give the bot its own runner as its placement. Copy the scoped bearer for the Credentials
+grant from `joseph exec tico-cheyenne-cafe cat /run/tico-town/token` using an operator
+terminal. Repeat for each selected service with a separate runner and grant.
+
+Give each bot its corresponding Joseph bearer through a Tico Credentials grant named
+`JOSEPH_MCP_TOKEN`. Its mounted server file is the input to this grant. The bot's turn
+identity reads the granted credential from its environment. Use the Joseph integration
+page for the bot's instructions. Its JSON-RPC helper can call `http://tico-town:8787/mcp`
+from the Compose network. Upstream native MCP Tools requires an endpoint that passes its
+public HTTPS checks. Use a trusted HTTPS endpoint for native Tools.
+
+Give each bot a recurring turn or an operator dispatch that wakes it for each absolute minute.
+Verify the assigned identity with `get_my_business`, all 17 tools with `tools/list`, and the
+current acknowledgment with `end_turn`. Start one clock only after these checks pass for
+every enrolled business.
+
+```bash
+joseph --profile clock up -d joseph-clock
+joseph logs -f joseph-clock
+```
+
+The clock advances serially with the barrier. It stops on a missing acknowledgment or an
+ambiguous tick instead of advancing again. Restart it after fixing the missing bot or checking
+the current absolute minute. It reports one KPI record per completed simulated day to
+stdout and `data/joseph/logs/kpis.jsonl`. Set `JOSEPH_RUN_DAYS`, `JOSEPH_TICK_MINUTES`,
+`JOSEPH_TICK_TIMEOUT_MS` or `JOSEPH_TICK_INTERVAL_MS` to adjust the run. The default is a
+three-day run at a one-hour simulated stride. Size the stride and run length for model spend
+and allow time for human owner replies.
+
+### View and recover a run
+
+For a laptop browser, forward the EC2 port with
+`ssh -N -L 8787:127.0.0.1:8787 ec2-user@<host>`. Open
+`http://127.0.0.1:8787/?live=1` for the public map or
+`http://127.0.0.1:8787/?live=1#business` and paste the business's owner token.
+Joseph saves `data/joseph/joseph-replay.json` at checkpoints, on completion, and on clean
+shutdown. A restart replays that file against the same build, keeps the original credentials,
+and waits for fresh turn acknowledgments. Keep the private run directory with the build used
+to create it when archiving or changing presets.
