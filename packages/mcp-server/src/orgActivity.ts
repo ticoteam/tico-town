@@ -6,8 +6,11 @@ const MAX_BUSINESS_ENTRIES = 30;
 const TOOL_NAMES = new Set(TOWN_MCP_TOOLS.map(({ name }) => name));
 const KNOWN_MODELS = new Set<string>([
   ...FREE_OPENROUTER_MODELS,
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-  "baidu/ernie-5.5-flash-preview:free",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "recursive/flint-v1.1:free",
+  "liquid/lfm-3-1.7b:free",
 ]);
 
 const DECISIONS: ReadonlyMap<string, string> = new Map([

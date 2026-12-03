@@ -100,8 +100,6 @@ services:
       - ${JOSEPH_LLM_ORG:-auto}
       - --max-rounds
       - ${JOSEPH_LLM_MAX_ROUNDS:-6}
-      - --model
-      - openrouter/free
       - --days
       - ${JOSEPH_LLM_DAYS:-7}
       - --concurrency

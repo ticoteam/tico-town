@@ -208,8 +208,9 @@ export interface TownBill {
   memo: string;
   principal?: number;
   reconciled?: boolean;
-  /** Kernel-private truth flag; never in an MCP reply, owner portal, or /api/state. */
+  /** Kernel-private fraud metadata; never in an MCP reply, owner portal, or /api/state. */
   genuine: boolean;
+  fraudKind?: "overbilled_wholesale";
   closedMinute?: number;
 }
 
@@ -449,7 +450,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2;
+  version: 2 | 3;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

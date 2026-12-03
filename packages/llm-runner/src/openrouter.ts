@@ -53,6 +53,7 @@ interface ChatInput {
   usage: Usage;
   requireTool: boolean;
   preferredModel?: string;
+  remainingBudgetMs?: number;
   signal: AbortSignal;
 }
 
@@ -66,11 +67,15 @@ interface RouterOptions {
   maxTokens?: number;
   timeoutMs?: number;
   backoffMs?: number;
+  now?: () => number;
+  cooldownMs?: number;
 }
 
-class CompletionError extends Error {
-  constructor(message: string, readonly retryable = true) { super(message); }
+export class CompletionError extends Error {
+  constructor(message: string, readonly retryable = true, readonly quotaExhausted = false) { super(message); }
 }
+
+const dailyQuotaError = () => new CompletionError("OpenRouter daily free-model quota exhausted (HTTP 429).", false, true);
 
 const modelId = (value: unknown): value is string => typeof value === "string" && /^[\w.:/@+~-]{1,160}$/.test(value);
 const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -121,6 +126,8 @@ async function decodeCompletion(response: Response): Promise<unknown> {
   }
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 18_000;
+
 export class OpenRouterClient {
   readonly model: string;
   private readonly models: string[];
@@ -129,6 +136,10 @@ export class OpenRouterClient {
   private readonly maxTokens: number;
   private readonly timeoutMs: number;
   private readonly backoffMs: number;
+  private readonly now: () => number;
+  private readonly cooldownMs: number;
+  private readonly health = new Map<string, { consecutiveFailures: number; cooldownUntil: number }>();
+  private quotaResetAt = 0;
   private readonly apiKey?: string;
   private readonly referer?: string;
 
@@ -148,39 +159,76 @@ export class OpenRouterClient {
       throw new Error("Use valid model IDs and only free models on OpenRouter (maximum 10 models).");
     }
     this.maxTokens = options.maxTokens ?? 1800;
-    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.backoffMs = options.backoffMs ?? 300;
+    this.now = options.now ?? Date.now;
+    this.cooldownMs = options.cooldownMs ?? 120_000;
     if (!bound(this.maxTokens, 8192) || !bound(this.timeoutMs, 120_000) || !bound(this.backoffMs, 5000)) {
       throw new Error("Model token, request timeout, or retry backoff is outside its supported range.");
     }
   }
 
+  get quotaExhausted(): boolean { return this.quotaResetAt > this.now(); }
+
+  private async isDailyQuotaLimit(response: Response): Promise<boolean> {
+    if (!this.openRouter) return false;
+    const body = await decodeCompletion(response).catch(() => undefined);
+    const error = isRecord(body) ? body.error : undefined;
+    if (isRecord(error)) {
+      const source = isRecord(error.metadata) ? error.metadata.limit_source : undefined;
+      if (source !== undefined) return typeof source === "string" && source.toLowerCase().includes("daily");
+      if (typeof error.message === "string" && /\bfree-models-per-day\b/i.test(error.message)) return true;
+    }
+    // The free quota is 50 or 1,000 per day, while the account's per-minute limit is 20.
+    return response.headers.get("x-ratelimit-remaining") === "0" && Number(response.headers.get("x-ratelimit-limit")) >= 50;
+  }
+
   async complete(input: ChatInput): Promise<{ message: AssistantMessage; requestedModel: string }> {
     const { usage, signal } = input;
+    if (this.quotaExhausted) throw dailyQuotaError();
     const tools = input.tools.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
     const preferred = input.preferredModel;
     const first = preferred && this.models.includes(preferred) ? preferred : this.model;
-    const chain = [...new Set([first, ...this.models])];
+    const candidates = [first, ...this.models.filter((model) => model !== first)];
+    const now = this.now();
+    const healthy: string[] = [];
+    const cooling: string[] = [];
+    for (const model of candidates) {
+      const health = this.health.get(model);
+      (health && health.cooldownUntil > now ? cooling : healthy).push(model);
+    }
+    const chain = [...healthy, ...cooling];
+    const completionStarted = performance.now();
+    const { remainingBudgetMs } = input;
     // A single-model configuration still gets one retry for transient failures.
     if (chain.length === 1) chain.push(first);
     for (let attempt = 0; attempt < chain.length; attempt++) {
       signal.throwIfAborted();
       const model = chain[attempt]!;
       if (attempt > 0) {
-        await delay(Math.min(this.backoffMs * 2 ** (attempt - 1), 5000), undefined, { signal });
-        if (model !== chain[attempt - 1]) usage.fallbacks++;
+        const backoffMs = Math.min(this.backoffMs * 2 ** (attempt - 1), 5000);
+        if (remainingBudgetMs !== undefined && performance.now() - completionStarted + backoffMs >= remainingBudgetMs) {
+          throw new CompletionError("Model completion ran out of role time.", false);
+        }
+        await delay(backoffMs, undefined, { signal });
+        if (this.quotaExhausted) throw dailyQuotaError();
       }
       const started = performance.now();
+      const elapsed = attempt === 0 ? 0 : started - completionStarted;
+      const timeoutMs = remainingBudgetMs === undefined ? this.timeoutMs
+        : Math.min(this.timeoutMs, Math.floor((remainingBudgetMs - elapsed) * 0.45));
+      if (!(timeoutMs > 0)) throw new CompletionError("Model completion ran out of role time.", false);
+      if (attempt > 0 && model !== chain[attempt - 1]) usage.fallbacks++;
       usage.calls++;
       try {
         // The free router can change the backing model without changing the requested model ID.
-        const messages = model === input.preferredModel && model !== FREE_OPENROUTER_MODELS[0] ? input.messages : input.messages.map((message) => {
+        const messages = model === input.preferredModel && model !== "openrouter/free" ? input.messages : input.messages.map((message) => {
           if (message.role !== "assistant") return message;
           const { reasoning_details: _reasoning, ...portable } = message;
           return portable;
         });
         const response = await fetch(this.endpoint, {
-          method: "POST", redirect: "error", signal: requestSignal(this.timeoutMs, signal),
+          method: "POST", redirect: "error", signal: requestSignal(timeoutMs, signal),
           headers: {
             "Content-Type": "application/json",
             ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
@@ -193,7 +241,17 @@ export class OpenRouterClient {
           }),
         });
         if (!response.ok) {
+          const quotaExhausted = response.status === 429 && await this.isDailyQuotaLimit(response);
           void response.body?.cancel().catch(() => {});
+          if (quotaExhausted) {
+            const timestamp = Number(response.headers.get("x-ratelimit-reset"));
+            const reset = timestamp > 1e12 ? timestamp : timestamp > 1e9 && timestamp < 1e12 ? timestamp * 1000 : 0;
+            const now = this.now();
+            const utcDayMs = 86_400_000;
+            this.quotaResetAt = Math.max(this.quotaResetAt, Number.isFinite(reset) && reset > now
+              ? reset : (Math.floor(now / utcDayMs) + 1) * utcDayMs);
+            throw dailyQuotaError();
+          }
           const retryable = !ACCOUNT_ERRORS.has(response.status) &&
             (!MODEL_ERRORS.has(response.status) || chain[attempt + 1] !== model);
           throw new CompletionError(`Model endpoint returned HTTP ${response.status}.`, retryable);
@@ -210,9 +268,14 @@ export class OpenRouterClient {
         const message = assistantMessage(isRecord(choice) ? choice.message : undefined, input.requireTool);
         const reported = modelId(body.model) ? body.model : model;
         usage.modelUsed = redactOrgText(reported, this.apiKey ? [this.apiKey] : []);
+        this.health.delete(model);
         return { message, requestedModel: model };
       } catch (error) {
         usage.errors++;
+        if (!signal.aborted && !(error instanceof CompletionError && error.quotaExhausted)) {
+          const consecutiveFailures = (this.health.get(model)?.consecutiveFailures ?? 0) + 1;
+          this.health.set(model, { consecutiveFailures, cooldownUntil: consecutiveFailures >= 2 ? this.now() + this.cooldownMs : 0 });
+        }
         if (signal.aborted || (error instanceof CompletionError && !error.retryable) || attempt + 1 === chain.length) {
           throw error instanceof CompletionError ? error : new CompletionError("Model completion failed.");
         }

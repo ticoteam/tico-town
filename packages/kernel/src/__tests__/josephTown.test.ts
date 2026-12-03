@@ -180,6 +180,27 @@ describe("Joseph kernel", () => {
     expect(resumed.exportReplay()).toEqual(k.exportReplay());
   });
 
+  it("forecasts five days from the pack, including the day 206 Chief Joseph Days surge", () => {
+    const k = new JosephTownKernel({ seed: 6, privateSeed: PRIVATE_SEED }, pack);
+    k.runDays(203);
+    const before = k.hashState(true);
+    const reply = dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status");
+    expect(reply.ok).toBe(true);
+    expect(townWireBytes(reply) + ENVELOPE).toBeLessThan(MCP_MAX_PAYLOAD_BYTES / 4);
+    oracleFree(JSON.stringify(reply));
+    const { forecast } = reply.result as { forecast: Array<{ day: number; visitorIndex: number; event: string | null }> };
+    expect(forecast.map(({ day }) => day)).toEqual([204, 205, 206, 207, 208]);
+    expect(forecast.map(({ event }) => event)).toEqual([null, null, ...Array(3).fill("Chief Joseph Days Rodeo")]);
+    expect(forecast[2]).toMatchObject({
+      date: "2023-07-26", highF: 75.1, lowF: 50, precip: { mm: 0, snowCm: 0 },
+    });
+    expect(forecast[2]!.visitorIndex).toBeGreaterThan(2 * forecast[1]!.visitorIndex);
+    expect(k.hashState(true)).toBe(before);
+    k.runDays(3);
+    expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status").result)
+      .toMatchObject({ day: 206, visitorIndex: forecast[2]!.visitorIndex, event: forecast[2]!.event });
+  });
+
   it("keeps every MCP reply under 16 KiB and free of oracle fields", () => {
     const k = new JosephTownKernel({ seed: 6, privateSeed: PRIVATE_SEED }, pack);
     k.runDays(240);

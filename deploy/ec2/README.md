@@ -152,7 +152,7 @@ your operator account with the appropriate UID or host privileges.
 
 ### Run Joseph with OpenRouter AI teams
 
-The `llm` profile uses the same town image and runs the selected businesses directly over Joseph's MCP endpoint. It assigns one, two, or three roles by typical staff size, uses `openrouter/free` with free-model fallbacks, and advances one simulation day after every enrolled business acknowledges its turn. Run a single clock driver and start either the LLM runner or the upstream Tico operators for a given business.
+The `llm` profile uses the same town image and runs the selected businesses directly over Joseph's MCP endpoint. It assigns one, two, or three roles by typical staff size, starts with `nvidia/nemotron-3.5-lightning:free` and falls back to other free models, and advances one simulation day after every enrolled business acknowledges its turn. Run a single clock driver and start either the LLM runner or the upstream Tico operators for a given business.
 
 From `deploy/ec2`, put `OPENROUTER_API_KEY=...` in `.env.joseph`, keep the file private, and run:
 

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { JosephTownKernel, independentBusinesses, loadJosephOregonPack, redactOrgText } from "@tico-town/kernel";
 import { createTownHttpServer, writePrivateFileAtomic } from "@tico-town/mcp-server";
-import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption, providerFlags, providerFromFlags } from "./cliOptions.js";
+import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_ARCHETYPES, parseOrgPreset, type OrgPreset } from "./orgPresets.js";
@@ -30,7 +30,9 @@ const flags = {
   "max-rounds": { type: "string", default: "6" },
   "turn-timeout-ms": { type: "string", default: "90000" },
   concurrency: { type: "string", default: "3" },
+  "trial-concurrency": { type: "string", default: "1" },
   ...briefingFlags,
+  ...structuredFactsFlags,
   ...enforcementFlags,
   "ab-enforcement": { type: "boolean", default: false },
   "checkpoint-every": { type: "string" },
@@ -49,6 +51,8 @@ const help = `Usage: pnpm llm-experiment --business <id[,id]> [options]
   --baseline <diligent|naive>      Policy for warm-up and non-experiment businesses
   --model <id> --base-url <url>    Shared model and optional OpenAI-compatible endpoint
   --no-briefing                    Disable pre-fetched MCP reads
+  --no-structured-facts            Omit structured invoice audits (included by default)
+  --trial-concurrency <n>          Run up to n isolated trials in parallel (1–5, default 1)
   --no-enforce-rules               Keep prompt rules and disable the MCP owner approval check
   --ab-enforcement                 Run each assignment with and without code enforcement
   --max-rounds <n>                 Maximum rounds per role (default 6)
@@ -60,10 +64,32 @@ const help = `Usage: pnpm llm-experiment --business <id[,id]> [options]
 `;
 
 type Scorecard = Awaited<ReturnType<typeof runOrganizations>>;
-type Trial = { label: string; assignments: Record<string, OrgPreset>; enforceRules: boolean; scorecard: Scorecard };
-type ExperimentReport = { mode: string; seed: number; privateSeed: number; startDay: number; days: number; abEnforcement: boolean; trials: Trial[] };
+type InvalidReason = "provider_quota_exhausted" | "no_model_responses" | "low_role_completion";
+type Trial = {
+  label: string; assignments: Record<string, OrgPreset>; enforceRules: boolean; scorecard: Scorecard;
+  trialValid: boolean; roleCompletion: number | null; invalidReason: InvalidReason | null;
+};
+type ExperimentReport = {
+  mode: string; seed: number; privateSeed: number; startDay: number; days: number; abEnforcement: boolean;
+  trials: Trial[]; warnings: string[];
+};
 const secrets: string[] = [];
 const token = () => randomBytes(24).toString("base64url");
+
+function roleCompletion({ roleTurnsTotal, roleTurnsSucceeded }: Pick<Scorecard, "roleTurnsTotal" | "roleTurnsSucceeded">): number | null {
+  return roleTurnsTotal > 0 ? roleTurnsSucceeded / roleTurnsTotal : null;
+}
+
+function assessTrial(scorecard: Scorecard) {
+  const completion = roleCompletion(scorecard);
+  const invalidReason: InvalidReason | null = scorecard.quotaExhausted ? "provider_quota_exhausted"
+    : !scorecard.modelsUsed.length ? "no_model_responses" : completion !== null && completion < 0.5 ? "low_role_completion" : null;
+  return { trialValid: invalidReason === null, roleCompletion: completion, invalidReason };
+}
+
+function invalidTrialWarning(trial: Trial): string {
+  return `Invalid trial ${trial.label} (${trial.invalidReason}). Exclude its results from comparisons and citations.`;
+}
 
 function setupTrials(ids: string[], values: ReturnType<typeof parseArgs<{ options: typeof flags }>>["values"]) {
   const orgs = values.orgs === undefined ? [...ORG_ARCHETYPES] : csv(values.orgs).map(parseOrgPreset);
@@ -89,8 +115,9 @@ function setupTrials(ids: string[], values: ReturnType<typeof parseArgs<{ option
 
 const columns = [
   ["survived", "Survived"], ["status", "Status"], ["cash", "Cash"], ["profit", "Profit"], ["runwayDays", "Runway (days)"],
+  ["unpaidPayroll", "Unpaid payroll at end"], ["unpaidOverhead", "Unpaid rent and utilities at end"],
   ["fraudCaught", "Fraud caught"], ["fraudPaid", "Fraud paid"], ["fraudRecall", "Fraud recall"],
-  ["enforceRules", "Owner approval enforced"], ["ruleInPrompt", "Rules in prompt"],
+  ["enforceRules", "Owner approval enforced"], ["ruleInPrompt", "Rules in prompt"], ["structuredFacts", "Structured audit facts"],
   ["uncoveredEscalations", "Uncovered escalations"], ["escalationsTriggered", "Escalations triggered"],
   ["escalationsResolved", "Escalations resolved"], ["blockedByCodeCheck", "Blocked by code check"],
   ["customerResolutionRate", "Customer resolution"], ["openCustomerThreads", "Open customer threads"],
@@ -105,29 +132,45 @@ function formatValue(key: (typeof columns)[number][0], value: string | number | 
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.join(", ") || "—";
   if (key.endsWith("Rate") || key === "fraudRecall") return `${(value * 100).toFixed(1)}%`;
-  if (key === "cash" || key === "profit" || key === "costUsd") return `$${value.toFixed(key === "costUsd" && value > 0 ? 6 : 2)}`;
+  if (key === "cash" || key === "profit" || key === "unpaidPayroll" || key === "unpaidOverhead" || key === "costUsd") {
+    return `$${value.toFixed(key === "costUsd" && value > 0 ? 6 : 2)}`;
+  }
   return String(value);
 }
 
 function markdownReport(report: ExperimentReport): string {
   const title = report.mode === "paired" ? "Paired Joseph org chart experiment" : "Mixed-town Joseph org chart experiment";
-  const outcomes = report.trials.flatMap((trial) => trial.scorecard.businesses);
+  const outcomes = report.trials.flatMap((trial) => trial.scorecard.businesses.map((business) => ({ trial, business })));
+  const row = (label: string, format: (outcome: (typeof outcomes)[number]) => string) =>
+    `| ${label} | ${outcomes.map(format).join(" | ")} |`;
   return [
     `# ${title}`, "",
     `Public seed ${report.seed}, private seed ${report.privateSeed}, start day ${report.startDay}, ${report.days} experiment days.`, "",
-    `| Metric | ${outcomes.map(({ businessId, org, enforceRules }) => `${businessId} (${org}${report.abEnforcement ? enforceRules ? ", enforced" : ", prompt-only" : ""})`).join(" | ")} |`,
+    row("Metric", ({ business: { businessId, org, enforceRules } }) =>
+      `${businessId} (${org}${report.abEnforcement ? enforceRules ? ", enforced" : ", prompt-only" : ""})`),
     `| --- | ${outcomes.map(() => "---:").join(" | ")} |`,
-    ...columns.map(([key, label]) => `| ${label} | ${outcomes.map((business) => formatValue(key, business[key])).join(" | ")} |`),
-    "", "Stockout rate uses demand that reached the availability check. Period totals exclude warm-up activity. Fraud recall and customer resolution include unresolved items at the start.", "",
+    row("Valid trial", ({ trial }) => trial.trialValid ? "Yes" : "No"),
+    row("Role completion", ({ business }) => {
+      const fraction = roleCompletion(business);
+      return fraction === null ? "0 / 0 (—)" : `${business.roleTurnsSucceeded} / ${business.roleTurnsTotal} (${(fraction * 100).toFixed(1)}%)`;
+    }),
+    row("Invalid reason", ({ trial }) => trial.invalidReason ?? "—"),
+    row("Active", ({ business }) => business.activeAtEnd ? "Yes" : `No (${business.status})`),
+    ...columns.map(([key, label]) => row(label, ({ business }) => formatValue(key, business[key]))),
+    "", "Stockout rate uses demand that reached the availability check. Period totals exclude warm-up activity. Fraud recall and customer resolution include unresolved items at the start.",
+    "Profit accounts for changes in earned unpaid wages and outstanding rent and utility bills, including their late fees.", "",
+    ...report.warnings.map((warning) => `> **Warning:** ${warning}\n`),
   ].join("\n");
 }
 
 const csvFields = [
-  "org", "enforceRules", "seed", "privateSeed", "startDay", "days", "businessId",
+  "org", "enforceRules", "structuredFacts", "seed", "privateSeed", "startDay", "days", "businessId",
   "survived", "cash", "profit", "runwayDays", "fraudCaught", "fraudPaid", "fraudRecall",
   "uncoveredEscalations", "escalationsTriggered", "escalationsResolved", "blockedByCodeCheck",
   "customerResolutionRate", "stockoutRate", "spoiledUnits", "avgMorale", "mutationCalls",
   "rejectedToolCalls", "duplicateActions", "calls", "promptTokens", "completionTokens", "latencyMs", "costUsd", "modelsUsed",
+  "trialValid", "roleCompletion", "roleTurnsSucceeded", "roleTurnsTotal", "invalidReason", "quotaExhausted", "warning",
+  "activeAtEnd", "status", "unpaidPayroll", "unpaidOverhead",
 ] as const;
 
 function csvCell(value: string | number | boolean | null): string {
@@ -136,10 +179,12 @@ function csvCell(value: string | number | boolean | null): string {
 }
 
 function csvReport(report: ExperimentReport): string {
-  const lines = report.trials.flatMap(({ scorecard }) => scorecard.businesses.map((business) => {
+  const lines = report.trials.flatMap((trial) => trial.scorecard.businesses.map((business) => {
     const row = {
       ...business, ...business.usage, costUsd: business.costUsd, seed: report.seed, privateSeed: report.privateSeed,
-      startDay: scorecard.startDay, days: scorecard.days, modelsUsed: JSON.stringify(business.modelsUsed),
+      startDay: trial.scorecard.startDay, days: trial.scorecard.days, modelsUsed: JSON.stringify(business.modelsUsed),
+      trialValid: trial.trialValid, invalidReason: trial.invalidReason, roleCompletion: roleCompletion(business),
+      warning: trial.trialValid ? null : invalidTrialWarning(trial),
     };
     return csvFields.map((field) => csvCell(row[field])).join(",");
   }));
@@ -171,6 +216,7 @@ async function main(): Promise<void> {
   const turnTimeoutMs = integerOption("turn-timeout-ms", values["turn-timeout-ms"], 5001, 600_000);
   const maxRounds = integerOption("max-rounds", values["max-rounds"], 1, 12);
   const concurrency = integerOption("concurrency", values.concurrency, 1, validIds.size);
+  const trialConcurrency = integerOption("trial-concurrency", values["trial-concurrency"], 1, 5);
   const baseline = values.baseline;
   if (baseline !== "diligent" && baseline !== "naive") throw new Error("--baseline must be diligent or naive.");
   const dir = process.env.INIT_CWD || process.cwd();
@@ -184,26 +230,31 @@ async function main(): Promise<void> {
   const csvPath = values["csv-out"] && resolve(dir, values["csv-out"]);
   const outputPaths = [log, markdownPath, jsonPath, csvPath].filter(Boolean);
   if (new Set(outputPaths).size !== outputPaths.length) throw new Error("Log and report paths must be distinct.");
-  const { llm } = providerFromFlags(values, secrets);
+  const providerSecrets: string[] = [];
+  const { createClient, model } = providerFromFlags(values, providerSecrets);
+  secrets.push(...providerSecrets);
   const mode = values["mixed-town"] ? "mixed-town" : "paired";
   const settings = {
-    seed, privateSeed, startDay, days, baseline, abEnforcement, ruleInPrompt: true, briefing: values.briefing && !values["no-briefing"], model: llm.model, maxRounds, concurrency, turnTimeoutMs,
+    seed, privateSeed, startDay, days, baseline, abEnforcement, ruleInPrompt: true, briefing: values.briefing && !values["no-briefing"],
+    structuredFacts: values["structured-facts"] && !values["no-structured-facts"], model, maxRounds, concurrency, trialConcurrency, turnTimeoutMs,
   };
-  const trials: Trial[] = [];
+  const completed: Array<Trial | undefined> = new Array(cases.length);
 
   try {
-    for (const { label, assignments, enforceRules } of cases) {
+    await mapLimited([...cases.entries()], trialConcurrency, async ([index, { label, assignments, enforceRules }]) => {
+      const llm = createClient();
       const kernel = new JosephTownKernel({ seed, privateSeed, baseline }, pack);
       kernel.runDays(startDay);
       const adminToken = token();
       const tokens = ids.map(() => token());
+      const trialSecrets = [...providerSecrets, adminToken, ...tokens];
       secrets.push(adminToken, ...tokens);
       const server = createTownHttpServer({
         kernel, adminToken, turnBarrier: true, turnTimeoutMs, tokens: new Map(ids.map((id, index) => [tokens[index]!, id])),
       });
       const emit = (event: Record<string, unknown>) => {
-        if (log) appendRunEvent(log, { trial: label, ...event }, secrets, true);
-        else if (event.type === "checkpoint") process.stderr.write(`${JSON.stringify(redactOrgData({ trial: label, ...event }, secrets))}\n`);
+        if (log) appendRunEvent(log, { trial: label, ...event }, trialSecrets, true);
+        else if (event.type === "checkpoint") process.stderr.write(`${JSON.stringify(redactOrgData({ trial: label, ...event }, trialSecrets))}\n`);
       };
       try {
         const listening = once(server, "listening");
@@ -212,11 +263,12 @@ async function main(): Promise<void> {
         const town = new TownHttpClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
         const organizations = await mapLimited(ids, concurrency, (id) => OrganizationRunner.create({
           businessId: id, preset: assignments[id]!, mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm,
-          briefing: settings.briefing, secrets, memory: new OrgMemory(secrets), turnTimeoutMs, maxRounds, emit,
+          briefing: settings.briefing, structuredFacts: settings.structuredFacts, secrets: trialSecrets,
+          memory: new OrgMemory(trialSecrets), turnTimeoutMs, maxRounds, emit,
         }));
         emit({ type: "run_start", assignments, enforceRules, ...settings });
         const scorecard = await runOrganizations({ town, organizations, adminToken, days, concurrency, turnTimeoutMs, checkpointEvery, emit });
-        trials.push({ label, assignments, enforceRules, scorecard });
+        completed[index] = { label, assignments, enforceRules, scorecard, ...assessTrial(scorecard) };
         emit(scorecard);
       } finally {
         if (server.listening) await new Promise<void>((close, reject) => {
@@ -224,10 +276,12 @@ async function main(): Promise<void> {
           server.closeAllConnections();
         });
       }
-    }
+    });
   } finally {
+    const trials = completed.filter((trial) => trial !== undefined);
     if (trials.length) {
-      const report = { type: "org_experiment", mode, ...settings, trials };
+      const warnings = trials.filter(({ trialValid }) => !trialValid).map(invalidTrialWarning);
+      const report = { type: "org_experiment", mode, ...settings, trials, warnings };
       const markdown = redactOrgText(markdownReport(report), secrets);
       const json = `${JSON.stringify(redactOrgData(report, secrets), null, 2)}\n`;
       if (markdownPath) writePrivateFileAtomic(markdownPath, markdown);

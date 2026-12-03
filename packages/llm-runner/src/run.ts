@@ -65,13 +65,19 @@ export async function runOrganizations(options: RunOptions) {
   }
   const scorecard = async () => {
     const current = statsToken ? await town.adminSnapshot(statsToken) : undefined;
+    const businesses = await mapLimited(organizations, concurrency, (org) => {
+      const before = initial?.fraud.get(org.businessId);
+      const after = current?.fraud.get(org.businessId);
+      return org.scorecard(before && after ? { initial: before, final: after } : undefined);
+    });
     return {
-      ruleInPrompt: true as const, days: state.day - firstDay, startDay: firstDay, endDay: state.day, finished: state.finished,
-      businesses: await mapLimited(organizations, concurrency, (org) => {
-        const before = initial?.fraud.get(org.businessId);
-        const after = current?.fraud.get(org.businessId);
-        return org.scorecard(before && after ? { initial: before, final: after } : undefined);
-      }),
+      ruleInPrompt: true as const, structuredFacts: organizations[0]?.structuredFacts ?? true,
+      days: state.day - firstDay, startDay: firstDay, endDay: state.day, finished: state.finished,
+      roleTurnsTotal: businesses.reduce((total, business) => total + business.roleTurnsTotal, 0),
+      roleTurnsSucceeded: businesses.reduce((total, business) => total + business.roleTurnsSucceeded, 0),
+      quotaExhausted: businesses.some((business) => business.quotaExhausted),
+      modelsUsed: [...new Set(businesses.flatMap((business) => business.modelsUsed))].sort(),
+      businesses,
     };
   };
   let nextCheckpoint = firstDay + (options.checkpointEvery ?? Infinity);

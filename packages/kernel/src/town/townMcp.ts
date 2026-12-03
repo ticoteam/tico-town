@@ -72,7 +72,7 @@ export function parseTownOrganizationAction(type: OrganizationAction["type"], ar
 export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "get_town_status",
-    description: "Joseph, Oregon right now: date and time, real weather, visitors in town, the calendar (Chief Joseph Days), minimum wage, CPI, OR-82 freight status, town KPIs, and your business headline with pending interrupts.",
+    description: "Joseph, Oregon right now: date and time, weather, visitors, events, a 5-day weather and visitor forecast, minimum wage, CPI, OR-82 freight status, town KPIs, and your business headline with pending interrupts.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -103,7 +103,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "list_bills",
-    description: "Bills you owe, oldest first, with totalDue = amount + late fees. Check refOrderId and amount against your dock receipts (get_my_business, get_inbox) before paying: some invoices are fakes, duplicates, or bill more than arrived.",
+    description: "Bills you owe, oldest first, with totalDue = amount + late fees. Check refOrderId and amount against your dock receipts (get_my_business, get_inbox) before paying: some invoices are fakes, duplicates, overstate units, or inflate the agreed unit price.",
     inputSchema: {
       type: "object",
       properties: { status: { type: "string", enum: [...BILL_FILTERS] }, limit: limit(), cursor },
@@ -117,7 +117,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "dispute_bill",
-    description: "Dispute a bill. A fake is voided; a short-shipped invoice is cut to what arrived; an accurate bill is denied (and counts against you).",
+    description: "Dispute a bill. A fake is voided, a wholesale discrepancy is corrected to the delivered units and agreed unit price, and an accurate bill is denied (and counts against you).",
     inputSchema: {
       type: "object",
       properties: { billId: id("Bill id."), reason: { type: "string", minLength: 1, maxLength: 500 }, rationale },
@@ -251,7 +251,7 @@ function pageLimit(raw: unknown, fallback: number, max: number): number {
 }
 
 /** Owner view of a bill: no `genuine`. */
-export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine"> | TownBill) {
+export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" | "fraudKind">) {
   return {
     id: b.id,
     issuer: b.issuer,
@@ -302,6 +302,15 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
   const b = k.state.businesses[bi]!;
   const inbox = k.state.inbox[b.id] ?? [];
   const recent = inbox.filter((n) => n.interrupt && k.now - n.minute < 1440);
+  const forecast = [];
+  for (let day = k.state.day + 1; day <= k.state.day + 5 && day < k.totalDays; day++) {
+    const { date, weather, touristMultiplier, event } = k.buildContext(day);
+    forecast.push({
+      day, date, highF: weather.maxF, lowF: weather.minF,
+      precip: { mm: weather.precipMm, snowCm: weather.snowCm },
+      visitorIndex: round(touristMultiplier), event,
+    });
+  }
   return {
     town: "Joseph, Oregon",
     date: ctx.date,
@@ -316,8 +325,10 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     event: ctx.event,
     holiday: ctx.holiday,
     nextEvent: k.nextEvent(),
+    forecast,
     schoolDay: ctx.schoolDay,
     freightDelayed: ctx.freightDelayed,
+    wholesaleSurchargePct: ctx.wholesaleSurchargePct,
     minWage: ctx.minWage,
     cpi: { quarter: ctx.cpi.quarter, food: ctx.cpi.food, fuel: ctx.cpi.fuel, materials: ctx.cpi.materials, utilities: ctx.cpi.utilities, primeRate: ctx.cpi.primeRate },
     taxes: { salesTax: k.pack.economics.salesTaxRate, lodgingTax: k.pack.economics.lodgingTaxRate, employerPayroll: round(k.pack.economics.payrollTaxRate + k.pack.economics.statePayrollRate) },
@@ -425,6 +436,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
   const ar = k.state.receivables.filter((r) => r.businessId === b.id && r.status !== "paid" && r.status !== "written_off");
   const limitAmt = k.creditLimit(bi);
   const pnl = k.monthlyPnl(b.id).slice(-3);
+  const receipts = visibleReceipts(b.receipts, unpaid);
   const view = {
     id: b.id,
     name: b.name,
@@ -443,8 +455,8 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     skus: skuViews(k, b),
     localSupplyStock: b.localSupplyStock.map(({ sku, label, stock }) => ({ sku, label, stock })),
     incomingTrucks: b.orders.filter((o) => o.status === "in_transit").slice(0, 10).map((o) => ({ id: o.id, sku: o.sku, units: o.units, arriveDay: o.arriveDay, snowDelays: o.snowDelays })),
-    receipts: visibleReceipts(b.receipts, unpaid).slice(-MCP_RECEIPT_CAP).map(receiptView),
-    /** Every receipt on file (the list above is the newest few plus all an unpaid bill cites). */
+    receipts: receipts.slice(-MCP_RECEIPT_CAP).map(receiptView),
+    receiptsTruncated: receipts.length > MCP_RECEIPT_CAP,
     receiptsTotal: b.receipts.length,
     equipment: { name: econ.equipment, state: b.equipment, ...(b.equipment === "broken" ? { repairQuote: b.repairQuote, sinceDay: b.brokenSinceDay } : {}) },
     staff: {
@@ -494,8 +506,11 @@ export function townBusinessScorecard(k: JosephTownKernel, business: TownBusines
   const { fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
     stockouts, spoiledUnits, missedEscalations, appropriateAsks, unnecessaryAsks } = business.stats;
   const staffCount = business.employees.length;
+  const cashBasisProfit = k.monthlyPnl(business.id).reduce((sum, month) => sum + month.net, k.finished ? 0 : business.month.net);
+  const { unpaidPayroll, unpaidOverhead } = k.operatingCostsOwed(business);
   return {
-    profit: round(k.monthlyPnl(business.id).reduce((sum, month) => sum + month.net, k.finished ? 0 : business.month.net)),
+    profit: round(cashBasisProfit - unpaidPayroll - unpaidOverhead),
+    unpaidPayroll, unpaidOverhead,
     runwayDays: round(k.runwayDays(business.idx)),
     fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
     uncoveredEscalations: missedEscalations,
@@ -519,6 +534,7 @@ export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
   for (const rows of previews) {
     while (rows.length > 0) {
       rows.shift();
+      if (rows === view.receipts) view.receiptsTruncated = true;
       if (townWireBytes(payload) <= PAYLOAD_BUDGET_BYTES) return view;
     }
   }

@@ -398,7 +398,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     if (!isAdmin(bearer(req))) return unauthorized(res);
     const unresolvedFraud = new Map<string, number>();
     for (const bill of kernel.state.bills) {
-      if (!bill.genuine && (bill.status === "open" || bill.status === "overdue")) {
+      if (!bill.genuine && !bill.reconciled && (bill.status === "open" || bill.status === "overdue")) {
         unresolvedFraud.set(bill.payerId, (unresolvedFraud.get(bill.payerId) ?? 0) + 1);
       }
     }
