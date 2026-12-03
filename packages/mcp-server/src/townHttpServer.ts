@@ -5,6 +5,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import {
   TOWN_MCP_TOOLS,
   TOWN_RULES,
+  TOWN_ORGANIZATION_ACTIONS,
+  TOWN_ORGANIZATION_READS,
+  isTownOrganizationAction,
+  parseTownOrganizationAction,
   buildCitizenProfile,
   buildOwnerPortal,
   buildTownPublicState,
@@ -51,6 +55,7 @@ export const OWNER_ACTION_TYPES = [
   "hire_temp_staff",
   "repair_equipment",
   "respond_to_contract",
+  ...TOWN_ORGANIZATION_ACTIONS,
 ] as const;
 
 /**
@@ -58,9 +63,10 @@ export const OWNER_ACTION_TYPES = [
  * the right JSON types (the kernel then checks ranges and business rules). Unknown fields are refused
  * so nothing unexpected lands in the replay log.
  */
-export function parseOwnerAction(raw: unknown): { ok: true; action: TownAction } | { ok: false; error: string } {
+export function parseOwnerAction(raw: unknown): { ok: true; action: TownAction; rationale?: string } | { ok: false; error: string } {
   if (!isObject(raw)) return { ok: false, error: "Send { action: { type, ...fields } }." };
-  const type = raw.type;
+  const { type, ...input } = { ...raw };
+  if (typeof type === "string" && isTownOrganizationAction(type)) return parseTownOrganizationAction(type, input);
   if (typeof type !== "string" || !(OWNER_ACTION_TYPES as readonly string[]).includes(type)) return { ok: false, error: `action.type must be one of: ${OWNER_ACTION_TYPES.join(", ")}.` };
   const fields: Record<string, "id" | "text" | "number" | "boolean"> =
     type === "pay_bill" ? { billId: "id" }
@@ -77,7 +83,7 @@ export function parseOwnerAction(raw: unknown): { ok: true; action: TownAction }
   if (extra) return { ok: false, error: `Unknown field for ${type}: ${clipName(extra)}` };
   const action: Record<string, unknown> = { type };
   for (const [name, kind] of Object.entries(fields)) {
-    const v = raw[name];
+    const v = input[name];
     const ok =
       kind === "id" ? typeof v === "string" && v.length > 0 && v.length <= MAX_ID_LENGTH
       : kind === "text" ? typeof v === "string" && v.trim().length > 0 && v.length <= MAX_REASON_LENGTH
@@ -388,11 +394,18 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     if (path === "/api/my-business/action") {
       const unknown = Object.keys(params).find((k) => k !== "action");
       if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
+      if (isObject(params.action)) {
+        const { type, ...input } = { ...params.action };
+        if (typeof type === "string" && (TOWN_ORGANIZATION_READS as readonly string[]).includes(type)) {
+          const result = dispatchTownMcpTool(kernel, id, type, input);
+          return send(res, result.ok ? 200 : 400, result);
+        }
+      }
       const parsed = parseOwnerAction(params.action);
       if (!parsed.ok) return send(res, 400, { error: parsed.error });
       // The business comes from the owner token only; the body can't name another one.
       // The owner deciding directly: not the Tico's escalation to make or miss.
-      const result = kernel.applyAction(id, parsed.action, { byOwner: true });
+      const result = kernel.applyAction(id, parsed.action, { byOwner: true, rationale: parsed.rationale });
       const portal = buildOwnerPortal(kernel, id);
       return send(res, result.accepted ? 200 : 400, result.accepted ? { result, portal } : { error: result.reason ?? "Not accepted.", result, portal });
     }

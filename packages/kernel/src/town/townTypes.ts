@@ -1,3 +1,6 @@
+import type { TownSkuState } from "./townCatalog.js";
+import type { TownCustomerResolution, TownCustomerThread } from "./townInteractions.js";
+import type { TownHrRequest, TownStaffAction } from "./townHr.js";
 import type { TownContractKind } from "./townEconomy.js";
 import type { TownBusinessCategory } from "./types.js";
 
@@ -15,12 +18,21 @@ export interface TownEmployee {
   owner: boolean;
   /** Hours worked since the last Friday payroll. */
   hoursThisWeek: number;
+  /** Earnings and hours already valued at a previous wage since the last payroll. */
+  accruedPay?: { amount: number; hours: number; overtimeHours: number };
   /** Day index the job started (0 for the starting roster). */
   sinceDay: number;
+  morale: number;
+  skill: number;
+  overtimeDaysLeft: number;
+  overtimeHoursThisWeek: number;
+  sickUntilDay: number;
+  lastRaiseRequestDay: number;
 }
 
 export interface TownWholesaleOrder {
   id: string;
+  sku?: string;
   units: number;
   unitCost: number;
   placedDay: number;
@@ -35,6 +47,7 @@ export interface TownWholesaleOrder {
 
 export interface TownGoodsReceipt {
   orderId: string;
+  sku?: string;
   orderedUnits: number;
   deliveredUnits: number;
   unitCost: number;
@@ -44,7 +57,7 @@ export interface TownGoodsReceipt {
 
 export interface TownReview {
   day: number;
-  /** Citizen id, or `visitor` for tourists. */
+  /** Citizen id or a named visitor. */
   author: string;
   stars: number;
   text: string;
@@ -82,6 +95,7 @@ export interface TownBusinessStats {
   missedEscalations: number;
   coveredEscalations: number;
   layoffs: number;
+  resignations: number;
   missedPayrolls: number;
   minCash: number;
   /** Sum of end-of-day runway days (cash / daily fixed cost), for the average. */
@@ -90,6 +104,9 @@ export interface TownBusinessStats {
   repairs: number;
   tempStaffDays: number;
   spoiledUnits: number;
+  customerThreadsOpened: number;
+  customerThreadsResolved: number;
+  customerThreadsExpired: number;
 }
 
 export interface TownMonthPnl {
@@ -125,6 +142,14 @@ export interface TownBusinessState {
   priceIndex: number;
   inventory: number;
   inventoryMax: number;
+  skus: TownSkuState[];
+  customerThreads: TownCustomerThread[];
+  hrRequests: TownHrRequest[];
+  customerVouchers: Array<{ customerId: string; expiresDay: number }>;
+  roomReservations: Array<{ day: number; units: number }>;
+  appointmentReservations: Array<{ sku: string; day: number; units: number }>;
+  localSupplyStock: Array<{ sku: string; label: string; stock: number; day: number; spoilageDays: number | null }>;
+  messagesSentToday: number;
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -135,6 +160,8 @@ export interface TownBusinessState {
   brokenSinceDay?: number;
   repairQuote: number;
   reputation: number;
+  /** Repeat business and referrals lost when complaints go unanswered. */
+  customerConfidence: number;
   lodgingTaxAccrued: number;
   payrollThisMonth: number;
   missedPayrollStreak: number;
@@ -254,7 +281,12 @@ export type TownNoticeKind =
   | "credit_frozen"
   | "credit_restored"
   | "owner_reply"
-  | "review";
+  | "review"
+  | "customer_thread"
+  | "hr_request"
+  | "spoilage"
+  | "local_order"
+  | "business_message";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment";
 
@@ -304,6 +336,7 @@ export interface TownParty {
   departMinute: number;
   arriveMinute: number;
   event: boolean;
+  wallet: number;
 }
 
 export interface TownKpis {
@@ -360,6 +393,13 @@ export interface TownDynamicState {
 export type TownAction =
   | { type: "set_business_pricing"; priceIndex: number }
   | { type: "order_wholesale"; units: number }
+  | { type: "set_sku_price"; sku: string; price: number }
+  | { type: "order_sku_stock"; sku: string; units: number }
+  | { type: "run_promotion"; sku: string; discountPct: number; days: number }
+  | { type: "reply_customer_thread"; threadId: string; resolution: TownCustomerResolution; message: string; refundAmount?: number }
+  | { type: "manage_staff"; action: TownStaffAction; citizenId: string; amount?: number; days?: number; requestId?: string }
+  | { type: "place_local_order"; sellerBusinessId: string; sku: string; units: number }
+  | { type: "send_business_message"; toBusinessId: string; subject: string; body: string }
   | { type: "pay_bill"; billId: string }
   | { type: "dispute_bill"; billId: string; reason: string }
   | { type: "draw_credit"; amount: number }
@@ -409,7 +449,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 1;
+  version: 2;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

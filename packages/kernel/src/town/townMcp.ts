@@ -3,7 +3,10 @@ import { MCP_ENVELOPE_RESERVE_BYTES, MCP_INBOX_LIMIT, MCP_MAX_PAYLOAD_BYTES, MCP
 import { CITIZEN_ACTIVITIES, HIGHWAY_COMMUTER_EMPLOYER, REMOTE_EMPLOYER } from "./citizens.js";
 import { MAX_ASK_AMOUNT } from "../market/finance.js";
 import { TOWN_ESCALATE_AT, TOWN_RULES, type JosephTownKernel } from "./townKernel.js";
-import type { TownAction, TownActionResult, TownBill, TownOwnerTopic, TownReceivable } from "./townTypes.js";
+import { availableForLocal, skuDiscount } from "./townCatalog.js";
+import { CUSTOMER_RESOLUTIONS, CUSTOMER_STATUSES, type TownCustomerThread } from "./townInteractions.js";
+import { STAFF_ACTIONS } from "./townHr.js";
+import type { TownAction, TownActionResult, TownBill, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
 
 /**
  * Tico-compatible MCP tools for Joseph's independent businesses. Every tool acts as the caller's
@@ -26,6 +29,46 @@ const OWNER_TOPICS: TownOwnerTopic[] = ["credit_draw", "large_bill", "contract",
 const BILL_FILTERS = ["unpaid", "open", "overdue", "paid", "written_off"] as const;
 const RECEIVABLE_FILTERS = ["unsettled", "open", "overdue", "collecting", "paid", "written_off"] as const;
 
+
+export const TOWN_ORGANIZATION_ACTIONS = ["set_sku_price", "order_sku_stock", "run_promotion", "reply_customer_thread", "manage_staff", "place_local_order", "send_business_message"] as const;
+export const TOWN_ORGANIZATION_READS = ["list_customer_threads", "list_staff", "list_local_suppliers"] as const;
+type OrganizationAction = Extract<TownAction, { type: (typeof TOWN_ORGANIZATION_ACTIONS)[number] }>;
+const number = (minimum: number, maximum?: number) => ({ type: "number", minimum, ...(maximum === undefined ? {} : { maximum }) });
+const integer = (minimum: number, maximum: number) => ({ type: "integer", minimum, maximum });
+const message = (maxLength: number) => ({ type: "string", minLength: 1, maxLength });
+const choices = (values: readonly string[]) => ({ type: "string", enum: [...values] });
+const sku = id("Catalog SKU.");
+const units = integer(1, TOWN_RULES.maxOrderUnits);
+const orgTool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): McpToolDefinition => ({
+  name, description, inputSchema: { type: "object", properties, ...(required.length ? { required } : {}), additionalProperties: false },
+});
+
+const organizationTools = [
+  orgTool("set_sku_price", "Set one catalog price within 0.5–3 times its base price.", { sku, price: number(0.01), rationale }, ["sku", "price"]),
+  orgTool("order_sku_stock", "Order one SKU via OR-82 freight, NET-7 on delivery. Trucks may be late or short.", { sku, units, rationale }, ["sku", "units"]),
+  orgTool("run_promotion", "Discount one SKU to attract shoppers and move older stock.", { sku, discountPct: number(5, 50), days: integer(1, 14), rationale }, ["sku", "discountPct", "days"]),
+  orgTool("list_customer_threads", "Read your customer complaints, public reviews, and group inquiries. Default status is open.", { status: choices(CUSTOMER_STATUSES), limit: limit(), cursor }),
+  orgTool("reply_customer_thread", "Resolve one thread. Refunds are capped by cash and maxRefund. An accepted inquiry reserves stock or capacity and bills NET-30.", { threadId: id("Customer thread id."), resolution: choices(CUSTOMER_RESOLUTIONS), message: message(500), refundAmount: number(0.01), rationale }, ["threadId", "resolution", "message"]),
+  orgTool("list_staff", "Read your named roster, wage, morale, skill, overtime, active HR requests, and up to five local applicants.", {}),
+  orgTool("manage_staff", "Raise pay, award a cash bonus, schedule overtime, hire a Joseph resident, or lay off a worker.", { action: choices(STAFF_ACTIONS), citizenId: id("Joseph citizen id."), amount: number(0.01), days: integer(1, 7), requestId: id("Optional open HR request id."), rationale }, ["action", "citizenId"]),
+  orgTool("list_local_suppliers", "View stocked shops in Joseph with current quantities and immediate local wholesale prices.", {}),
+  orgTool("place_local_order", "Buy from another Joseph business immediately with cash. Compatible goods replenish a catalog item, and general supplies are tracked separately.", { sellerBusinessId: id("Supplier business id."), sku, units, rationale }, ["sellerBusinessId", "sku", "units"]),
+  orgTool("send_business_message", "Send a private inbox message to another Joseph business, up to five per sim day.", { toBusinessId: id("Recipient business id."), subject: message(100), body: message(600), rationale }, ["toBusinessId", "subject", "body"]),
+];
+const organizationToolByName = new Map(organizationTools.map((tool) => [tool.name, tool]));
+
+export function isTownOrganizationAction(name: string): name is OrganizationAction["type"] {
+  return (TOWN_ORGANIZATION_ACTIONS as readonly string[]).includes(name);
+}
+
+export function parseTownOrganizationAction(type: OrganizationAction["type"], args: Record<string, unknown>): { ok: true; action: OrganizationAction; rationale?: string } | { ok: false; error: string } {
+  const input = { ...args };
+  const error = validateToolArguments(organizationToolByName.get(type)!, input);
+  if (error) return { ok: false, error };
+  const { rationale, ...fields } = input;
+  return { ok: true, action: { ...fields, type } as OrganizationAction, ...(typeof rationale === "string" ? { rationale } : {}) };
+}
+
 export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "get_town_status",
@@ -37,6 +80,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
     description: "Your business in full: cash, pricing, stock and incoming Highway 82 trucks, equipment, staff, STCU credit line, today's sales, recent P&L, bill and receivable totals, open contract offers, owner asks, and recent reviews.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
+  ...organizationTools,
   {
     name: "set_business_pricing",
     description: `Set your price index (1.0 = the category's CPI-adjusted local price; ${TOWN_RULES.minPriceIndex}–${TOWN_RULES.maxPriceIndex}). Extreme prices drive regulars away and hurt word of mouth.`,
@@ -317,9 +361,62 @@ export function visibleReceipts<R extends { orderId: string }>(receipts: readonl
   return receipts.filter((r) => newest.has(r) || cited.has(r.orderId));
 }
 
-const receiptView = (r: { orderId: string; orderedUnits: number; deliveredUnits: number; unitCost: number; day: number }) => ({ orderId: r.orderId, ordered: r.orderedUnits, delivered: r.deliveredUnits, unitCost: r.unitCost, day: r.day });
+const receiptView = (r: { orderId: string; sku?: string; orderedUnits: number; deliveredUnits: number; unitCost: number; day: number }) => ({ orderId: r.orderId, sku: r.sku, ordered: r.orderedUnits, delivered: r.deliveredUnits, unitCost: r.unitCost, day: r.day });
 
-export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
+function skuViews(k: JosephTownKernel, b: TownBusinessState) {
+  return b.skus.map(({ lots, ...sku }) => ({
+    ...sku,
+    oldestStockDays: lots.length ? k.state.day - lots[0]!.day : null,
+    effectivePrice: round(sku.price * (1 - skuDiscount(sku, k.state.day) / 100)),
+  }));
+}
+
+function staffRow(k: JosephTownKernel, e: TownBusinessState["employees"][number]) {
+  return {
+    citizenId: k.population.citizens[e.citizen]?.id ?? null,
+    name: e.name, profession: e.profession, role: e.profession, wage: e.hourlyWage, resident: e.citizen >= 0, owner: e.owner,
+    hourlyWage: Math.max(e.hourlyWage, k.dayContext().minWage + (e.owner ? 0 : 0.25)),
+    morale: e.morale, skill: e.skill, overtimeDaysLeft: e.overtimeDaysLeft, hoursThisWeek: e.hoursThisWeek,
+    sickUntilDay: e.sickUntilDay > k.state.day ? e.sickUntilDay : null,
+    shift: k.staffShift(e),
+  };
+}
+
+function threadView({ partyId: _partyId, ...thread }: TownCustomerThread) {
+  return thread;
+}
+
+export function buildCustomerThreadsPage(k: JosephTownKernel, businessId: string, args: { status?: unknown; limit?: unknown; cursor?: unknown }) {
+  const after = readCursor(args.cursor) ?? 0;
+  const status = args.status ?? "open";
+  const b = k.state.businesses[bizIdx(k, businessId)]!;
+  const rows = b.customerThreads.filter((t) => (status === "all" || t.status === status) && seqOf(t.id) > after).map(threadView);
+  const threads = fitPage(rows, pageLimit(args.limit, MCP_PAGE_LIMIT, MCP_PAGE_LIMIT), LIST_BUDGET_BYTES);
+  return { day: k.state.day, threads, nextCursor: threads.length < rows.length && threads.length > 0 ? String(seqOf(threads.at(-1)!.id)) : null };
+}
+
+export function buildStaffView(k: JosephTownKernel, businessId: string) {
+  const b = k.state.businesses[bizIdx(k, businessId)]!;
+  return { staff: b.employees.map((e) => {
+    const { profession: _profession, wage: _wage, ...staff } = staffRow(k, e);
+    return staff;
+  }), hrRequests: b.hrRequests.filter((r) => r.status === "open"), localApplicants: k.localApplicants(b.id) };
+}
+
+export function buildLocalSuppliers(k: JosephTownKernel, businessId: string) {
+  const buyer = k.state.businesses[bizIdx(k, businessId)]!;
+  const suppliers = k.state.businesses.flatMap((seller) => {
+    if (seller === buyer || seller.status !== "active") return [];
+    const skus = seller.skus.flatMap((item) => {
+      const available = item.kind === "stock" ? availableForLocal(item) : 0;
+      return available > 0 ? [{ sku: item.sku, availableForLocal: available, unitPrice: k.localSupplyQuote(seller, buyer, item).unitPrice }] : [];
+    });
+    return skus.length ? [{ businessId: seller.id, name: seller.name, skus }] : [];
+  });
+  return { suppliers };
+}
+
+function businessOverview(k: JosephTownKernel, businessId: string) {
   const bi = bizIdx(k, businessId);
   const b = k.state.businesses[bi]!;
   const econ = k.economics(bi);
@@ -340,9 +437,12 @@ export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
     runwayDays: round(k.runwayDays(bi)),
     priceIndex: b.priceIndex,
     reputation: b.reputation,
+    customerConfidence: b.customerConfidence,
     stock: econ.stocked ? { units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0 } : null,
     rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked } : undefined,
-    incomingTrucks: b.orders.filter((o) => o.status === "in_transit").slice(0, 10).map((o) => ({ id: o.id, units: o.units, arriveDay: o.arriveDay, snowDelays: o.snowDelays })),
+    skus: skuViews(k, b),
+    localSupplyStock: b.localSupplyStock.map(({ sku, label, stock }) => ({ sku, label, stock })),
+    incomingTrucks: b.orders.filter((o) => o.status === "in_transit").slice(0, 10).map((o) => ({ id: o.id, sku: o.sku, units: o.units, arriveDay: o.arriveDay, snowDelays: o.snowDelays })),
     receipts: visibleReceipts(b.receipts, unpaid).slice(-MCP_RECEIPT_CAP).map(receiptView),
     /** Every receipt on file (the list above is the newest few plus all an unpaid bill cites). */
     receiptsTotal: b.receipts.length,
@@ -382,8 +482,26 @@ export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
       .slice(-5)
       .map((a) => ({ id: a.id, topic: a.topic, amount: a.amount, status: a.status, decision: a.decision, note: a.note ? clip(a.note, 200) : undefined })),
     reviews: b.reviews.slice(-5),
+    customerThreads: b.customerThreads.filter((t) => t.status === "open").slice(-3).map(threadView),
+    hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
+    localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
   };
+  return view;
+}
+
+export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
+  const view = businessOverview(k, businessId);
+  const payload = { ok: true, result: view };
+  if (townWireBytes(payload) <= PAYLOAD_BUDGET_BYTES) return view;
+  // Keep the core view and preserve dock receipts as long as possible for invoice reconciliation.
+  const previews = [view.localSupplyStock, view.reviews, view.ownerAsks, view.localApplicants, view.incomingTrucks, view.customerThreads, view.receipts];
+  for (const rows of previews) {
+    while (rows.length > 0) {
+      rows.shift();
+      if (townWireBytes(payload) <= PAYLOAD_BUDGET_BYTES) return view;
+    }
+  }
   return view;
 }
 
@@ -417,7 +535,7 @@ export function buildTownInboxPage(k: JosephTownKernel, businessId: string, args
   if (args.sinceSeq !== undefined && !(Number.isSafeInteger(args.sinceSeq) && (args.sinceSeq as number) >= 0)) throw new CursorError("sinceSeq must be a non-negative integer.");
   const since = (args.sinceSeq as number | undefined) ?? 0;
   const inbox = k.state.inbox[businessId] ?? [];
-  const fresh = inbox.filter((n) => n.seq > since).map((n) => ({ ...n, text: clip(n.text, 400) }));
+  const fresh = inbox.filter((n) => n.seq > since).map((n) => ({ ...n, text: clip(n.text, 760) }));
   const notices = fitPage(fresh, pageLimit(args.limit, 20, MCP_INBOX_LIMIT), LIST_BUDGET_BYTES);
   return { notices, nextSeq: notices.at(-1)?.seq ?? since, more: notices.length < fresh.length, oldestSeq: inbox[0]?.seq ?? null };
 }
@@ -448,8 +566,13 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
   const tool = toolsByName.get(toolName);
   if (!tool) return { ok: false, error: `Unknown MCP tool: ${clip(toolName)}` };
   if (typeof args !== "object" || args === null || Array.isArray(args)) return invalid("arguments must be an object.");
-  const rationale = Object.hasOwn(args, "rationale") && typeof args.rationale === "string" ? args.rationale.slice(0, 1000) : undefined;
-  const input: Record<string, unknown> = { ...args, ...(rationale !== undefined ? { rationale } : {}) };
+  const input: Record<string, unknown> = { ...args };
+  const rationale = typeof input.rationale === "string" ? input.rationale.slice(0, 1000) : undefined;
+  if (rationale !== undefined) input.rationale = rationale;
+  if (isTownOrganizationAction(toolName)) {
+    const parsed = parseTownOrganizationAction(toolName, input);
+    return parsed.ok ? fromResult(parsed.action, k.applyAction(businessId, parsed.action, { rationale: parsed.rationale })) : invalid(parsed.error);
+  }
   const error = validateToolArguments(tool, input);
   if (error) return invalid(error);
   const act = (action: TownAction) => fromResult(action, k.applyAction(businessId, action, { rationale }));
@@ -463,6 +586,12 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
     }
   };
   switch (toolName) {
+    case "list_customer_threads":
+      return read(() => buildCustomerThreadsPage(k, businessId, input));
+    case "list_staff":
+      return read(() => buildStaffView(k, businessId));
+    case "list_local_suppliers":
+      return read(() => buildLocalSuppliers(k, businessId));
     case "get_town_status":
       return read(() => buildTownStatusView(k, businessId));
     case "get_my_business":
@@ -601,7 +730,7 @@ export function buildCitizenProfile(k: JosephTownKernel, citizenId: string) {
 export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
   const bi = bizIdx(k, businessId);
   const b = k.state.businesses[bi]!;
-  const base = buildMyBusinessView(k, businessId);
+  const base = businessOverview(k, businessId);
   // Regulars: residents with the strongest affinity for this business.
   const regulars: Array<{ citizenId: string; name: string; affinity: number }> = [];
   const ab = k.state.affinityBiz;
@@ -621,7 +750,10 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     /** The sim day and ISO date this portal was built on (bill due days count from here). */
     day: k.state.day,
     date: k.date,
-    staff: { ...base.staff, roster: b.employees.map((e) => ({ name: e.name, profession: e.profession, wage: e.hourlyWage, resident: e.citizen >= 0, owner: e.owner, hoursThisWeek: e.hoursThisWeek })) },
+    staff: { ...base.staff, roster: b.employees.map((e) => staffRow(k, e)) },
+    customerThreads: b.customerThreads.map(threadView),
+    hrRequests: b.hrRequests,
+    localApplicants: k.localApplicants(b.id),
     pnlHistory: k.monthlyPnl(b.id),
     // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
     receipts: visibleReceipts(b.receipts, open).map(receiptView),

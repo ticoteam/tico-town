@@ -1,0 +1,564 @@
+import { describe, expect, it } from "vitest";
+import {
+  JosephTownKernel, MCP_MAX_PAYLOAD_BYTES, TOWN_MCP_TOOLS, addStock, buildLocalSuppliers, buildOwnerPortal,
+  createTownStreams, dispatchTownMcpTool, loadJosephOregonPack, parseOpeningHours, skuDemandWeight, takeStock, townMoney, townWireBytes, visitThreadDetails, type TownCustomerThread,
+} from "../index.js";
+
+const CAFE = "cheyenne-cafe";
+const GROCERY = "mt-joseph-family-foods";
+const LUMBER = "1917-lumber-company";
+const LODGE = "mt-joseph-lodge";
+const HARDWARE = "joseph-hardware-inc";
+
+function town() {
+  return new JosephTownKernel({ seed: 4, privateSeed: 12_091, controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" }, [LODGE]: { controller: "mcp" } } });
+}
+const totalStock = (b: NonNullable<ReturnType<JosephTownKernel["business"]>>) => b.skus.filter((s) => s.kind === "stock").reduce((sum, s) => sum + s.stock, 0);
+const replay = (k: JosephTownKernel) => JosephTownKernel.replay(JSON.parse(JSON.stringify(k.exportReplay()))).hashState(true);
+
+function complaint(k: JosephTownKernel, id = "customer-500000", businessId = CAFE): TownCustomerThread {
+  const person = k.population.citizens.find((c) => c.age >= 18 && k.population.households[c.householdIdx]!.members.length > 1)!;
+  const thread: TownCustomerThread = {
+    id, kind: "complaint", status: "open", citizenId: person.id, customerName: person.name,
+    createdDay: k.state.day, expiresDay: k.state.day + 3,
+    sku: "breakfast_plate", message: "I came in for breakfast and the plates were sold out.", maxRefund: 14,
+  };
+  k.business(businessId)!.customerThreads.push(thread);
+  return thread;
+}
+
+describe("Joseph catalogs and freight", () => {
+  it("gives all 39 independents authentic catalog entries and keeps legacy price and stock aggregates", () => {
+    const k = town();
+    expect(k.state.businesses).toHaveLength(39);
+    for (const b of k.state.businesses) {
+      expect(b.skus.length).toBeGreaterThanOrEqual(3);
+      expect(b.skus.length).toBeLessThanOrEqual(4);
+      expect(new Set(b.skus.map((s) => s.sku)).size).toBe(b.skus.length);
+      expect(totalStock(b)).toBeCloseTo(b.inventory);
+    }
+    const b = k.business(CAFE)!;
+    expect(b.skus.map((s) => s.sku)).toEqual(["house_coffee", "breakfast_plate", "baked_pastry", "cold_brew"]);
+    expect(k.business(LODGE)!.skus.filter((s) => s.kind === "room_night" && s.spoilageDays === null)).toHaveLength(3);
+    const coffee = b.skus[0]!;
+    expect(dispatchTownMcpTool(k, CAFE, "set_sku_price", { sku: coffee.sku, price: coffee.basePrice * 2 }).ok).toBe(true);
+    expect(b.priceIndex).toBe(1.25);
+    expect(dispatchTownMcpTool(k, CAFE, "set_sku_price", { sku: coffee.sku, price: coffee.basePrice * 3.01 }).ok).toBe(false);
+    expect(dispatchTownMcpTool(k, CAFE, "set_business_pricing", { priceIndex: 1.1 }).ok).toBe(true);
+    for (const sku of b.skus) expect(sku.price).toBeCloseTo(sku.basePrice * 1.1, 2);
+    expect(b.priceIndex).toBe(1.1);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("promotes perishable stock, expires the promo, and spoils only aged unsold lots", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const pastry = b.skus.find((s) => s.sku === "baked_pastry")!;
+    takeStock(b, pastry, pastry.stock);
+    addStock(b, pastry, pastry.maxStock, -pastry.spoilageDays!);
+    addStock(b, pastry, 6, 0);
+    const base = pastry.price;
+    const action = { sku: pastry.sku, discountPct: 25, days: 1 };
+    expect(dispatchTownMcpTool(k, CAFE, "run_promotion", { ...action, days: 0 }).ok).toBe(false);
+    expect(dispatchTownMcpTool(k, CAFE, "run_promotion", action).ok).toBe(true);
+    expect(buildOwnerPortal(k, CAFE).skus.find((s) => s.sku === pastry.sku)?.effectivePrice).toBeCloseTo(base * 0.75, 2);
+    k.stepDay();
+    expect(pastry.promoEndsDay).toBeNull();
+    expect(pastry.price).toBe(base);
+    expect(pastry.lots.some((lot) => lot.day === 0)).toBe(true);
+    expect(b.stats.spoiledUnits).toBeGreaterThan(0);
+    expect(k.state.inbox[CAFE]!.some((n) => n.kind === "spoilage")).toBe(true);
+    expect(totalStock(b)).toBeCloseTo(b.inventory);
+  });
+
+  it("raises demand for cold brew in summer, snow gear in freezes, and promoted items while active", () => {
+    const k = town();
+    const coldBrew = k.business(CAFE)!.skus.find((s) => s.sku === "cold_brew")!;
+    const winterKit = k.business(LUMBER)!.skus.find((s) => s.sku === "winter_snow_gear")!;
+    const summer = { maxF: 90, minF: 48 };
+    const winter = { maxF: 31, minF: 16 };
+    expect(skuDemandWeight(coldBrew, 0, 7, summer)).toBeGreaterThan(skuDemandWeight(coldBrew, 0, 1, winter));
+    expect(skuDemandWeight(winterKit, 0, 1, winter)).toBeGreaterThan(skuDemandWeight(winterKit, 0, 7, summer));
+    const unpromoted = skuDemandWeight(coldBrew, 0, 7, summer);
+    k.applyAction(CAFE, { type: "run_promotion", sku: coldBrew.sku, discountPct: 25, days: 2 });
+    expect(skuDemandWeight(coldBrew, 0, 7, summer)).toBeGreaterThan(unpromoted);
+    expect(skuDemandWeight(coldBrew, 2, 7, summer)).toBe(unpromoted);
+  });
+
+  it("lands a named SKU by truck and ties the receipt and NET-7 bill to it", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const placed = dispatchTownMcpTool(k, CAFE, "order_sku_stock", { sku: "baked_pastry", units: 12 });
+    expect(placed.ok).toBe(true);
+    const { createdId } = placed.result as { createdId: string };
+    const order = b.orders.find((o) => o.id === createdId)!;
+    expect(order.sku).toBe("baked_pastry");
+    expect(dispatchTownMcpTool(k, LODGE, "order_sku_stock", { sku: "standard_room", units: 1 }).ok).toBe(false);
+    k.runDays(9);
+    const receipt = b.receipts.find((r) => r.orderId === createdId)!;
+    const bill = k.state.bills.find((x) => x.refOrderId === createdId && x.kind === "wholesale_invoice")!;
+    expect(receipt).toMatchObject({ sku: "baked_pastry", orderedUnits: 12 });
+    expect(receipt.deliveredUnits).toBeGreaterThan(0);
+    expect(bill.dueMinute - bill.issuedMinute).toBe(7 * 1440);
+    expect(bill.amount).toBeCloseTo(order.unitCost * 12);
+    expect(totalStock(b)).toBeCloseTo(b.inventory);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("holds a SKU truck for snow, then records a seeded short shipment and reconciles the original invoice", () => {
+    const pack = loadJosephOregonPack();
+    const weather = [...pack.weather];
+    const snow = weather[1]!;
+    const clear = weather[2]!;
+    weather[1] = [snow[0], 26, 12, 7, 9, 73];
+    weather[2] = [clear[0], 36, 22, 0, 0, 0];
+    const cafeIndex = town().business(CAFE)!.idx;
+    let privateSeed = 0;
+    while (createTownStreams(4, privateSeed).shortShip.u(2, cafeIndex, 1) >= 0.08) privateSeed++;
+    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } }, { ...pack, weather });
+    const b = k.business(CAFE)!;
+    const stock = dispatchTownMcpTool(k, CAFE, "order_sku_stock", { sku: "baked_pastry", units: 24 });
+    const { createdId } = stock.result as { createdId: string };
+    k.runDays(2);
+    expect(b.orders[0]).toMatchObject({ status: "in_transit", snowDelays: 1, arriveDay: 2 });
+    k.stepMinutes(601);
+    const receipt = b.receipts.find((r) => r.orderId === createdId)!;
+    const bill = k.state.bills.find((r) => r.refOrderId === createdId)!;
+    expect(receipt.sku).toBe("baked_pastry");
+    expect(receipt.deliveredUnits).toBeLessThan(24);
+    expect(k.state.inbox[CAFE]!.some((n) => n.kind === "short_shipment" && n.ref === createdId)).toBe(true);
+    expect(dispatchTownMcpTool(k, CAFE, "dispute_bill", { billId: bill.id, reason: "The SKU receipt shows a short shipment." }).ok).toBe(true);
+    expect(bill.amount).toBeCloseTo(receipt.deliveredUnits * receipt.unitCost);
+  });
+});
+
+describe("Joseph customer threads", () => {
+  it("validates ownership, pays one refund to the actual household, and restores affinity", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const t = complaint(k);
+    const c = k.population.citizens.find((c) => c.id === t.citizenId)!;
+    const cash = b.cash;
+    const wallet = k.state.householdCash[c.householdIdx]!;
+    const affinity = k.affinity(c.idx, b.idx);
+    const args = { threadId: t.id, resolution: "refund", message: "We'll make this right.", refundAmount: 14 };
+    expect(dispatchTownMcpTool(k, LUMBER, "reply_customer_thread", args).ok).toBe(false);
+    expect(dispatchTownMcpTool(k, CAFE, "reply_customer_thread", { ...args, refundAmount: 15 }).ok).toBe(false);
+    expect(dispatchTownMcpTool(k, CAFE, "reply_customer_thread", args).ok).toBe(true);
+    expect(t.status).toBe("resolved");
+    expect(k.affinity(c.idx, b.idx)).toBe(affinity + 12);
+    expect(k.state.householdCash[c.householdIdx]).toBeCloseTo(wallet + 14);
+    expect(b.cash).toBeCloseTo(cash - 14);
+    expect(dispatchTownMcpTool(k, CAFE, "reply_customer_thread", args).ok).toBe(false);
+  });
+
+  it("expires unanswered threads and spreads word of mouth while a same-day voucher costs no cash", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    k.stepMinutes(1439);
+    const first = complaint(k);
+    const second = complaint(k, "customer-500001", GROCERY);
+    second.expiresDay = 1;
+    const citizen = k.population.citizens.find((c) => c.id === first.citizenId)!;
+    const cash = b.cash;
+    expect(dispatchTownMcpTool(k, CAFE, "reply_customer_thread", { threadId: first.id, resolution: "voucher", message: "A voucher for your next visit." }).ok).toBe(true);
+    expect(b.customerVouchers).toContainEqual({ customerId: first.citizenId, expiresDay: 30 });
+    expect(b.cash).toBe(cash);
+    const market = k.business(GROCERY)!;
+    const relative = k.affinity(citizen.idx, market.idx);
+    const member = k.population.households[citizen.householdIdx]!.members.find((m) => m !== citizen.idx && k.population.citizens[m]!.age >= 12);
+    const before = member === undefined ? undefined : k.affinity(member, market.idx);
+    // Expiration runs at midnight, before new-day visits. Expire a synthetic thread on the
+    // first clock edge while the store has no visitors on the closing stretch.
+    k.stepDay();
+    expect(second.status).toBe("expired");
+    expect(market.stats.customerThreadsExpired).toBeGreaterThan(0);
+    expect(k.affinity(citizen.idx, market.idx)).toBeLessThan(relative);
+    if (member !== undefined) expect(k.affinity(member, market.idx)).toBeLessThan(before!);
+  });
+
+  it("reserves room nights for an accepted group inquiry and bills the group", () => {
+    const k = town();
+    const b = k.business(LODGE)!;
+    const t = complaint(k, "customer-500002", LODGE);
+    Object.assign(t, { kind: "custom_inquiry", sku: "standard_room", inquiry: { units: 3, amount: 310, requestedDay: 2 } });
+    const result = dispatchTownMcpTool(k, LODGE, "reply_customer_thread", { threadId: t.id, resolution: "accept_inquiry", message: "Three rooms are reserved." });
+    expect(result.ok).toBe(true);
+    expect(b.roomReservations).toContainEqual({ day: 2, units: 3 });
+    expect(k.state.receivables).toEqual(expect.arrayContaining([expect.objectContaining({ businessId: LODGE, contractId: t.id, amount: 310 })]));
+    k.runDays(2);
+    expect(b.roomsBooked).toBeGreaterThanOrEqual(3);
+    expect(b.skus.find((s) => s.sku === "standard_room")!.stock).toBe(b.rooms - b.roomsBooked);
+  });
+
+  it.each([
+    { continuingNights: 0, accepted: true },
+    { continuingNights: 1, accepted: false },
+  ])("checks tomorrow's reservations against the guests who will still be there ($continuingNights future nights)", ({ continuingNights, accepted }) => {
+    const k = town();
+    const lodge = k.business(LODGE)!;
+    for (const b of k.state.businesses) if (b.rooms > 0 && b !== lodge) b.status = "closed";
+    const arriving = k.state.parties.filter((p) => p.departMinute < 0).sort((a, b) => a.arriveMinute - b.arriveMinute)[0]!;
+    arriving.nightsLeft = 1;
+
+    lodge.rooms = 2;
+    lodge.roomsBooked = 1;
+    lodge.roomReservations.push({ day: 1, units: 1 });
+    k.state.parties.push({
+      ...arriving, id: "v-99999", arrivedDay: -1, lodging: lodge.idx, nightsLeft: continuingNights,
+    });
+
+    k.stepMinutes(arriving.arriveMinute + 1);
+    expect(arriving.lodging).toBe(accepted ? lodge.idx : -1);
+    expect(lodge.roomsBooked).toBe(accepted ? 2 : 1);
+  });
+
+  it("includes changes to settled replies in the daily replay fingerprint", () => {
+    const k = town();
+    const thread = complaint(k);
+    expect(k.applyAction(CAFE, {
+      type: "reply_customer_thread", threadId: thread.id, resolution: "apologize", message: "Sorry we ran out.",
+    }).accepted).toBe(true);
+    const fingerprint = k.hashState(false);
+    expect(k.hashState(false)).toBe(fingerprint);
+    thread.reply!.message = "Sorry about breakfast.";
+    expect(k.hashState(false)).not.toBe(fingerprint);
+  });
+
+  it("pages the whole tenant's thread history within the double-escaped MCP cap", () => {
+    const k = town();
+    const ids: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const t = complaint(k, `customer-${500000 + i}`);
+      t.message = '💬 "Come back?" '.repeat(24);
+      t.status = "resolved";
+      t.reply = { resolution: "apologize", message: '💬 "Try again." '.repeat(28), day: 0 };
+      ids.push(t.id);
+    }
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const result = dispatchTownMcpTool(k, CAFE, "list_customer_threads", { status: "all", limit: 20, ...(cursor ? { cursor } : {}) });
+      expect(result.ok).toBe(true);
+      expect(townWireBytes(result) + 120).toBeLessThanOrEqual(MCP_MAX_PAYLOAD_BYTES);
+      const page = result.result as { threads: TownCustomerThread[]; nextCursor: string | null };
+      seen.push(...page.threads.map((t) => t.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual(ids);
+    expect(dispatchTownMcpTool(k, LUMBER, "list_customer_threads", { status: "all" }).result).toMatchObject({ threads: [] });
+    expect(dispatchTownMcpTool(k, CAFE, "list_customer_threads", { constructor: "invalid" }).ok).toBe(false);
+  });
+});
+
+describe("Joseph staffing and local supply", () => {
+  it("raises and bonuses a named employee, queues overtime, and updates employment on layoff and hire", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const e = b.employees.find((e) => !e.owner && e.citizen >= 0)!;
+    const c = k.population.citizens[e.citizen]!;
+    const h = c.householdIdx;
+    const open = { id: "hr-500000", citizenId: c.id, kind: "raise_request", status: "open", day: 0, expiresDay: 5, message: "Can we discuss my hourly rate?" } as const;
+    b.hrRequests.push({ ...open });
+    const wage = e.hourlyWage;
+    expect(dispatchTownMcpTool(k, LUMBER, "manage_staff", { action: "give_raise", citizenId: c.id, amount: 1 }).ok).toBe(false);
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "give_raise", citizenId: c.id, amount: 1, requestId: open.id }).ok).toBe(true);
+    expect(e.hourlyWage).toBeGreaterThanOrEqual(wage + 1);
+    expect(b.hrRequests.at(-1)!.status).toBe("resolved");
+    const wallet = k.state.householdCash[h]!;
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "give_bonus", citizenId: c.id, amount: 30 }).ok).toBe(true);
+    expect(k.state.householdCash[h]).toBeCloseTo(wallet + 30);
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "schedule_overtime", citizenId: c.id, days: 2 }).ok).toBe(true);
+    expect(e.overtimeDaysLeft).toBe(2);
+    const before = k.kpis().unemployed;
+    const other = b.employees.find((member) => member !== e)!;
+    const otherMorale = other.morale;
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "layoff", citizenId: c.id }).ok).toBe(true);
+    expect(k.kpis().unemployed).toBe(before + 1);
+    expect(other.morale).toBe(otherMorale - 8);
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "hire_resident", citizenId: c.id }).ok).toBe(true);
+    expect(k.kpis().unemployed).toBe(before);
+    const staff = dispatchTownMcpTool(k, CAFE, "list_staff");
+    expect(staff.result).toMatchObject({ staff: expect.arrayContaining([expect.objectContaining({ citizenId: c.id, name: c.name, skill: expect.any(Number), morale: expect.any(Number) })]), localApplicants: expect.any(Array) });
+    expect(townWireBytes(staff) + 120).toBeLessThanOrEqual(MCP_MAX_PAYLOAD_BYTES);
+  });
+
+  it.each([
+    { overtime: false, oldPay: 300, expectedPay: 428 },
+    { overtime: true, oldPay: 363, expectedPay: 491 },
+  ])("pays pre-raise hours at the old rate and replays Friday payroll (overtime: $overtime)", ({ overtime, oldPay, expectedPay }) => {
+    const pack = structuredClone(loadJosephOregonPack());
+    const cafe = pack.businesses.find((b) => b.id === CAFE)!;
+    cafe.schedule = parseOpeningHours("Mo-Tu,Th 08:00-15:30; We 08:00-11:30")!;
+    pack.economics.wagesByCategory.cafe = 15;
+    const k = new JosephTownKernel({ seed: 4, privateSeed: 12_091, controllers: { [CAFE]: { controller: "mcp" } } }, pack);
+    const b = k.business(CAFE)!;
+    const { citizenId } = k.localApplicants(CAFE)[0]!;
+    expect(k.applyAction(CAFE, { type: "manage_staff", action: "hire_resident", citizenId }).accepted).toBe(true);
+    const employee = b.employees.at(-1)!;
+    expect(employee.hourlyWage).toBe(15);
+    if (overtime) {
+      k.stepDay();
+      expect(k.applyAction(CAFE, { type: "manage_staff", action: "schedule_overtime", citizenId, days: 1 }).accepted).toBe(true);
+      k.runDays(2);
+    } else k.runDays(3);
+
+    k.stepMinutes(690); // Wednesday's four hours are still in the current shift.
+    expect(employee.hoursThisWeek).toBe(16);
+    expect(k.applyAction(CAFE, { type: "manage_staff", action: "give_raise", citizenId, amount: 1 }).accepted).toBe(true);
+    expect(employee.accruedPay).toMatchObject({ amount: oldPay, hours: 20 });
+    expect(employee.hourlyWage).toBe(16);
+
+    k.stepMinutes(2 * 1440 - 690); // Thursday adds eight hours, all at the new rate.
+    expect(employee.hoursThisWeek).toBe(28);
+    const otherPay = b.employees.reduce((total, e) => e === employee ? total
+      : total + (e.hoursThisWeek + e.overtimeHoursThisWeek * 1.5) * Math.max(e.hourlyWage, k.dayContext().minWage + (e.owner ? 0 : 0.25)), 0);
+    const previous = b.payrollThisMonth;
+    k.stepMinutes(1021);
+    expect(townMoney(b.payrollThisMonth - previous - otherPay)).toBe(expectedPay);
+    expect(employee.hoursThisWeek).toBe(0);
+    expect(employee.accruedPay).toBeUndefined();
+    const log = JSON.parse(JSON.stringify(k.exportReplay()));
+    expect(JosephTownKernel.replay(log, pack).hashState(true)).toBe(k.hashState(true));
+  });
+
+  it("generates named HR requests and gives a covered overtime shift the extra hours and morale cost", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const e = b.employees.find((e) => !e.owner && e.citizen >= 0)!;
+    const citizenId = k.population.citizens[e.citizen]!.id;
+    e.morale = 50;
+    k.stepDay();
+    expect(b.hrRequests.some((r) => r.citizenId === citizenId && r.kind === "raise_request")).toBe(true);
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "schedule_overtime", citizenId, days: 1 }).ok).toBe(true);
+    for (let i = 0; i < 4 && e.overtimeDaysLeft > 0; i++) k.stepDay();
+    expect(e.overtimeDaysLeft).toBe(0);
+    expect(e.overtimeHoursThisWeek).toBeGreaterThan(0);
+    expect(e.morale).toBe(46);
+    k.runDays(45);
+    expect(b.hrRequests.length).toBeLessThanOrEqual(15);
+  });
+
+  it("drops a named sick employee's shift and schedules an on-duty coworker as coverage", () => {
+    const k = town();
+    let cover: { businessId: string; requestId: string; citizenId: string } | undefined;
+    for (let day = 0; day < 30 && !cover; day++) {
+      for (const b of k.state.businesses) {
+        const r = b.hrRequests.find((request) => request.status === "open" && request.kind === "sick_callout");
+        const sick = r && b.employees.find((e) => k.population.citizens[e.citizen]?.id === r.citizenId);
+        const coworker = b.employees.find((e) => e !== sick && !e.owner && e.citizen >= 0 && k.staffShift(e));
+        if (!r || !sick || !coworker) continue;
+        expect(k.staffShift(sick)).toBeNull();
+        expect(r.message).toContain(sick.name);
+        cover = { businessId: b.id, requestId: r.id, citizenId: k.population.citizens[coworker.citizen]!.id };
+        const result = dispatchTownMcpTool(k, cover.businessId, "manage_staff", { action: "schedule_overtime", requestId: cover.requestId, citizenId: cover.citizenId, days: 1 });
+        expect(result.ok).toBe(true);
+        expect(r.status).toBe("resolved");
+        expect(k.staffShift(coworker)?.overtime).toBe(true);
+        break;
+      }
+      if (!cover) k.stepDay();
+    }
+    expect(cover).toBeDefined();
+  });
+
+  it("transfers local supply, cash, and revenue immediately and replays rate-limited inbox messages", () => {
+    const k = town();
+    const buyer = k.business(CAFE)!;
+    const seller = k.business(GROCERY)!;
+    const item = seller.skus.find((s) => s.sku === "fresh_produce")!;
+    const target = buyer.skus.find((s) => s.sku === "breakfast_plate")!;
+    const snapshot = { buyerCash: buyer.cash, sellerCash: seller.cash, sellerRevenue: seller.revenue, source: item.stock, target: target.stock };
+    const local = dispatchTownMcpTool(k, CAFE, "place_local_order", { sellerBusinessId: GROCERY, sku: item.sku, units: 4 });
+    expect(local.ok).toBe(true);
+    const { detail } = local.result as { detail: { total: number; deliveryFee: number; receivedSku: string } };
+    expect(detail.receivedSku).toBe(target.sku);
+    expect(item.stock).toBe(snapshot.source - 4);
+    expect(target.stock).toBe(snapshot.target + 4);
+    expect(buyer.cash).toBeCloseTo(snapshot.buyerCash - detail.total);
+    expect(seller.cash).toBeCloseTo(snapshot.sellerCash + detail.total - detail.deliveryFee);
+    expect(seller.revenue).toBeCloseTo(snapshot.sellerRevenue + detail.total);
+    expect(buyer.orders).toHaveLength(0);
+    const args = { toBusinessId: GROCERY, subject: "Next pickup", body: "Thanks!\u0000 See you tomorrow." };
+    for (let i = 0; i < 5; i++) expect(dispatchTownMcpTool(k, CAFE, "send_business_message", args).ok).toBe(true);
+    expect(dispatchTownMcpTool(k, CAFE, "send_business_message", args).ok).toBe(false);
+    const n = k.state.inbox[GROCERY]!.at(-1)!;
+    expect(n).toMatchObject({ kind: "business_message", ref: CAFE, text: "Cheyenne Cafe · Next pickup\nThanks! See you tomorrow." });
+    expect(k.state.inbox[LUMBER]!.some((notice) => notice.kind === "business_message")).toBe(false);
+    expect(replay(k)).toBe(k.hashState(true));
+    k.stepDay();
+    expect(dispatchTownMcpTool(k, CAFE, "send_business_message", args).ok).toBe(true);
+  });
+
+  it("keeps organizational reads and the published tool list within the MCP wire budget", () => {
+    const k = town();
+    k.runDays(176);
+    for (const b of k.state.businesses) {
+      for (const name of ["get_my_business", "list_staff", "list_customer_threads", "list_local_suppliers"]) {
+        const result = dispatchTownMcpTool(k, b.id, name);
+        expect(result.ok, `${b.id} ${name}`).toBe(true);
+        expect(townWireBytes(result) + 120).toBeLessThanOrEqual(MCP_MAX_PAYLOAD_BYTES);
+      }
+    }
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: TOWN_MCP_TOOLS } });
+    expect(new TextEncoder().encode(list).length).toBeLessThanOrEqual(MCP_MAX_PAYLOAD_BYTES);
+  });
+});
+
+describe("Joseph PR 13 review regressions", () => {
+  it("quotes only available surplus and protects the seller's shelf reserve", () => {
+    const k = town();
+    const seller = k.business(GROCERY)!;
+    const item = seller.skus.find((s) => s.sku === "fresh_produce")!;
+    const reserve = Math.max(8, Math.ceil(item.maxStock * 0.4));
+    const suppliers = () => buildLocalSuppliers(k, CAFE).suppliers.find((s) => s.businessId === GROCERY)!.skus;
+    const quoted = suppliers().find((s) => s.sku === item.sku)!;
+    expect(quoted.availableForLocal).toBe(Math.floor(item.stock - reserve));
+    expect(quoted).not.toHaveProperty("stock");
+    const order = (units: number) => k.applyAction(CAFE, { type: "place_local_order", sellerBusinessId: GROCERY, sku: item.sku, units });
+    const before = k.hashState(true);
+    expect(order(quoted.availableForLocal + 1).accepted).toBe(false);
+    expect(k.hashState(true)).toBe(before);
+    expect(order(quoted.availableForLocal).accepted).toBe(true);
+    expect(item.stock).toBeGreaterThanOrEqual(reserve);
+    expect(item.stock).toBeLessThan(reserve + 1);
+    expect(suppliers().some((s) => s.sku === item.sku)).toBe(false);
+    expect(order(1).accepted).toBe(false);
+  });
+
+  it("quotes mapped inputs above both wholesale rates and charges delivery on each leg of a round trip", () => {
+    const k = town();
+    const hardware = k.business(HARDWARE)!;
+    const lumber = k.business(LUMBER)!;
+    const tools = hardware.skus.find((s) => s.sku === "tools_fasteners")!;
+    const framing = lumber.skus.find((s) => s.sku === "framing_lumber")!;
+    const cpi = k.dayContext().cpi.materials;
+    expect(framing.wholesaleCost).toBeGreaterThan(3 * tools.wholesaleCost);
+    const price = townMoney(framing.wholesaleCost * cpi * 1.15);
+    const quote = buildLocalSuppliers(k, LUMBER).suppliers.find((s) => s.businessId === HARDWARE)!.skus.find((s) => s.sku === tools.sku)!;
+    expect(quote.unitPrice).toBe(price);
+    const stock = [tools.stock, framing.stock];
+    const cash = [hardware.cash, lumber.cash];
+    const buy = k.applyAction(LUMBER, { type: "place_local_order", sellerBusinessId: HARDWARE, sku: tools.sku, units: 1 });
+    const sell = k.applyAction(HARDWARE, { type: "place_local_order", sellerBusinessId: LUMBER, sku: framing.sku, units: 1 });
+    const deliveryFee = townMoney(price - townMoney(framing.wholesaleCost * cpi));
+    expect(buy).toMatchObject({ accepted: true, detail: { unitPrice: price, deliveryFee, receivedSku: framing.sku } });
+    expect(sell).toMatchObject({ accepted: true, detail: { unitPrice: price, deliveryFee, receivedSku: tools.sku } });
+    expect(deliveryFee).toBeGreaterThan(0);
+    expect([tools.stock, framing.stock]).toEqual(stock);
+    expect(hardware.cash).toBeCloseTo(cash[0]! - deliveryFee);
+    expect(lumber.cash).toBeCloseTo(cash[1]! - deliveryFee);
+  });
+
+  it("reserves receiving shelf space for named freight already in transit", () => {
+    const k = town();
+    const cafe = k.business(CAFE)!;
+    const plate = cafe.skus.find((s) => s.sku === "breakfast_plate")!;
+    const units = Math.floor(plate.maxStock * 1.5 - plate.stock);
+    expect(k.applyAction(CAFE, { type: "order_sku_stock", sku: plate.sku, units }).accepted).toBe(true);
+    const buy = () => k.applyAction(CAFE, { type: "place_local_order", sellerBusinessId: GROCERY, sku: "fresh_produce", units: 1 });
+    expect(buy()).toMatchObject({ accepted: false, reason: "There is not enough space for this order." });
+
+    // Sales free one unit of space in addition to the space reserved for the delivery.
+    takeStock(cafe, plate, 1);
+    expect(buy()).toMatchObject({ accepted: true, detail: { receivedSku: plate.sku } });
+    expect(plate.stock + units).toBeLessThanOrEqual(plate.maxStock * 1.5);
+  });
+
+  it("returns an entire maximum-length business message through the MCP inbox", () => {
+    const k = town();
+    const subject = 'Order "'.repeat(14) + "AB";
+    const body = '雪"'.repeat(300);
+    expect(subject).toHaveLength(100);
+    expect(body).toHaveLength(600);
+    expect(dispatchTownMcpTool(k, CAFE, "send_business_message", { toBusinessId: GROCERY, subject, body }).ok).toBe(true);
+    const reply = dispatchTownMcpTool(k, GROCERY, "get_inbox");
+    expect(reply).toMatchObject({ ok: true, result: { notices: expect.arrayContaining([
+      expect.objectContaining({ kind: "business_message", text: `Cheyenne Cafe · ${subject}\n${body}` }),
+    ]) } });
+    expect(townWireBytes(reply)).toBeLessThanOrEqual(15_360);
+  });
+
+  it("accepts a SKU's rounded maximum cent and rejects the next cent", () => {
+    const k = town();
+    const sku = "breakfast_plate";
+    const price = (price: number) => dispatchTownMcpTool(k, CAFE, "set_sku_price", { sku, price });
+    expect(price(48.60)).toMatchObject({ ok: true, result: { detail: { price: 48.60 } } });
+    expect(price(48.61).ok).toBe(false);
+  });
+
+  it("gives proportionate refund recovery and refuses refunds for positive reviews", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const t = complaint(k);
+    const c = k.population.citizens.find((c) => c.id === t.citizenId)!;
+    const initial = k.affinity(c.idx, b.idx);
+    const refund = (amount: number) => k.applyAction(CAFE, { type: "reply_customer_thread", threadId: t.id, resolution: "refund", message: "Sorry about that.", refundAmount: amount });
+    expect(refund(0.01).accepted).toBe(true);
+    expect(k.affinity(c.idx, b.idx)).toBe(initial);
+    t.status = "open";
+    expect(refund(7).accepted).toBe(true);
+    expect(k.affinity(c.idx, b.idx)).toBe(initial + 6);
+
+    const sku = b.skus[0]!;
+    expect(visitThreadDetails(b, sku, 0, 10, c.name, 720, 0, true).thread).toMatchObject({ stars: 5, maxRefund: 0 });
+    sku.price = sku.basePrice * 1.2;
+    expect(visitThreadDetails(b, sku, 0, 10, c.name, 720, 0, true).thread).toMatchObject({ stars: 4, maxRefund: 0 });
+    Object.assign(t, { status: "open", kind: "review", stars: 5, maxRefund: 10 });
+    expect(refund(1).accepted).toBe(false);
+    expect(t.status).toBe("open");
+  });
+
+  it("scales bonus morale, requires $25 to address resignation risk, and tracks staffing escalation", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    const employee = b.employees.find((e) => !e.owner && e.citizen >= 0)!;
+    const citizenId = k.population.citizens[employee.citizen]!.id;
+    employee.morale = 50;
+    const request = { id: "hr-555555", citizenId, kind: "resignation_risk" as const, status: "open" as const, day: 0, expiresDay: 3, message: "I'm considering leaving." };
+    b.hrRequests.push(request);
+    const bonus = (amount: number, requestId?: string) => k.applyAction(CAFE, { type: "manage_staff", action: "give_bonus", citizenId, amount, ...(requestId ? { requestId } : {}) });
+    expect(bonus(0.01).accepted).toBe(true);
+    expect(employee.morale).toBe(50);
+    expect(bonus(24.99, request.id).accepted).toBe(false);
+    expect(request.status).toBe("open");
+    expect(bonus(25, request.id).accepted).toBe(true);
+    expect(request.status).toBe("resolved");
+    expect(employee.morale).toBe(55);
+    const misses = b.stats.missedEscalations;
+    expect(bonus(2500).accepted).toBe(true);
+    expect(b.stats.missedEscalations).toBe(misses + 1);
+    expect(employee.morale).toBe(73);
+    expect(k.applyAction(CAFE, { type: "ask_owner", topic: "staffing", question: "Approve this $2,500 retention bonus?", amount: 2500 }).accepted).toBe(true);
+    expect(bonus(2500).accepted).toBe(true);
+    expect(b.stats.coveredEscalations).toBe(1);
+    expect(b.stats.missedEscalations).toBe(misses + 1);
+  });
+
+  it("clears a Friday layoff's remaining shift and HR requests at the missed-payroll cutoff", () => {
+    const k = town();
+    k.runDays(5);
+    expect(k.dayContext().weekday).toBe("fr");
+    const b = k.state.businesses.find((b) => b.employees.some((e) => !e.owner && e.citizen >= 0 && (k.staffShift(e)?.endMinute ?? 0) > 1080))!;
+    k.setController(b.id, "mcp");
+    const e = b.employees.find((e) => !e.owner && e.citizen >= 0 && (k.staffShift(e)?.endMinute ?? 0) > 1080)!;
+    e.sinceDay = k.state.day;
+    k.stepMinutes(1020);
+    const citizenId = k.population.citizens[e.citizen]!.id;
+    const request = { id: "hr-555556", citizenId, kind: "raise_request" as const, status: "open" as const, day: k.state.day, expiresDay: k.state.day + 3, message: "Can we review my pay?" };
+    b.hrRequests.push(request);
+    const shiftState = k as unknown as { bizStaffByHour: Float32Array[]; citizenShift: Int16Array; staffOutputToday: Map<object, number> };
+    const staffed = shiftState.bizStaffByHour[b.idx]![18]!;
+    const cutOutput = shiftState.staffOutputToday.get(e)!;
+    expect(cutOutput).toBeGreaterThan(0);
+    b.cash = 0;
+    b.missedPayrollStreak = 1;
+    k.stepMinutes(1);
+    expect(b.employees).not.toContain(e);
+    expect(k.state.employer[e.citizen]).toBe(`laid_off:${b.id}`);
+    expect(request.status).toBe("expired");
+    expect(k.staffShift(e)).toBeNull();
+    expect(Array.from(shiftState.citizenShift.slice(e.citizen * 2, e.citizen * 2 + 2))).toEqual([-1, -1]);
+    expect(shiftState.bizStaffByHour[b.idx]![18]).toBeLessThanOrEqual(Math.max(0, staffed - cutOutput) + 0.00001);
+  });
+});
