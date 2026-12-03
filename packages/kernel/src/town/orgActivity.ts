@@ -24,11 +24,11 @@ export function addOrgTelemetry(target: OrgTelemetry, entry: OrgTelemetry): void
 export type OrgRole = (typeof ORG_ROLES)[number];
 
 export const FREE_OPENROUTER_MODELS = [
-  "openrouter/free",
-  "google/gemma-4-31b-it:free",
   "nvidia/nemotron-3.5-lightning:free",
+  "openrouter/free",
+  "baidu/ernie-5.5-flash-preview:free",
   "nvidia/nemotron-3-ultra-550b-a55b:free",
-  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 ] as const;
 
 export interface PublicOrgActivity {

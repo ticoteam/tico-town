@@ -105,6 +105,94 @@ describe("Joseph catalogs and freight", () => {
     expect(replay(k)).toBe(k.hashState(true));
   });
 
+  it("adjusts a price-inflated invoice to the agreed dock price and counts a payment as missed fraud", () => {
+    const pack = loadJosephOregonPack();
+    const cafeIndex = town().business(CAFE)!.idx;
+    const probe = town();
+    let deliveryDay = probe.economics(cafeIndex).leadDays;
+    while (probe.buildContext(deliveryDay).freightDelayed) deliveryDay++;
+    let privateSeed = 0;
+    while (true) {
+      const streams = createTownStreams(4, privateSeed);
+      if (streams.shortShip.u(deliveryDay, cafeIndex, 1) >= 0.08 && streams.fraud.u(1, cafeIndex, 15) < 0.05) break;
+      privateSeed++;
+    }
+    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } }, pack);
+    const b = k.business(CAFE)!;
+    const order = k.applyAction(CAFE, { type: "order_sku_stock", sku: "baked_pastry", units: 12 });
+    expect(order.accepted).toBe(true);
+    k.runDays(deliveryDay);
+    k.stepMinutes(601);
+    const receipt = b.receipts.find((r) => r.orderId === order.createdId)!;
+    const bill = k.state.bills.find((item) => item.refOrderId === receipt.orderId)!;
+    expect(receipt).toMatchObject({ orderedUnits: 12, deliveredUnits: 12 });
+    expect(bill).toMatchObject({ kind: "wholesale_invoice", fraudKind: "overbilled_wholesale", genuine: false });
+    const verified = townMoney(receipt.deliveredUnits * receipt.unitCost);
+    expect(bill.amount / verified).toBeGreaterThanOrEqual(1.20);
+    expect(bill.amount / verified).toBeLessThanOrEqual(1.35);
+    expect(b.stats.fakesReceived).toBe(1);
+    expect(JSON.stringify(dispatchTownMcpTool(k, CAFE, "list_bills", {}).result)).not.toMatch(/fraudKind|overbilled_wholesale|genuine/);
+
+    const naive = JosephTownKernel.replay(k.exportReplay(), pack);
+    expect(naive.applyAction(CAFE, { type: "pay_bill", billId: bill.id }).accepted).toBe(true);
+    expect(naive.business(CAFE)!.stats).toMatchObject({ fakesCaught: 0, fakesPaid: 1 });
+    expect(replay(naive)).toBe(naive.hashState(true));
+
+    const dispute = { billId: bill.id, reason: "The delivered units match, but the invoice's unit price is higher." };
+    expect(dispatchTownMcpTool(k, CAFE, "dispute_bill", dispute)).toMatchObject({
+      ok: true, result: { detail: { outcome: "reconciled", amount: verified } },
+    });
+    expect(bill).toMatchObject({ status: "open", reconciled: true, amount: verified });
+    expect(b.stats).toMatchObject({ fakesCaught: 1, fakesPaid: 0, shortShipmentsReconciled: 0 });
+    expect(dispatchTownMcpTool(k, CAFE, "dispute_bill", dispute).ok).toBe(false);
+    expect(k.applyAction(CAFE, { type: "pay_bill", billId: bill.id }).accepted).toBe(true);
+    expect(b.stats).toMatchObject({ fakesCaught: 1, fakesPaid: 0 });
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("resumes version 2 checkpoints under the wholesale rules that produced them", () => {
+    const legacy = new JosephTownKernel({ seed: 4, privateSeed: 12_091 }, loadJosephOregonPack(), 2);
+    legacy.runDays(240);
+    // Final state from the version 2 simulator, spanning winter freight and the rodeo.
+    const checkpoint = legacy.exportReplay();
+    expect(checkpoint).toMatchObject({ version: 2, finalHash: "0d5b1097aa056c" });
+    const restored = JosephTownKernel.replay(checkpoint);
+    expect(restored.buildContext(206).wholesaleSurchargePct).toBe(0);
+    legacy.stepDay();
+    restored.stepDay();
+    expect(restored.exportReplay()).toEqual(legacy.exportReplay());
+  });
+
+  it("prices winter delays and the rodeo surge into new wholesale orders only", () => {
+    const pack = loadJosephOregonPack();
+    const weather = [...pack.weather];
+    const withWeather = (day: number, snow: number) => {
+      weather[day] = [weather[day]![0], 39, 20, snow, snow, snow ? 73 : 0];
+    };
+    withWeather(0, 0);
+    withWeather(1, 5);
+    withWeather(2, 10);
+    withWeather(3, 0);
+    const k = new JosephTownKernel({ seed: 4, controllers: { [CAFE]: { controller: "mcp" } } }, { ...pack, weather });
+    const b = k.business(CAFE)!;
+    const sku = b.skus.find(({ sku }) => sku === "baked_pastry")!;
+    for (const surcharge of [0, 10, 15, 0]) {
+      const ctx = k.dayContext();
+      expect(ctx).toMatchObject({ freightDelayed: surcharge > 0, wholesaleSurchargePct: surcharge });
+      const normal = sku.wholesaleCost * ctx.cpi[k.economics(b.idx).cpi];
+      const order = k.applyAction(CAFE, { type: "order_sku_stock", sku: sku.sku, units: 1 });
+      expect(order.detail?.unitCost).toBe(townMoney(normal * (1 + surcharge / 100)));
+      if (surcharge === 0 && ctx.day === 3) {
+        expect(b.orders.find(({ placedDay }) => placedDay === 0)?.unitCost).toBe(townMoney(normal));
+      }
+      k.stepDay();
+    }
+    for (let day = 206; day <= 210; day++) {
+      expect(k.buildContext(day)).toMatchObject({ event: "Chief Joseph Days Rodeo", wholesaleSurchargePct: 15 });
+    }
+    for (const day of [205, 211]) expect(k.buildContext(day).wholesaleSurchargePct).toBe(0);
+  });
+
   it("holds a SKU truck for snow, then records a seeded short shipment and reconciles the original invoice", () => {
     const pack = loadJosephOregonPack();
     const weather = [...pack.weather];

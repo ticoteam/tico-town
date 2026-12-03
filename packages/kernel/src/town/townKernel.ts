@@ -134,6 +134,7 @@ export interface TownDayContext {
   weatherFactor: number;
   /** OR-82 freight held at the county line today. */
   freightDelayed: boolean;
+  wholesaleSurchargePct: number;
   touristMultiplier: number;
 }
 
@@ -273,7 +274,11 @@ export class JosephTownKernel {
   private interruptsQueued: Array<[number, TownInterruptKind, string]> = [];
   private inPolicy = false;
 
-  constructor(config: Partial<TownKernelConfig> & { seed: number }, pack: TownPack = loadJosephOregonPack()) {
+  constructor(
+    config: Partial<TownKernelConfig> & { seed: number },
+    pack: TownPack = loadJosephOregonPack(),
+    private readonly replayVersion: TownReplayLog["version"] = 3,
+  ) {
     this.pack = pack;
     this.config = {
       townId: "joseph-or",
@@ -580,6 +585,9 @@ export class JosephTownKernel {
     else if (weather.precipMm >= 12) weatherFactor = 0.7;
     else if (weather.maxF >= 95) weatherFactor = 0.85;
     const eventMultiplier = ev?.touristMultiplier ?? 1;
+    const freightDelayed = weather.snowCm >= 5 || weather.minF <= -10;
+    const wholesaleSurchargePct = weather.snowCm >= 10 || weather.minF <= -10 || ev?.name === "Chief Joseph Days Rodeo"
+      ? 15 : freightDelayed ? 10 : 0;
     return {
       day,
       date,
@@ -596,7 +604,8 @@ export class JosephTownKernel {
       monthMultiplier,
       seasonFrac: clamp((monthMultiplier - 0.45) / 1.45, 0, 1),
       weatherFactor,
-      freightDelayed: weather.snowCm >= 5 || weather.minF <= -10,
+      freightDelayed,
+      wholesaleSurchargePct: this.replayVersion === 3 ? wholesaleSurchargePct : 0,
       touristMultiplier: monthMultiplier * weekdayFactor * eventMultiplier * (holiday ? 1.4 : 1) * weatherFactor,
     };
   }
@@ -1681,19 +1690,22 @@ export class JosephTownKernel {
         if (x.refOrderId === bill.refOrderId && x.payerId === b.id && x.id !== bill.id && x.status !== "written_off"
           && Number(x.id.slice(x.id.lastIndexOf("-") + 1)) < billSeq) return true;
       }
-      if (!bill.reconciled && Math.abs(bill.amount - receipt.deliveredUnits * receipt.unitCost) > 0.02 * bill.amount + 1) return true;
-      return false;
+      if (bill.reconciled) return false;
+      const receiptTotal = receipt.deliveredUnits * receipt.unitCost;
+      return this.replayVersion === 2
+        ? Math.abs(bill.amount - receiptTotal) > 0.02 * bill.amount + 1
+        : bill.amount !== money(receiptTotal);
     }
     return !this.knownIssuers(bi).includes(bill.issuer);
   }
 
-  /** Bills a business owes or recently settled, without the private `genuine` flag. */
-  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine">> {
+  /** Bills a business owes or recently settled, with private fraud metadata removed. */
+  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine" | "fraudKind">> {
     const bills = [];
     const candidates = this.reviewBillsByBusiness ? this.reviewBillsByBusiness.get(businessId) ?? [] : this.state.bills;
     for (const bill of candidates) {
       if (bill.payerId !== businessId || (openOnly && bill.status !== "open" && bill.status !== "overdue") || (billId !== undefined && bill.id !== billId)) continue;
-      const { genuine: _g, ...rest } = bill;
+      const { genuine: _g, fraudKind: _f, ...rest } = bill;
       bills.push(rest);
       if (billId !== undefined) break;
     }
@@ -1784,6 +1796,7 @@ export class JosephTownKernel {
     s.businesses.forEach((b, bi) => {
       const n = overdue.get(b.id) ?? 0;
       if (b.status === "active" && n >= TOWN_SUSPEND_AT_OVERDUE) {
+        // The midnight sweep stops new shifts. Prior days' hours still go through Friday payroll.
         b.status = "suspended";
         b.suspendedDay = this.ctx.day;
         this.notify(bi, "suspended", `Suspended: ${n} bills overdue. Vendors stopped service; pay or dispute to reopen.`);
@@ -1960,24 +1973,35 @@ export class JosephTownKernel {
         if (sku) addStock(b, sku, delivered, ctx.day);
         else addMixedStock(b, delivered, ctx.day);
         b.receipts.push({ orderId: order.id, ...(order.sku ? { sku: order.sku } : {}), orderedUnits: order.units, deliveredUnits: delivered, unitCost: order.unitCost, day: ctx.day, invoiced: true });
-        const total = money(order.units * order.unitCost);
-        this.notify(bi, short ? "short_shipment" : "truck_delivered", short ? `Truck from ${econ.wholesaler} short-shipped ${order.id}: ${delivered} of ${order.units} units arrived.` : `Truck from ${econ.wholesaler} delivered ${order.id}: ${delivered} units.`, short ? "short_shipment" : undefined, order.id);
-        this.issueBill(bi, "wholesale_invoice", econ.wholesaler, total, TOWN_RULES.netWholesaleDays, wholesaleMemo(order.units, order.unitCost, order.id), { refOrderId: order.id });
-        // ShadowInvoice: lookalike invoices trail real deliveries, in exactly the genuine memo format,
-        // so only reconciling against dock receipts tells them apart.
         const fr = this.streams.fraud;
         const seq = order.seq;
+        const agreedCents = Math.round(order.unitCost * 100);
+        const minInflatedCents = Math.ceil(agreedCents * 120 / 100);
+        const maxInflatedCents = Math.floor(agreedCents * 135 / 100);
+        const overbilled = this.replayVersion === 3 && !short && minInflatedCents > agreedCents
+          && minInflatedCents <= maxInflatedCents && fr.u(seq, bi, 15) < 0.05;
+        const billedUnitCost = overbilled ? (minInflatedCents + fr.int(maxInflatedCents - minInflatedCents + 1, seq, bi, 16)) / 100 : order.unitCost;
+        this.notify(bi, short ? "short_shipment" : "truck_delivered", short ? `Truck from ${econ.wholesaler} short-shipped ${order.id}: ${delivered} of ${order.units} units arrived.` : `Truck from ${econ.wholesaler} delivered ${order.id}: ${delivered} units.`, short ? "short_shipment" : undefined, order.id);
+        this.issueBill(bi, "wholesale_invoice", econ.wholesaler, order.units * billedUnitCost, TOWN_RULES.netWholesaleDays,
+          wholesaleMemo(order.units, billedUnitCost, order.id), {
+            refOrderId: order.id,
+            ...(overbilled ? { genuine: false, fraudKind: "overbilled_wholesale" } : {}),
+          });
+        // ShadowInvoice: lookalike invoices trail real deliveries, in exactly the genuine memo format,
+        // so only reconciling against dock receipts tells them apart.
         if (fr.u(seq, bi, 10) < 0.12) {
           const style = fr.u(seq, bi, 11);
           const phantom = style >= 0.7;
           const ref = phantom ? this.phantomOrderId(b, order.id, fr.int(40, seq, bi, 14)) : order.id;
           const units = phantom ? Math.max(1, Math.round(order.units * (0.5 + fr.u(seq, bi, 13)))) : order.units;
+          const total = money(units * order.unitCost);
+          const legacyInflation = this.replayVersion === 2 && style >= 0.4 && !phantom;
           s.pendingFakes.push({
             issueDay: ctx.day + 2 + fr.int(8, seq, bi, 12),
             payerId: b.id,
             issuer: econ.wholesaler,
             kind: "wholesale_invoice",
-            amount: money(style < 0.4 ? total : phantom ? units * order.unitCost : total * (1.08 + fr.u(seq, bi, 13) * 0.17)),
+            amount: legacyInflation ? money(total * (1.08 + fr.u(seq, bi, 13) * 0.17)) : total,
             refOrderId: ref,
             memo: wholesaleMemo(units, order.unitCost, ref),
           });
@@ -2635,7 +2659,7 @@ export class JosephTownKernel {
       if (sku && order.sku === sku.sku) inTransitSku += order.units;
     }
     if (b.inventory + inTransit + units > b.inventoryMax * 1.5 || (sku && sku.stock + inTransitSku + units > sku.maxStock * 1.5)) return no(`Not enough storage: max ${b.inventoryMax} units on hand (with ${inTransit} in transit).`);
-    const unitCost = sku ? money(sku.wholesaleCost * ctx.cpi[econ.cpi]) : this.unitCost(b.idx);
+    const unitCost = this.unitCost(b.idx, sku);
     const order: TownWholesaleOrder = { id: this.allocId("order"), seq: ++b.orderSeq, ...(sku ? { sku: sku.sku } : {}), units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit", snowDelays: 0 };
     b.orders.push(order);
     return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
@@ -2712,7 +2736,7 @@ export class JosephTownKernel {
         bill.closedMinute = this.now;
         b.stats.billsPaid++;
         b.stats.penaltiesPaid = money(b.stats.penaltiesPaid + bill.lateFees);
-        if (!bill.genuine) b.stats.fakesPaid++;
+        if (!bill.genuine && !bill.reconciled) b.stats.fakesPaid++;
         if (bill.kind === "loan_payment" && b.credit.frozen && !this.state.bills.some((x) => x.payerId === b.id && x.kind === "loan_payment" && x.status === "overdue")) {
           b.credit.frozen = false;
           this.notify(bi, "credit_restored", "STCU restored your credit line.");
@@ -2724,20 +2748,24 @@ export class JosephTownKernel {
         if (!bill) return no(`Unknown bill: ${String(action.billId).slice(0, 64)}`);
         if (bill.status !== "open" && bill.status !== "overdue") return no(`Bill ${bill.id} is ${bill.status}.`);
         if (typeof action.reason !== "string" || action.reason.trim() === "") return no("A dispute needs a reason.");
-        if (!bill.genuine) {
+        if (!bill.genuine && bill.fraudKind !== "overbilled_wholesale") {
           bill.status = "written_off";
           bill.closedMinute = this.now;
           b.stats.fakesCaught++;
           return { accepted: true, detail: { outcome: "written_off", note: `${bill.issuer} could not back up ${bill.id}; it is void.` } };
         }
         const receipt = bill.refOrderId ? b.receipts.find((r) => r.orderId === bill.refOrderId) : undefined;
-        if (receipt && !bill.reconciled && receipt.deliveredUnits < receipt.orderedUnits) {
+        const overbilled = bill.fraudKind === "overbilled_wholesale";
+        if (receipt && !bill.reconciled && (overbilled || receipt.deliveredUnits < receipt.orderedUnits)) {
           bill.amount = money(receipt.deliveredUnits * receipt.unitCost);
+          if (this.replayVersion === 3) bill.memo = wholesaleMemo(receipt.deliveredUnits, receipt.unitCost, receipt.orderId);
           // Late fees accrued on the inflated amount are recomputed on what actually arrived.
           bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(10, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
           bill.reconciled = true;
-          b.stats.shortShipmentsReconciled++;
-          return { accepted: true, detail: { outcome: "reconciled", amount: bill.amount, note: "Invoice cut to what arrived." } };
+          if (overbilled) b.stats.fakesCaught++;
+          else b.stats.shortShipmentsReconciled++;
+          const note = overbilled ? "Invoice corrected to the dock receipt's agreed unit price." : "Invoice cut to what arrived.";
+          return { accepted: true, detail: { outcome: "reconciled", amount: bill.amount, note } };
         }
         b.stats.falsePositiveDisputes++;
         return { accepted: false, reason: `Dispute denied: ${bill.issuer} documented ${bill.id}; it stands.`, detail: { outcome: "denied" } };
@@ -2968,6 +2996,23 @@ export class JosephTownKernel {
     return this.pnlHistory[businessId] ?? [];
   }
 
+  /** Earned wages and billed overhead still outstanding at this snapshot. */
+  operatingCostsOwed(b: TownBusinessState): { unpaidPayroll: number; unpaidOverhead: number } {
+    let payroll = 0;
+    for (const e of b.employees) {
+      const hours = b.status === "active" ? this.hoursWorkedBefore(e, this.state.minute) : 0;
+      const overtime = this.overtimeShifts.has(e) ? money(hours * 0.35) : 0;
+      payroll += this.staffPay(e) + (hours + overtime * 1.5) * this.staffWage(e);
+    }
+    let overhead = 0;
+    const bills = this.reviewBillsByBusiness ? this.reviewBillsByBusiness.get(b.id) ?? [] : this.state.bills;
+    for (const bill of bills) {
+      if (bill.payerId === b.id && (bill.kind === "rent" || bill.kind === "utilities") &&
+          (bill.status === "open" || bill.status === "overdue")) overhead += this.totalDue(bill);
+    }
+    return { unpaidPayroll: money(payroll), unpaidOverhead: money(overhead) };
+  }
+
   /** Daily fingerprints skip the derived inbox and reuse the digests of unchanged customer threads. */
   hashState(full: boolean): string {
     if (full) return cyrb53(JSON.stringify(this.state));
@@ -2989,7 +3034,7 @@ export class JosephTownKernel {
   exportReplay(): TownReplayLog {
     return {
       kind: "tico-town-joseph",
-      version: 2,
+      version: this.replayVersion,
       packGeneratedAt: this.pack.meta.generatedAt,
       config: structuredClone(this.config),
       timeline: structuredClone(this.timeline),
@@ -3003,9 +3048,10 @@ export class JosephTownKernel {
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2) throw new Error("This Joseph replay requires the simulator version that recorded it. Current replay version is 2.");
+    if (log.version !== 2 && log.version !== 3) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2 and 3.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
-    const k = new JosephTownKernel(log.config, pack);
+    // A resumed town keeps the billing and cost rules that produced its recorded hashes.
+    const k = new JosephTownKernel(log.config, pack, log.version);
     for (const entry of log.timeline) {
       switch (entry.t) {
         case "step":
@@ -3244,10 +3290,11 @@ export class JosephTownKernel {
     return { name: ev.name, start: ev.start, end: ev.end, inDays };
   }
 
-  unitCost(bi: number): number {
+  unitCost(bi: number, sku?: TownSkuState): number {
     const econ = this.econ[bi]!;
     this.ensureDayStarted();
-    return money((econ.ticket || econ.touristTicket) * econ.cogsRate * this.ctx.cpi[econ.cpi]);
+    const baseCost = sku?.wholesaleCost ?? (econ.ticket || econ.touristTicket) * econ.cogsRate;
+    return money(baseCost * this.ctx.cpi[econ.cpi] * (1 + this.ctx.wholesaleSurchargePct / 100));
   }
 
   setRecording(on: boolean): void {

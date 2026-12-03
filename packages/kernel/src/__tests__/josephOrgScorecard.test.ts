@@ -29,6 +29,36 @@ describe("Joseph organization scorecards", () => {
     expect(JSON.stringify(view)).not.toMatch(/fakesReceived|fakesPaid|unresolvedFraud/);
   });
 
+  it("counts outstanding rent, utilities, late fees, and prior shifts through suspension", () => {
+    const k = new JosephTownKernel({ seed: 7, controllers: { [cafe]: { controller: "mcp" } } });
+    // Leave January's rent and utilities unpaid until February's rent becomes overdue.
+    k.runDays(36);
+    const b = k.business(cafe)!;
+    const overhead = k.billsFor(cafe, true).filter(({ kind }) => kind === "rent" || kind === "utilities");
+    expect(overhead).toHaveLength(4);
+    expect(b.status).toBe("active");
+    const before = townBusinessScorecard(k, b);
+    expect(before.unpaidPayroll).toBeGreaterThan(0);
+    k.stepMinutes(1);
+    expect(b.status).toBe("suspended");
+    const suspended = townBusinessScorecard(k, b);
+    const overdueOverhead = k.billsFor(cafe, true).filter(({ kind }) => kind === "rent" || kind === "utilities");
+    expect(suspended.unpaidPayroll).toBe(before.unpaidPayroll);
+    expect(suspended.unpaidOverhead).toBeCloseTo(overdueOverhead.reduce((total, bill) => total + k.totalDue(bill), 0), 2);
+    expect(suspended.unpaidOverhead).toBeGreaterThan(before.unpaidOverhead);
+    const cashProfit = k.monthlyPnl(cafe).reduce((total, month) => total + month.net, b.month.net);
+    expect(suspended.profit).toBeCloseTo(cashProfit - suspended.unpaidPayroll - suspended.unpaidOverhead, 2);
+    const paid = b.payrollThisMonth;
+    k.runDays(5);
+    expect(b.status).toBe("suspended");
+    expect(b.payrollThisMonth - paid).toBeCloseTo(suspended.unpaidPayroll, 2);
+    const after = townBusinessScorecard(k, b);
+    expect(after.unpaidPayroll).toBe(0);
+    expect(after.profit).toBeCloseTo(suspended.profit - (after.unpaidOverhead - suspended.unpaidOverhead), 2);
+    const replay = JosephTownKernel.replay(k.exportReplay());
+    expect(townBusinessScorecard(replay, replay.business(cafe)!)).toEqual(after);
+  });
+
   it("supports newest-first selection of inbox pages while preserving chronological notice order", () => {
     const k = new JosephTownKernel({ seed: 7, privateSeed: 7 });
     k.runDays(20);

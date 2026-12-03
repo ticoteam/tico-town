@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { redactOrgText } from "@tico-town/kernel";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
-import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags } from "./cliOptions.js";
+import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
+import { DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS } from "./openrouter.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_PRESETS, parseOrgPreset, type OrgPreset } from "./orgPresets.js";
 import { OrganizationRunner } from "./orgRuntime.js";
@@ -23,6 +24,7 @@ const flags = {
   "clock-wait-ms": { type: "string", default: "300000" },
   "max-rounds": { type: "string", default: "6" },
   ...briefingFlags,
+  ...structuredFactsFlags,
   ...enforcementFlags,
   "checkpoint-every": { type: "string" },
   days: { type: "string", default: "7" },
@@ -38,19 +40,20 @@ const help = `Usage: pnpm llm-run --tokens-dir ./split [options]
   --org <preset>                     Default composition (default auto)
                                     ${ORG_PRESETS.join(", ")}
   --business-org <id=composition>    Per-business override (repeatable, takes priority over JOSEPH_LLM_BUSINESS_ORGS)
-  --model <id>                       Primary model (default openrouter/free)
+  --model <id>                       Primary model (default ${FREE_OPENROUTER_MODELS[0]})
   --base-url <url>                   OpenAI-compatible API base (default OpenRouter)
   --fallback-models <ids>            Comma-separated fallback models
   --api-key-env <name>                API key environment variable (default OPENROUTER_API_KEY)
   --allow-insecure-http              Allow credentials over HTTP on a trusted private network
   --referer <url>                    Optional OpenRouter HTTP-Referer header
   --max-tokens <n> --max-rounds <n>   Model output and per-role round limits
-  --request-timeout-ms <n>           Model request timeout (default 20000)
+  --request-timeout-ms <n>           Model request timeout (default ${DEFAULT_REQUEST_TIMEOUT_MS})
   --turn-timeout-ms <n>              Total business turn budget (default 90000)
   --days <n> --concurrency <n>        Run length and parallel businesses (defaults 7 and 3)
   --drive-clock                      Step one day after all MCP businesses finish
   --clock-wait-ms <n>                External clock wait in passive mode (default 300000)
   --no-briefing                      Skip pre-fetched morning reads
+  --no-structured-facts              Omit structured invoice audits (included by default)
   --no-enforce-rules                 Keep prompt rules and disable the MCP owner approval check
   --checkpoint-every <days>         Write daily progress and periodic scorecards
   --log-out <path>                   Append private JSONL run events and the final scorecard
@@ -103,7 +106,8 @@ async function main(): Promise<void> {
   if (!tokensDir) throw new Error("--tokens-dir is required.");
   const invocationDir = process.env.INIT_CWD || process.cwd();
   const root = resolve(invocationDir, tokensDir);
-  const { llm, allowInsecureHttp } = providerFromFlags(values, secrets);
+  const { createClient, allowInsecureHttp } = providerFromFlags(values, secrets);
+  const llm = createClient();
   const town = new TownHttpClient(values.url, { allowInsecureHttp });
   const turnTimeoutMs = number("turn-timeout-ms", values["turn-timeout-ms"], 5001, 600_000);
   const maxRounds = number("max-rounds", values["max-rounds"], 1, 12);
@@ -132,12 +136,13 @@ async function main(): Promise<void> {
     if (event.type === "scorecard" || !log) process.stdout.write(`${JSON.stringify(redactOrgData(event, secrets))}\n`);
   };
   const enforceRules = values["enforce-rules"] && !values["no-enforce-rules"];
+  const structuredFacts = values["structured-facts"] && !values["no-structured-facts"];
   const organizations = await mapLimited(ids, concurrency, async (id) => OrganizationRunner.create({
     businessId: id, preset: overrides.get(id) ?? defaultOrg,
     mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm, maxRounds, turnTimeoutMs, secrets, emit, briefing: values.briefing && !values["no-briefing"],
-    memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
+    structuredFacts, memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
   }));
-  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days });
+  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days, structuredFacts });
   emit(await runOrganizations({
     town, organizations, adminToken, statsToken, days, concurrency, turnTimeoutMs, clockWaitMs, checkpointEvery,
     ...(checkpointEvery === undefined ? {} : { emit }),

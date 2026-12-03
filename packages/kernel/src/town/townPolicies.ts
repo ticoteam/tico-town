@@ -54,7 +54,7 @@ function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: strin
   for (const bill of bills) {
     let live = bill;
     if (k.billLooksSuspicious(bi, bill)) {
-      const res = k.act(bi, { type: "dispute_bill", billId: bill.id, reason: "Does not match our dock receipts / unfamiliar sender." });
+      const res = k.act(bi, { type: "dispute_bill", billId: bill.id, reason: "Check the order, received units and agreed unit price against dock receipts, and verify the sender." });
       if (res.detail?.outcome === "written_off") continue;
       if (res.detail?.outcome === "reconciled") live = k.billsFor(b.id, true, bill.id)[0]!;
     }

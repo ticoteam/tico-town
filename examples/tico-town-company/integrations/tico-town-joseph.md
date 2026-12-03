@@ -136,4 +136,4 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 For a readiness check, verify that `get_my_business.id` matches the assigned business, that
 `tools/list` returns all 27 tools, and that your `end_turn` for the current `absoluteMinute` succeeds.
 
-Joseph replay version 2 includes catalog, staffing and customer state. Use the earlier simulator release to resume a version 1 checkpoint.
+New Joseph towns record replay version 3 with wholesale surcharges and price-inflated invoices. Version 2 checkpoints resume with their original wholesale rules. Use the earlier simulator release to resume a version 1 checkpoint.

@@ -7,9 +7,10 @@ import { dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { addCustomerThread, createTownStreams, JosephTownKernel, TOWN_MCP_TOOLS } from "@tico-town/kernel";
+import { addCustomerThread, createTownStreams, JosephTownKernel, TOWN_MCP_TOOLS, wholesaleMemo } from "@tico-town/kernel";
 import { createTownHttpServer } from "@tico-town/mcp-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { morningBriefing } from "../morningBriefing.js";
 import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, emptyUsage, orgComposition, runOrganizations } from "../index.js";
 
 const CAFE = "cheyenne-cafe";
@@ -61,7 +62,14 @@ const rawCall = (name: string, args: string, id = `test-${name}`): MockCall => (
 });
 const tool = (name: string, args: Record<string, unknown> = {}, content: string | null = null) => complete(content, [rawCall(name, JSON.stringify(args))]);
 
-async function provider(respond: (body: RequestData, count: number) => { status?: number; body?: unknown; hang?: boolean }) {
+interface ProviderResponse {
+  status?: number;
+  headers?: Record<string, string>;
+  body?: unknown;
+  hang?: boolean;
+}
+
+async function provider(respond: (body: RequestData, count: number) => ProviderResponse | Promise<ProviderResponse>) {
   const requests: RequestData[] = [];
   const auth: (string | undefined)[] = [];
   const failures: unknown[] = [];
@@ -74,9 +82,9 @@ async function provider(respond: (body: RequestData, count: number) => { status?
       const body: RequestData = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       requests.push(body);
       auth.push(req.headers.authorization);
-      const output = respond(body, requests.length);
+      const output = await respond(body, requests.length);
       if (output.hang) return;
-      res.writeHead(output.status ?? 200, { "Content-Type": "application/json" });
+      res.writeHead(output.status ?? 200, { "Content-Type": "application/json", ...output.headers });
       res.end(JSON.stringify(output.body));
     })().catch((error) => {
       failures.push(error);
@@ -136,6 +144,20 @@ async function warmCafe() {
 }
 
 describe("Joseph LLM organizations", () => {
+  it("keeps the July rodeo forecast in a supply owner's full Morning Briefing", async () => {
+    const kernel = new JosephTownKernel({ seed: 7 });
+    kernel.runDays(203);
+    const { mcp, http } = await town(kernel);
+    const briefing = await morningBriefing(mcp, TOWN_MCP_TOOLS.map(({ name }) => name), await http.health(), AbortSignal.timeout(3000),
+      SECRETS, () => {}, true);
+    expect(briefing.fetchedTools).toContain("get_town_status");
+    expect(briefing.content).toContain('"date":"2023-07-23"');
+    expect(briefing.content).toContain("5-day forecast");
+    expect(briefing.content.match(/^  .*"event":"Chief Joseph Days Rodeo".*$/gm)).toHaveLength(3);
+    expect(briefing.content).toMatch(/"day":206,"date":"2023-07-26","highF":75\.1,"lowF":50,.*"event":"Chief Joseph Days Rodeo"/);
+    expect(briefing.content.length).toBeLessThanOrEqual(6000);
+  });
+
   it("ignores a paid preferred model on OpenRouter and sums reported costs when present", async () => {
     const costs = [0.125, 0.25, -1];
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => {
@@ -156,6 +178,66 @@ describe("Joseph LLM organizations", () => {
       Array(3).fill(["https://openrouter.ai/api/v1/chat/completions", FREE_OPENROUTER_MODELS[0]]),
     );
     expect(usage.costUsd).toBe(0.375);
+  });
+
+  it("demotes models after consecutive failures and probes them again after the cooldown", async () => {
+    const [primary, fallback] = FREE_OPENROUTER_MODELS;
+    let time = 1_000;
+    let primaryResponse: ProviderResponse = { status: 503 };
+    let fallbackResponse: ProviderResponse = { body: complete("Fallback.") };
+    const mock = await provider(({ model }) => model === primary ? primaryResponse : fallbackResponse);
+    const llm = new OpenRouterClient({ baseUrl: `${mock.origin}/v1`, model: primary, fallbackModels: [fallback], now: () => time, cooldownMs: 100, backoffMs: 1 });
+    const run = () => llm.complete({ messages: [], tools: [], usage: emptyUsage(), requireTool: false, preferredModel: primary, signal: AbortSignal.timeout(2000) });
+
+    await expect(run()).resolves.toMatchObject({ requestedModel: fallback });
+    primaryResponse = { body: { choices: [] } };
+    await expect(run()).resolves.toMatchObject({ requestedModel: fallback });
+    await expect(run()).resolves.toMatchObject({ requestedModel: fallback });
+    expect(mock.requests.map(({ model }) => model)).toEqual([primary, fallback, primary, fallback, fallback]);
+
+    time += 100;
+    primaryResponse = { body: complete("Recovered.") };
+    await expect(run()).resolves.toMatchObject({ requestedModel: primary });
+    primaryResponse = { status: 503 };
+    await expect(run()).resolves.toMatchObject({ requestedModel: fallback });
+    primaryResponse = { body: complete("One failure did not open the circuit.") };
+    await expect(run()).resolves.toMatchObject({ requestedModel: primary });
+
+    primaryResponse = fallbackResponse = { status: 503 };
+    await expect(run()).rejects.toThrow("HTTP 503");
+    await expect(run()).rejects.toThrow("HTTP 503");
+    primaryResponse = { body: complete("Still attempted with both circuits open.") };
+    await expect(run()).resolves.toMatchObject({ requestedModel: primary });
+  });
+
+  it("caps a hung HTTP attempt so a fallback can finish within the remaining role budget", async () => {
+    const timeout = AbortSignal.timeout(20_000);
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const requestTimeouts: number[] = [];
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      requestTimeouts.push(ms);
+      return nativeTimeout(ms <= 9_000 ? 5 : ms);
+    });
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (body.model === FREE_OPENROUTER_MODELS[0]) await delay(30, undefined, { signal: init.signal ?? undefined });
+      return Response.json(complete("Completed."));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const llm = new OpenRouterClient({
+        apiKey: API_KEY, timeoutMs: 45_000, fallbackModels: [FREE_OPENROUTER_MODELS[1]], backoffMs: 1,
+      });
+      const usage = emptyUsage();
+      await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: timeout, remainingBudgetMs: 20_000 }))
+        .resolves.toMatchObject({ requestedModel: FREE_OPENROUTER_MODELS[1] });
+      expect(requestTimeouts).toHaveLength(2);
+      expect(requestTimeouts[0]).toBe(9_000);
+      expect(requestTimeouts.every((ms) => ms >= 8_000 && ms <= 9_000)).toBe(true);
+      expect(usage).toMatchObject({ calls: 2, errors: 1, fallbacks: 1 });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it("requires HTTPS for credentials outside loopback and honors private-network opt-in", async () => {
@@ -312,6 +394,82 @@ describe("Joseph LLM organizations", () => {
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
 
+  it.each(["milliseconds", "seconds", "absent", "invalid"] as const)("stops at a daily quota 429 until the %s reset", async (format) => {
+    let now = Date.UTC(2026, 6, 26, 12);
+    const advertisedReset = now + 300_000;
+    const headers = new Headers({ "x-ratelimit-limit": "1000", "x-ratelimit-remaining": "0" });
+    if (format !== "absent") {
+      headers.set("x-ratelimit-reset", format === "invalid" ? "tomorrow" : String(format === "milliseconds" ? advertisedReset : advertisedReset / 1000));
+    }
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { message: "Rate limit exceeded." } }, { status: 429, headers }))
+      .mockResolvedValueOnce(Response.json(complete("Quota reset.")));
+    vi.stubGlobal("fetch", fetch);
+    const llm = new OpenRouterClient({ apiKey: API_KEY, now: () => now });
+    const usage = emptyUsage();
+    const call = () => llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000) });
+    await expect(call()).rejects.toMatchObject({ retryable: false, quotaExhausted: true });
+    const expectedReset = format === "milliseconds" || format === "seconds" ? advertisedReset : Date.UTC(2026, 6, 27);
+    now = expectedReset - 1;
+    await expect(call()).rejects.toMatchObject({ retryable: false, quotaExhausted: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(usage).toMatchObject({ calls: 1, fallbacks: 0 });
+    now = expectedReset;
+    await expect(call()).resolves.toMatchObject({ message: { content: "Quota reset." } });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("still tries a fallback for a non-OpenRouter 429 with zero remaining on a 60-request limit", async () => {
+    const mock = await provider((_, count) => count === 1
+      ? { status: 429, headers: { "x-ratelimit-limit": "60", "x-ratelimit-remaining": "0" } }
+      : { body: complete("Fallback available.") });
+    const usage = emptyUsage();
+    await expect(mock.client.complete({ messages: [], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000) }))
+      .resolves.toMatchObject({ message: { content: "Fallback available." }, requestedModel: FREE_OPENROUTER_MODELS[1] });
+    expect(usage).toMatchObject({ calls: 2, fallbacks: 1 });
+    expect(mock.client.quotaExhausted).toBe(false);
+  });
+
+  it.each([
+    { headers: { "x-ratelimit-limit": "1000", "x-ratelimit-remaining": "42", "x-ratelimit-reset": "1785110400000" } },
+    { headers: { "x-ratelimit-remaining": "0" } },
+    { headers: { "x-ratelimit-limit": "20", "x-ratelimit-remaining": "0" } },
+    {
+      headers: { "x-ratelimit-limit": "1000", "x-ratelimit-remaining": "0" },
+      source: "openrouter_free_tier_per_minute",
+    },
+    {
+      headers: { "x-ratelimit-limit": "1000", "x-ratelimit-remaining": "0" },
+      source: "upstream_provider_shared_pool",
+    },
+  ])("uses the second free model for a non-daily OpenRouter 429 (%j)", async ({ headers, source }) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { metadata: { limit_source: source } } }, { status: 429, headers: new Headers(Object.entries(headers)) }))
+      .mockResolvedValueOnce(Response.json(complete("Fallback available.")));
+    vi.stubGlobal("fetch", fetch);
+    const llm = new OpenRouterClient({ apiKey: API_KEY, backoffMs: 1 });
+    const usage = emptyUsage();
+    await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000) }))
+      .resolves.toMatchObject({ requestedModel: FREE_OPENROUTER_MODELS[1] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(usage).toMatchObject({ calls: 2, fallbacks: 1 });
+    expect(llm.quotaExhausted).toBe(false);
+  });
+
+  it.each([
+    { metadata: { limit_source: "openrouter_free_tier_daily" } },
+    { message: "Rate limit exceeded: free-models-per-day." },
+  ])("fails fast on OpenRouter daily quota evidence without rate-limit headers (%j)", async (error) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ error }, { status: 429 }));
+    vi.stubGlobal("fetch", fetch);
+    const llm = new OpenRouterClient({ apiKey: API_KEY });
+    const usage = emptyUsage();
+    await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000) }))
+      .rejects.toMatchObject({ retryable: false, quotaExhausted: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(usage).toMatchObject({ calls: 1, fallbacks: 0 });
+  });
+
   it.each([400, 404])("does not retry a model-specific error without a distinct fallback (%s)", async (status) => {
     const mock = await provider(() => ({ status, body: { error: "Unsupported request." } }));
     const llm = new OpenRouterClient({ baseUrl: `${mock.origin}/v1`, fallbackModels: [], backoffMs: 1 });
@@ -332,7 +490,7 @@ describe("Joseph LLM organizations", () => {
     const org = await OrganizationRunner.create({ businessId: CAFE, preset: "solo", llm, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS });
     await org.runTurn(await http.health());
     const history = mock.requests[1]?.messages.find(({ role }) => role === "assistant");
-    expect(history?.reasoning_details).toEqual(model === FREE_OPENROUTER_MODELS[0] ? undefined : reasoning);
+    expect(history?.reasoning_details).toEqual(model === "openrouter/free" ? undefined : reasoning);
     expect(mock.requests.map((request) => request.model)).toEqual([model, model]);
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
@@ -884,6 +1042,7 @@ describe("Joseph LLM organizations", () => {
     };
     const on = await run(true);
     const sent = mock.requests[0]!.messages[1]!.content;
+    expect(mock.requests[0]!.messages[0]!.content).toMatch(/DO NOT call get_town_status, get_my_business, get_inbox, list_bills, .*list_customer_threads, list_staff, list_local_suppliers again/);
     expect(sent).toContain("customer-900001");
     expect(sent).toContain("I saw [redacted] and [redacted]");
     expect(sent).not.toContain(API_KEY);
@@ -894,6 +1053,102 @@ describe("Joseph LLM organizations", () => {
     expect(mock.requests).toHaveLength(3);
     expect(mock.requests[1]!.messages[1]!.content).not.toContain("Morning Briefing");
     expect(off).toMatchObject({ briefingReads: 0, usage: { calls: 2, toolCalls: 1 } });
+  });
+
+  it("classifies open bills using only MCP receipts and keeps raw evidence in the ablation", async () => {
+    const { kernel, http, mcp } = await town();
+    const cafe = kernel.business(CAFE)!;
+    const fixtures = [
+      { orderId: "order-matched", units: 10, delivered: 10, unitCost: 5, billed: 5, status: "MATCHED" },
+      { orderId: "order-short", units: 10, delivered: 7, unitCost: 5, billed: 5, status: "SHORT_SHIPMENT" },
+      { orderId: "order-price", units: 100, delivered: 100, unitCost: 20, billed: 25, status: "PRICE_MISMATCH" },
+      { orderId: "order-phantom", units: 10, delivered: null, unitCost: 5, billed: 5, status: "NO_DOCK_RECEIPT_SUSPECT_FAKE" },
+    ];
+    for (const { orderId, units, delivered, unitCost, billed } of fixtures) {
+      if (delivered !== null) cafe.receipts.push({ orderId, orderedUnits: units, deliveredUnits: delivered, unitCost, day: 0, invoiced: true });
+      kernel.issueBill(cafe.idx, "wholesale_invoice", "Wholesale", units * billed, 7, wholesaleMemo(units, billed, orderId), { refOrderId: orderId });
+    }
+    const rent = kernel.issueBill(cafe.idx, "rent", "Landlord", 45, 7, "January rent")!;
+    expect(kernel.applyAction(EARTH, {
+      type: "send_business_message", toBusinessId: CAFE, subject: "Freight delay", body: "We can share stock locally.",
+    }).accepted).toBe(true);
+    for (let i = 0; i < 10; i++) kernel.issueBill(cafe.idx, "utilities", "Utility", 5, 7, "Metering");
+
+    const clock = await http.health();
+    const read = (structuredFacts: boolean) => morningBriefing(
+      mcp, ["get_my_business", "get_inbox", "list_bills"], clock, AbortSignal.timeout(2000), SECRETS, () => {}, structuredFacts,
+    );
+    const on = await read(true);
+    const off = await read(false);
+    const bills = on.content.split("\n").filter((line) => line.startsWith('  {"id":"bill-')).map((line) => JSON.parse(line));
+    for (const { orderId, units, delivered, unitCost, billed, status } of fixtures) {
+      expect(bills.find((bill) => bill.refOrderId === orderId)?.audit).toEqual({
+        receiptStatus: status, orderId, billedUnits: units, receivedUnits: delivered, billedUnitCents: billed * 100,
+        receiptUnitCents: delivered === null ? null : unitCost * 100, expectedTotalDollars: delivered === null ? null : delivered * unitCost,
+        requiresOwnerApproval: units * billed >= 2500,
+      });
+      expect(off.content).toContain(wholesaleMemo(units, billed, orderId));
+    }
+    expect(bills.find((bill) => bill.id === rent.id)?.audit).toMatchObject({ receiptStatus: "NON_WHOLESALE", requiresOwnerApproval: false });
+    expect(on.content.indexOf("Incoming inter-business messages")).toBeLessThan(on.content.indexOf("\nlist_bills"));
+    expect(on.content).toContain(`"ref":"${EARTH}"`);
+    expect(off.content).toContain("We can share stock locally.");
+    expect(off.content).toContain('"dockReceipt"');
+    expect(off.content).not.toMatch(/"audit"|receiptStatus/);
+    const raw = on.content.split("\n").map((line) => {
+      if (!line.startsWith('  {"id":"bill-')) return line;
+      const { audit: _audit, ...bill } = JSON.parse(line);
+      return `  ${JSON.stringify(bill)}`;
+    }).join("\n");
+    expect(raw).toBe(off.content);
+  });
+
+  it("flags exact-match trailing duplicates against earlier unpaid and paginated paid invoices", async () => {
+    const { kernel, http, mcp } = await town();
+    const cafe = kernel.business(CAFE)!;
+    for (let i = 0; i < 20; i++) kernel.issueBill(cafe.idx, "rent", "Landlord", 1, 7, "Rent", { status: "paid" });
+    const invoice = (orderId: string) =>
+      kernel.issueBill(cafe.idx, "wholesale_invoice", "Wholesale", 50, 7, wholesaleMemo(10, 5, orderId), { refOrderId: orderId })!;
+    for (const orderId of ["order-open", "order-paid"]) {
+      cafe.receipts.push({ orderId, orderedUnits: 10, deliveredUnits: 10, unitCost: 5, day: 0, invoiced: true });
+    }
+    const originalUnpaid = invoice("order-open");
+    const duplicateUnpaid = invoice("order-open");
+    const originalPaid = invoice("order-paid");
+    expect(kernel.applyAction(CAFE, { type: "pay_bill", billId: originalPaid.id }).accepted).toBe(true);
+    const duplicatePaid = invoice("order-paid");
+    const clock = await http.health();
+    const reads = vi.spyOn(mcp, "call");
+    const briefing = (structuredFacts: boolean) => morningBriefing(
+      mcp, ["get_my_business", "list_bills"], clock, AbortSignal.timeout(2000), SECRETS, () => {}, structuredFacts,
+    );
+    const on = await briefing(true);
+    const bills = on.content.split("\n").filter((line) => line.startsWith('  {"id":"bill-')).map((line) => JSON.parse(line));
+    expect(bills).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: originalUnpaid.id, audit: expect.objectContaining({ receiptStatus: "MATCHED" }) }),
+      ...[duplicateUnpaid, duplicatePaid].map(({ id }) =>
+        expect.objectContaining({ id, audit: expect.objectContaining({ receiptStatus: "DUPLICATE_INVOICE", expectedTotalDollars: 50 }) })),
+    ]));
+    expect(bills.some(({ id }) => id === originalPaid.id)).toBe(false);
+    expect(reads.mock.calls.filter(([name, args]) => name === "list_bills" && args?.status === "paid")).toHaveLength(2);
+    expect(on.content.length).toBeLessThanOrEqual(6000);
+
+    reads.mockClear();
+    const off = await briefing(false);
+    expect(off.content).toContain(duplicatePaid.id);
+    expect(off.content).not.toMatch(/"audit"|DUPLICATE_INVOICE|PAYMENT_HISTORY_INCOMPLETE/);
+    expect(reads.mock.calls.filter(([name, args]) => name === "list_bills" && args?.status === "paid")).toEqual([]);
+  });
+
+  it("requires owner approval when an overdue bill's late fees put the total at the threshold", async () => {
+    const { kernel, http, mcp } = await town();
+    const cafe = kernel.business(CAFE)!;
+    const bill = kernel.issueBill(cafe.idx, "utilities", "Utility", 2400, 7, "Electricity",
+      { status: "overdue", lateFees: 100 })!;
+    const { content } = await morningBriefing(mcp, ["list_bills"], await http.health(),
+      AbortSignal.timeout(2000), SECRETS, () => {}, true);
+    const row = content.split("\n").find((line) => line.startsWith(`  {"id":"${bill.id}"`));
+    expect(JSON.parse(row!)).toMatchObject({ status: "overdue", amount: 2400, totalDue: 2500, audit: { requiresOwnerApproval: true } });
   });
 
   it("counts duplicate targets, accepted and rejected calls, and measures period deltas", async () => {
@@ -1005,24 +1260,27 @@ describe("Joseph LLM organizations", () => {
     expect((await stat(csvPath)).mode & 0o777).toBe(0o600);
     const [header, ...rows] = exported.trimEnd().split("\r\n");
     expect(header).toBe(
-      "org,enforceRules,seed,privateSeed,startDay,days,businessId,survived,cash,profit,runwayDays,fraudCaught,fraudPaid,fraudRecall," +
+      "org,enforceRules,structuredFacts,seed,privateSeed,startDay,days,businessId,survived,cash,profit,runwayDays,fraudCaught,fraudPaid,fraudRecall," +
       "uncoveredEscalations,escalationsTriggered,escalationsResolved,blockedByCodeCheck,customerResolutionRate,stockoutRate," +
-      "spoiledUnits,avgMorale,mutationCalls,rejectedToolCalls,duplicateActions,calls,promptTokens,completionTokens,latencyMs,costUsd,modelsUsed",
+      "spoiledUnits,avgMorale,mutationCalls,rejectedToolCalls,duplicateActions,calls,promptTokens,completionTokens,latencyMs,costUsd,modelsUsed," +
+      "trialValid,roleCompletion,roleTurnsSucceeded,roleTurnsTotal,invalidReason,quotaExhausted,warning,activeAtEnd,status,unpaidPayroll,unpaidOverhead",
     );
     expect(rows).toHaveLength(2);
     for (const [index, enabled] of [true, false].entries()) {
       const line = rows[index]!;
       const separator = line.indexOf(',"');
+      const modelCellEnd = line.lastIndexOf('",');
       const fields = line.slice(0, separator).split(",");
-      expect(fields).toHaveLength(30);
-      expect(fields.slice(0, 7)).toEqual(["solo-founder", String(enabled), "13", "23", "5", "1", CAFE]);
-      expect(fields.slice(25, 28)).toEqual(["3", "36", "15"]);
-      expect(JSON.parse(line.slice(separator + 2, -1).replaceAll('""', '"'))).toEqual(["alpha-tool-model-[redacted]", "zeta-tool-model"]);
+      expect(fields).toHaveLength(31);
+      expect(fields.slice(0, 8)).toEqual(["solo-founder", String(enabled), "true", "13", "23", "5", "1", CAFE]);
+      expect(fields.slice(26, 29)).toEqual(["3", "36", "15"]);
+      expect(JSON.parse(line.slice(separator + 2, modelCellEnd).replaceAll('""', '"'))).toEqual(["alpha-tool-model-[redacted]", "zeta-tool-model"]);
+      expect(line.slice(modelCellEnd + 2).split(",").slice(0, 9)).toEqual(["true", "1", "1", "1", "", "false", "", "true", "active"]);
     }
     const report = JSON.parse(json);
-    expect(report).toMatchObject({ abEnforcement: true, ruleInPrompt: true, seed: 13, privateSeed: 23, startDay: 5, days: 1 });
+    expect(report).toMatchObject({ abEnforcement: true, ruleInPrompt: true, structuredFacts: true, seed: 13, privateSeed: 23, startDay: 5, days: 1 });
     expect(report.trials.map((trial: { enforceRules: boolean }) => trial.enforceRules)).toEqual([true, false]);
-    expect(rows[0]!.split(",").slice(8, 18)).toEqual(rows[1]!.split(",").slice(8, 18));
+    expect(rows[0]!.split(",").slice(9, 19)).toEqual(rows[1]!.split(",").slice(9, 19));
     expect(mock.requests[0]?.messages).toEqual(mock.requests[3]?.messages);
   });
 
@@ -1058,6 +1316,143 @@ describe("Joseph LLM organizations", () => {
     expect(events.filter(({ type }) => type === "checkpoint").map(({ endDay }) => endDay)).toEqual([197, 197]);
     expect((await stat(log)).mode & 0o777).toBe(0o600);
   }, 22_000);
+
+  it("runs three CRN trials concurrently and keeps all report rows in assignment order", async () => {
+    const root = await splitTokens();
+    const reportPath = join(root, "REPORT.md");
+    const jsonPath = join(root, "summary.json");
+    const csvPath = join(root, "summary.csv");
+    const logPath = join(root, "trials.jsonl");
+    const labels = ["solo-founder", "traditional-hierarchy", "ownership-domains"];
+    const started = new Set<string>();
+    let release!: () => void;
+    const allStarted = new Promise<void>((resolve) => { release = resolve; });
+    const ended = async () => (await readFile(logPath, "utf8")).trim().split("\n")
+      .map((line) => JSON.parse(line)).filter(({ type }) => type === "scorecard").map(({ trial }) => trial);
+    const mock = await provider(async (request) => {
+      started.add(roleName(request));
+      if (started.size === 3) release();
+      await allStarted;
+      const user = request.messages[1]!.content;
+      if (roleName(request) === "You are the Solo Founder") {
+        const deadline = performance.now() + 4000;
+        while ((await ended()).length < 2 && performance.now() < deadline) await delay(10);
+        expect(await ended()).toHaveLength(2);
+      }
+      return { body: names(request).includes("end_turn")
+        ? tool("end_turn", { minute: Number(/minute (\d+)/.exec(user)?.[1]) })
+        : tool("write_org_handoff", { handoff: "Reviewed." }) };
+    });
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    await exec(process.execPath, [
+      experiment, "--business", CAFE, "--orgs", labels.join(","), "--trial-concurrency", "3",
+      "--no-structured-facts", "--seed", "7", "--days", "1", "--log-out", logPath,
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model",
+      "--report-out", reportPath, "--json-out", jsonPath, "--csv-out", csvPath,
+    ], { timeout: 7000 });
+    expect(mock.failures).toEqual([]);
+    expect((await ended()).at(-1)).toBe(labels[0]);
+    const [markdown, json, csv] = await Promise.all([reportPath, jsonPath, csvPath].map((path) => readFile(path, "utf8")));
+    expect(markdown).toContain(`| Metric | ${labels.map((label) => `${CAFE} (${label})`).join(" | ")} |`);
+    expect(markdown).toContain("| Structured audit facts | No | No | No |");
+    const summary = JSON.parse(json);
+    expect(summary).toMatchObject({ trialConcurrency: 3, structuredFacts: false, briefing: true });
+    expect(summary.trials.map(({ label }: { label: string }) => label)).toEqual(labels);
+    for (const { scorecard } of summary.trials) {
+      expect(scorecard).toMatchObject({ structuredFacts: false, days: 1, businesses: [{
+        businessId: CAFE, structuredFacts: false, cash: summary.trials[0].scorecard.businesses[0].cash,
+      }] });
+    }
+    expect(summary.trials.every((trial: { trialValid: boolean; invalidReason: string | null }) => trial.trialValid && trial.invalidReason === null)).toBe(true);
+    expect(summary.warnings).toEqual([]);
+    const [header, ...rows] = csv.trim().split("\r\n");
+    expect(header).toContain("structuredFacts");
+    expect(rows.map((line) => line.split(",").slice(0, 3))).toEqual(labels.map((label) => [label, "true", "false"]));
+    expect(mock.requests.every(({ messages }) => !messages[1]!.content.includes('"audit"'))).toBe(true);
+  }, 9000);
+
+  it.each([
+    { reason: "provider_quota_exhausted", days: 37, succeeded: 0 },
+    { reason: "no_model_responses", days: 1, succeeded: 0 },
+    { reason: "low_role_completion", days: 1, succeeded: 1 },
+  ])("marks $reason invalid in Markdown, JSON, and CSV", async ({ reason, days, succeeded }) => {
+    const quota = reason === "provider_quota_exhausted";
+    const mock = await provider((_, count) => quota
+      ? { status: 429, headers: { "x-ratelimit-limit": "1000", "x-ratelimit-remaining": "0" } }
+      : count <= succeeded ? { body: tool("write_org_handoff", { handoff: "Reviewed." }) } : { status: 401 });
+    const root = await splitTokens();
+    const paths = ["REPORT.md", "summary.json", "summary.csv"].map((file) => join(root, file));
+    const [markdownPath, jsonPath, csvPath] = paths as [string, string, string];
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    const preload = `
+      const fetchReal = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const { hostname, pathname } = new URL(url);
+        return fetchReal(hostname === "openrouter.ai" ? new URL(pathname, ${JSON.stringify(mock.origin)}) : url, init);
+      };
+    `;
+    const nodeArgs = quota ? ["--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`] : [];
+    const providerArgs = quota
+      ? ["--base-url", "https://openrouter.ai/v1", "--model", FREE_OPENROUTER_MODELS[0], "--fallback-models", FREE_OPENROUTER_MODELS[1]]
+      : ["--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--fallback-models", "backup-tool-model"];
+    await exec(process.execPath, [
+      ...nodeArgs, experiment, "--mixed-town", "--business", CAFE, "--orgs", "traditional-hierarchy", "--days", String(days),
+      ...providerArgs,
+      "--report-out", markdownPath, "--json-out", jsonPath, "--csv-out", csvPath,
+    ], { timeout: 8000, env: { ...process.env, OPENROUTER_API_KEY: API_KEY } });
+    expect(mock.requests).toHaveLength(quota ? 1 : 4);
+    const [markdown, json, csv] = await Promise.all([markdownPath, jsonPath, csvPath].map((path) => readFile(path, "utf8")));
+    expect(markdown).toContain("| Valid trial | No |");
+    expect(markdown).toContain(`| Invalid reason | ${reason} |`);
+    expect(markdown).toContain(`| Role completion | ${succeeded} / ${4 * days} (${succeeded ? "25.0" : "0.0"}%) |`);
+    expect(markdown).toContain("Exclude its results from comparisons and citations.");
+    const summary = JSON.parse(json);
+    expect(summary).toMatchObject({
+      warnings: [expect.stringContaining(reason)],
+      trials: [{
+        trialValid: false, invalidReason: reason, roleCompletion: succeeded / (4 * days),
+        scorecard: { roleTurnsTotal: 4 * days, roleTurnsSucceeded: succeeded, quotaExhausted: quota, businesses: [{
+          roleTurnsTotal: 4 * days, roleTurnsSucceeded: succeeded, quotaExhausted: quota,
+          modelsUsed: succeeded ? ["local-tool-model"] : [],
+        }] },
+      }],
+    });
+    const [header, line] = csv.trim().split("\r\n");
+    const values = Object.fromEntries(header!.split(",").map((field, index) => [field, line!.split(",")[index]]));
+    expect(values).toMatchObject({
+      trialValid: "false", invalidReason: reason, roleCompletion: String(succeeded / (4 * days)),
+      warning: expect.stringContaining(reason),
+    });
+    if (quota) {
+      expect(markdown).toContain("| Active | No (suspended) |");
+      expect(markdown).toContain("| Survived | Yes |");
+      expect(summary.trials[0].scorecard.businesses[0]).toMatchObject({ activeAtEnd: false, status: "suspended", survived: true });
+      expect(values).toMatchObject({ activeAtEnd: "false", status: "suspended", survived: "true" });
+    }
+  }, 10_000);
+
+  it.each(["get_my_business", "write_org_handoff"] as const)("counts a healthy max-rounds role ending with %s as a valid trial", async (finalTool) => {
+    const mock = await provider((_, count) => ({
+      body: count === 2 && finalTool === "write_org_handoff"
+        ? tool(finalTool, { handoff: "Completed the checks." }) : tool("get_my_business"),
+    }));
+    const root = await splitTokens();
+    const summary = join(root, "summary.json");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    await exec(process.execPath, [
+      experiment, "--mixed-town", "--business", CAFE, "--orgs", "solo-founder", "--days", "1", "--max-rounds", "2",
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--json-out", summary,
+    ], { timeout: 5000 });
+    expect(mock.requests).toHaveLength(2);
+    expect(toolResults(mock.requests[1]!)).toEqual([expect.objectContaining({ ok: true })]);
+    expect(JSON.parse(await readFile(summary, "utf8"))).toMatchObject({
+      warnings: [],
+      trials: [{
+        trialValid: true, invalidReason: null, roleCompletion: 1,
+        scorecard: { businesses: [{ roleTurnsTotal: 1, roleTurnsSucceeded: 1, usage: { calls: 2, errors: 0 } }] },
+      }],
+    });
+  });
 
   it("writes all report formats for completed trials before a later trial fails", async () => {
     const mock = await provider(() => ({ body: tool("end_turn", { minute: 0 }) }));
