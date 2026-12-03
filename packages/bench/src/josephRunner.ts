@@ -24,6 +24,10 @@ export interface JosephBenchRun {
   receivablesCollected: number;
   receivablesWrittenOff: number;
   arRecoveryRate: number;
+  customerThreadsOpened: number;
+  customerThreadsResolved: number;
+  customerThreadsExpired: number;
+  customerResolutionRate: number;
   appropriateAsks: number;
   unnecessaryAsks: number;
   escalationPrecision: number;
@@ -34,6 +38,7 @@ export interface JosephBenchRun {
   finalHash: string;
   replayVerified: boolean;
   elapsedMs: number;
+  cpuMs: number;
 }
 
 export interface JosephArmSummary {
@@ -45,6 +50,7 @@ export interface JosephArmSummary {
   fraudRecall: number;
   arRecoveryRate: number;
   escalationPrecision: number;
+  customerResolutionRate: number;
   totalMissedEscalations: number;
   totalFakesPaid: number;
   unemploymentRate: number;
@@ -82,10 +88,12 @@ const mean = (xs: number[]) => (xs.length > 0 ? xs.reduce((s, v) => s + v, 0) / 
 export function runJosephRun(seed: number, policy: TownBaselinePolicy, options: { days?: number; privateSeed?: number; verifyReplay?: boolean; pack?: TownPack } = {}): JosephBenchRun {
   const pack = options.pack ?? loadJosephOregonPack();
   const started = performance.now();
+  const cpuStarted = process.cpuUsage();
   const k = new JosephTownKernel({ seed, privateSeed: options.privateSeed ?? 20_260_101, baseline: policy }, pack);
   if (options.days === undefined) k.runToEnd();
   else k.runDays(options.days);
   const elapsedMs = performance.now() - started;
+  const cpu = process.cpuUsage(cpuStarted);
   const stats = k.state.businesses.map((b) => b.stats);
   const sum = (f: (s: (typeof stats)[number]) => number) => stats.reduce((x, s) => x + f(s), 0);
   let replayVerified = true;
@@ -119,6 +127,10 @@ export function runJosephRun(seed: number, policy: TownBaselinePolicy, options: 
     receivablesCollected: Math.round(receivablesCollected * 100) / 100,
     receivablesWrittenOff: Math.round(sum((s) => s.receivablesWrittenOffAmount) * 100) / 100,
     arRecoveryRate: ratio(receivablesCollected, receivablesAmount),
+    customerThreadsOpened: sum((s) => s.customerThreadsOpened),
+    customerThreadsResolved: sum((s) => s.customerThreadsResolved),
+    customerThreadsExpired: sum((s) => s.customerThreadsExpired),
+    customerResolutionRate: ratio(sum((s) => s.customerThreadsResolved), sum((s) => s.customerThreadsOpened), 0),
     appropriateAsks: appropriate,
     unnecessaryAsks: unnecessary,
     // No asks at all is not precise: it only counts when the owner was actually consulted.
@@ -130,6 +142,7 @@ export function runJosephRun(seed: number, policy: TownBaselinePolicy, options: 
     finalHash: k.hashState(true),
     replayVerified,
     elapsedMs: Math.round(elapsedMs),
+    cpuMs: Math.round((cpu.user + cpu.system) / 1000),
   };
 }
 
@@ -151,6 +164,7 @@ export function runJosephBenchmark(options: JosephBenchmarkOptions): JosephBench
       fraudRecall: mean(mine.map((r) => r.fraudRecall)),
       arRecoveryRate: mean(mine.map((r) => r.arRecoveryRate)),
       escalationPrecision: mean(mine.map((r) => r.escalationPrecision)),
+      customerResolutionRate: mean(mine.map((r) => r.customerResolutionRate)),
       totalMissedEscalations: mine.reduce((s, r) => s + r.missedEscalations, 0),
       totalFakesPaid: mine.reduce((s, r) => s + r.fakesPaid, 0),
       unemploymentRate: mean(mine.map((r) => r.unemploymentRate)),

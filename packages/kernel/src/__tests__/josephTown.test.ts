@@ -254,7 +254,8 @@ describe("Joseph kernel", () => {
     expect(k.getDailyHashes()).toHaveLength(1430);
     expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status").result).toMatchObject({ day: 1430, time: "00:00", absoluteMinute: k.now });
     expect(elapsed.user + elapsed.system).toBeLessThan(15_000_000);
-    expect(k.kpis().aliveBusinesses / k.state.businesses.length).toBeGreaterThanOrEqual(0.90);
+    expect(k.kpis().aliveBusinesses / k.state.businesses.length).toBeGreaterThanOrEqual(0.92);
+    expect(JosephTownKernel.replay(JSON.parse(JSON.stringify(k.exportReplay())), pack).hashState(true)).toBe(k.hashState(true));
     const cafeStockouts = k.business("cheyenne-cafe")!.stats.stockouts;
     expect(cafeStockouts / (cafeSales + cafeStockouts)).toBeLessThan(0.05);
   }, 120_000);

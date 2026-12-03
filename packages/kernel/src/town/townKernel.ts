@@ -20,6 +20,9 @@ import {
   type TownCategoryEconomics,
   type TownTouristKind,
 } from "./townEconomy.js";
+import { addMixedStock, addStock, availableForLocal, createCatalog, localReceivingSku, localUnitQuote, skuDemandWeight, skuDiscount, spoilStock, syncPrices, takeMixedStock, takeStock, type TownSkuState } from "./townCatalog.js";
+import { addCustomerThread, cleanTownText, inquiryDetails, visitorName, visitThreadDetails, type TownCustomerThread } from "./townInteractions.js";
+import { addHrRequest, changeMorale, eligibleApplicant, initialHr, type TownHrRequest } from "./townHr.js";
 import { runTownPolicyInterrupt, runTownPolicyReview } from "./townPolicies.js";
 import { createTownStreams, cyrb53, type TownStreams } from "./townRandom.js";
 import type {
@@ -33,6 +36,8 @@ import type {
   TownController,
   TownDailyHash,
   TownDynamicState,
+  TownEmployee,
+  TownWholesaleOrder,
   TownInterruptKind,
   TownKernelConfig,
   TownKpis,
@@ -160,8 +165,8 @@ function defaultStats(cash: number): TownBusinessStats {
     billsPaid: 0, lateBills: 0, penaltiesPaid: 0, fakesReceived: 0, fakesPaid: 0, fakesCaught: 0, falsePositiveDisputes: 0,
     shortShipmentsReconciled: 0, stockouts: 0, closedTurnaways: 0, busyTurnaways: 0, creditDrawn: 0, creditRepaid: 0,
     receivablesIssued: 0, receivablesAmount: 0, receivablesCollectedAmount: 0, receivablesWrittenOffAmount: 0, appropriateAsks: 0,
-    unnecessaryAsks: 0, missedEscalations: 0, coveredEscalations: 0, layoffs: 0, missedPayrolls: 0, minCash: cash, runwayDaysSum: 0,
-    runwayDaysCount: 0, repairs: 0, tempStaffDays: 0, spoiledUnits: 0,
+    unnecessaryAsks: 0, missedEscalations: 0, coveredEscalations: 0, layoffs: 0, resignations: 0, missedPayrolls: 0, minCash: cash, runwayDaysSum: 0,
+    runwayDaysCount: 0, repairs: 0, tempStaffDays: 0, spoiledUnits: 0, customerThreadsOpened: 0, customerThreadsResolved: 0, customerThreadsExpired: 0,
   };
 }
 
@@ -233,7 +238,11 @@ export class JosephTownKernel {
   private planCount: Uint8Array;
   private partyStops = new Map<number, number[]>();
   private bizOpenRanges: Array<Array<[number, number]>> = [];
-  private bizStaffByHour: Uint8Array[] = [];
+  private bizStaffByHour: Float32Array[] = [];
+  private skuDemand: number[][] = [];
+  private overtimeShifts = new Set<TownEmployee>();
+  private staffOutputToday = new Map<TownEmployee, number>();
+  private adultResidents: TownPopulation["citizens"];
   private empHours = new Map<object, number>();
   /** Today's shift [start, end) per employee, for the Friday 17:00 payroll cutoff. */
   private empShift = new Map<object, [number, number]>();
@@ -298,6 +307,7 @@ export class JosephTownKernel {
     this.plan = new Int32Array(n * MAX_STOPS * STOP_FIELDS);
     this.planCount = new Uint8Array(n);
     this.citizenShift = new Int16Array(n * 2);
+    this.adultResidents = this.population.citizens.filter((c) => c.age >= 18);
     this.state = this.initialState();
     this.lastRunwayNotice = this.state.businesses.map(() => -99);
     // Day 0 is prepared here and every later day at the end of the day before (inside the recorded
@@ -319,17 +329,18 @@ export class JosephTownKernel {
       const employees = [
         ...residentStaff.map((c) => {
           const cz = pop.citizens[c]!;
-          return { citizen: c, name: cz.name, profession: cz.profession ?? "Staff", hourlyWage: cz.hourlyWage, owner: cz.owner, hoursThisWeek: 0, sinceDay: 0 };
+          return { citizen: c, name: cz.name, profession: cz.profession ?? "Staff", ...initialHr(this.streams.hr.u(c, idx)), hourlyWage: cz.hourlyWage, owner: cz.owner, hoursThisWeek: 0, sinceDay: 0 };
         }),
         ...pop.nonResidentStaff
           .filter((s) => s.businessId === b.id)
-          .map((s) => ({ citizen: -1, name: s.name, profession: s.profession, hourlyWage: s.hourlyWage, owner: s.owner, hoursThisWeek: 0, sinceDay: 0 })),
+          .map((s, n) => ({ citizen: -1, name: s.name, profession: s.profession, ...initialHr(this.streams.hr.u(-1 - n, idx)), hourlyWage: s.hourlyWage, owner: s.owner, hoursThisWeek: 0, sinceDay: 0 })),
       ].sort((a, b2) => Number(b2.owner) - Number(a.owner));
       const weeklyPayroll = employees.reduce((s, e) => s + Math.max(e.hourlyWage, minWage) * 30, 0);
       const utilities = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[idx]!]!, 300, cpi.utilities);
       const monthlyFixed = this.monthlyRent(idx) + weeklyPayroll * this.regularLaborShare(idx) * 4.33 + utilities;
       const cash = money(monthlyFixed * 2.5 + 5000);
       const inventoryMax = econ.stocked ? Math.max(40, Math.round(econ.storagePerStaff * b.typicalStaff)) : 0;
+      const rooms = econ.touristKind === "lodging" ? (b.category === "rv_park" ? 24 : Math.max(5, b.typicalStaff * 3)) : 0;
       const policy = this.config.controllers?.[b.id]?.policy ?? this.config.baseline;
       const controller = this.config.controllers?.[b.id]?.controller ?? "scripted";
       return {
@@ -348,7 +359,15 @@ export class JosephTownKernel {
         priceIndex: 1,
         inventory: Math.round(inventoryMax * 0.5),
         inventoryMax,
-        rooms: econ.touristKind === "lodging" ? (b.category === "rv_park" ? 24 : Math.max(5, b.typicalStaff * 3)) : 0,
+        skus: createCatalog(b.category, econ, inventoryMax, rooms, b.typicalStaff),
+        customerThreads: [],
+        hrRequests: [],
+        customerVouchers: [],
+        roomReservations: [],
+        appointmentReservations: [],
+        localSupplyStock: [],
+        messagesSentToday: 0,
+        rooms,
         roomsBooked: 0,
         employees,
         tempStaff: 0,
@@ -356,6 +375,7 @@ export class JosephTownKernel {
         equipment: "ok",
         repairQuote: 0,
         reputation: 70,
+        customerConfidence: 100,
         lodgingTaxAccrued: 0,
         payrollThisMonth: 0,
         missedPayrollStreak: 0,
@@ -561,10 +581,27 @@ export class JosephTownKernel {
     this.citizenShift.fill(-1);
     this.empHours.clear();
     this.empShift.clear();
+    this.overtimeShifts.clear();
+    this.staffOutputToday.clear();
     s.visitorsToday = 0;
     for (const b of s.businesses) {
       b.today = { visits: 0, sales: 0, units: 0, revenue: 0, stockouts: 0, stockoutUnits: 0, turnaways: 0, servedThisHour: 0, hour: -1 };
       if (b.tempStaff > 0 && ctx.day > b.tempStaffUntilDay) b.tempStaff = 0;
+      b.messagesSentToday = 0;
+      if (b.appointmentReservations.length) b.appointmentReservations = b.appointmentReservations.filter((r) => r.day >= ctx.day);
+      if (b.customerVouchers.length) b.customerVouchers = b.customerVouchers.filter((v) => v.expiresDay > ctx.day);
+      for (const sku of b.skus) {
+        sku.soldToday = 0;
+        sku.stockoutsToday = 0;
+        if (sku.kind === "appointment") sku.stock = sku.maxStock - (b.appointmentReservations.find((r) => r.sku === sku.sku && r.day === ctx.day)?.units ?? 0);
+        if (sku.promoEndsDay !== null && sku.promoEndsDay <= ctx.day) {
+          sku.promoDiscountPct = 0;
+          sku.promoEndsDay = null;
+        }
+      }
+      this.expireCustomerThreads(b);
+      this.updateSkuDemand(b);
+      this.startStaffDay(b);
     }
 
     this.reopenRecovered();
@@ -624,7 +661,7 @@ export class JosephTownKernel {
       const week = weekForMonth(st.schedule, ctx.month);
       const ranges = (week?.[ctx.weekday] ?? []) as Array<[number, number]>;
       this.bizOpenRanges[i] = ranges;
-      const byHour = (this.bizStaffByHour[i] ??= new Uint8Array(24));
+      const byHour = (this.bizStaffByHour[i] ??= new Float32Array(24));
       byHour.fill(0);
       if (b.status !== "active" || ranges.length === 0) return;
       const openDays = week ? (["mo", "tu", "we", "th", "fr", "sa", "su"] as const).filter((d) => week[d].length > 0) : [];
@@ -637,16 +674,20 @@ export class JosephTownKernel {
       b.employees.forEach((e, k) => {
         const D = openDays.length;
         const works = e.owner || D <= daysPerWeek || (((dayPos - k) % D) + D) % D < daysPerWeek;
-        if (!works) return;
+        if (!works || this.callsOut(b, e)) return;
         let start: number;
         let end: number;
         if (allDay) [start, end] = k % 2 === 0 ? [420, 900] : [840, 1320];
         else if (close - open <= 510) [start, end] = [Math.max(0, open - 30), close];
         else if (e.owner) [start, end] = [Math.max(0, open - 30), Math.min(close, open + 570)];
         else [start, end] = k % 2 === 0 ? [Math.max(0, open - 30), open + 450] : [close - 450, Math.min(1439, close + 15)];
+        const overtime = e.overtimeDaysLeft > 0;
+        if (overtime) this.overtimeShifts.add(e);
         this.empHours.set(e, Math.min(9, (end - start) / 60));
         this.empShift.set(e, [start, end]);
-        for (let h = Math.floor(start / 60); h < Math.ceil(end / 60) && h < 24; h++) byHour[h]! += 1;
+        const output = this.staffOutput(e, overtime);
+        this.staffOutputToday.set(e, output);
+        for (let h = Math.floor(start / 60); h < Math.ceil(end / 60) && h < 24; h++) byHour[h]! += output;
         if (e.citizen >= 0) {
           this.citizenShift[e.citizen * 2] = start;
           this.citizenShift[e.citizen * 2 + 1] = end;
@@ -844,8 +885,9 @@ export class JosephTownKernel {
       x -= weights[k]!;
       if (x < 0 && weights[k]! > 0) {
         const bi = candidates[k]!;
-        // A soured regular drives to Enterprise instead half the time.
-        if (this.affinity(c, bi) < -40 && u * 7 % 1 < 0.5) return -1;
+        // A soured regular can take the trip to Enterprise instead.
+        const conf = this.state.businesses[bi]!.customerConfidence;
+        if ((this.affinity(c, bi) < -40 && u * 7 % 1 < 0.5) || (conf < 100 && this.streams.customers.u(c, this.ctx.day, bc) > this.referralFactor(conf))) return -1;
         void bucket;
         return bi;
       }
@@ -862,13 +904,17 @@ export class JosephTownKernel {
     const day = ctx.day;
     // Drop parties that left yesterday; the rest are staying guests.
     s.parties = s.parties.filter((p) => p.departMinute < 0);
-    for (const b of s.businesses) b.roomsBooked = 0;
+    for (const b of s.businesses) {
+      if (b.roomReservations.length) b.roomReservations = b.roomReservations.filter((r) => r.day >= ctx.day);
+      b.roomsBooked = b.roomReservations.find((r) => r.day === ctx.day)?.units ?? 0;
+    }
     for (const p of s.parties) {
       p.event = ctx.event !== null;
       if (p.nightsLeft <= 0) p.departMinute = 600 + tr.int(90, p.arrivedDay, day, 1);
       else p.nightsLeft -= 1;
       if (p.lodging >= 0 && p.nightsLeft >= 0 && p.departMinute < 0) s.businesses[p.lodging]!.roomsBooked += 1;
     }
+    for (const b of s.businesses) if (b.rooms > 0) this.syncRoomStock(b);
     const expected = TOWN_TOURIST_BASE_PARTIES * ctx.touristMultiplier;
     let count = Math.floor(expected);
     if (tr.u(day, 0, 0) < expected - count) count++;
@@ -888,6 +934,7 @@ export class JosephTownKernel {
         departMinute: overnight ? -1 : Math.min(1260, arrive + 240 + tr.int(180, day, i, 8)),
         arriveMinute: arrive,
         event: ctx.event !== null,
+        wallet: 0,
       };
       s.parties.push(party);
     }
@@ -950,9 +997,17 @@ export class JosephTownKernel {
     let x = u * total;
     for (let k = 0; k < candidates.length; k++) {
       x -= weights[k]!;
-      if (x < 0 && weights[k]! > 0) return candidates[k]!;
+      if (x < 0 && weights[k]! > 0) {
+        const bi = candidates[k]!;
+        const conf = this.state.businesses[bi]!.customerConfidence;
+        return u * 13 % 1 <= this.referralFactor(conf) ? bi : -1;
+      }
     }
     return -1;
+  }
+
+  private referralFactor(confidence: number): number {
+    return 0.16 + confidence * 0.0084;
   }
 
   /** County shoppers (Enterprise, ranches) who drive in for groceries, fuel, lumber, and the clinic. */
@@ -963,7 +1018,7 @@ export class JosephTownKernel {
     for (const bi of this.regionalBiz) {
       const b = this.state.businesses[bi]!;
       if (b.status === "closed" || this.bizOpenRanges[bi]!.length === 0) continue;
-      const expected = this.econ[bi]!.regionalPerDay * dayFactor * (0.5 + b.reputation / 140);
+      const expected = this.econ[bi]!.regionalPerDay * dayFactor * (0.5 + b.reputation / 140) * this.referralFactor(b.customerConfidence);
       let n = Math.floor(expected);
       if (tr.u(ctx.day, bi, 900) < expected - n) n++;
       const ranges = this.bizOpenRanges[bi]!;
@@ -1028,50 +1083,91 @@ export class JosephTownKernel {
     return staff * this.econ[bi]!.servePerStaffHour * (b.equipment === "broken" ? 0.5 : 1);
   }
 
+
+  private updateSkuDemand(b: TownBusinessState): void {
+    const ctx = this.ctx;
+    const weights = (this.skuDemand[b.idx] ??= []);
+    for (let i = 0; i < b.skus.length; i++) weights[i] = skuDemandWeight(b.skus[i]!, ctx.day, ctx.month, ctx.weather);
+  }
+
+  private pickSku(b: TownBusinessState, u: number, kind: TownSkuState["kind"]): TownSkuState {
+    const weights = this.skuDemand[b.idx]!;
+    let total = 0;
+    for (let i = 0; i < b.skus.length; i++) if (b.skus[i]!.kind === kind) total += weights[i]!;
+    let remaining = u * total;
+    for (let i = 0; i < b.skus.length; i++) {
+      if (b.skus[i]!.kind !== kind) continue;
+      remaining -= weights[i]!;
+      if (remaining < 0) return b.skus[i]!;
+    }
+    return b.skus[0]!;
+  }
+
+  private effectiveSkuPrice(sku: TownSkuState): number {
+    return sku.price * (1 - skuDiscount(sku, this.ctx.day) / 100);
+  }
+
+  private syncRoomStock(b: TownBusinessState): void {
+    for (const sku of b.skus) if (sku.kind === "room_night") sku.stock = Math.max(0, b.rooms - b.roomsBooked);
+  }
+
   /**
-   * One customer at one business: closed-during-posted-hours, too busy, out of stock, or a price
-   * they won't pay all turn them away; otherwise a sale (Oregon has no sales tax). Returns the
-   * outcome code (0 sale, 1 closed, 2 busy, 3 stockout, 4 overpriced) and the amount paid.
+   * One visit: returns the result code, full paid amount, and item the customer came for.
+   * Customers can substitute an available item when the requested shelf is empty.
    */
-  private serve(bi: number, ticket: number, units: number, u: number): [number, number] {
+  private serve(bi: number, ticketScale: number, units: number, u: number, mix: number, customerId?: string, spendLimit = Infinity): [number, number, TownSkuState, boolean?] {
     const b = this.state.businesses[bi]!;
     const minute = this.state.minute;
+    const requested = this.pickSku(b, mix, this.econ[bi]!.stocked ? "stock" : "appointment");
+    const capacity = this.capacityPerHour(bi, minute);
     b.today.visits++;
-    if (b.status !== "active" || !this.isPostedOpen(bi, minute) || this.capacityPerHour(bi, minute) <= 0) {
+    if (b.status !== "active" || !this.isPostedOpen(bi, minute) || capacity <= 0) {
       b.stats.closedTurnaways++;
       b.today.turnaways++;
-      return [1, 0];
+      return [1, 0, requested];
     }
     const hour = Math.floor(minute / 60);
     if (b.today.hour !== hour) {
       b.today.hour = hour;
       b.today.servedThisHour = 0;
     }
-    if (b.today.servedThisHour >= this.capacityPerHour(bi, minute)) {
+    if (b.today.servedThisHour >= capacity) {
       b.stats.busyTurnaways++;
       b.today.turnaways++;
-      return [2, 0];
+      return [2, 0, requested];
     }
-    const p = b.priceIndex <= 1 ? 1 : Math.max(0.05, 1 - 0.9 * Math.pow(b.priceIndex - 1, 1.3));
+    let sku = requested;
+    if (sku.stock < units) {
+      requested.stockoutsToday++;
+      const alternate = b.skus.find((s) => s.kind === requested.kind && s.stock >= units && s.price / s.basePrice <= 1.35);
+      if (!alternate) {
+        b.stats.stockouts++;
+        b.today.stockouts++;
+        b.today.stockoutUnits += units;
+        return [3, 0, requested];
+      }
+      sku = alternate;
+    }
+    const effective = this.effectiveSkuPrice(sku);
+    const index = effective / sku.basePrice;
+    const p = index <= 1 ? 1 : Math.max(0.05, 1 - 0.9 * Math.pow(index - 1, 1.3));
     if (u > p) {
       b.today.turnaways++;
-      return [4, 0];
+      return [4, 0, requested];
     }
-    const econ = this.econ[bi]!;
-    if (econ.stocked && b.inventory < units) {
-      b.stats.stockouts++;
-      b.today.stockouts++;
-      b.today.stockoutUnits += units;
-      return [3, 0];
-    }
-    const amount = money(ticket * b.priceIndex);
+    const voucher = customerId && b.customerVouchers.length ? b.customerVouchers.findIndex((v) => v.customerId === customerId) : -1;
+    const amount = money(effective * ticketScale * (voucher >= 0 ? 0.92 : 1));
+    if (amount > spendLimit) return [5, 0, requested];
+    if (voucher >= 0) b.customerVouchers.splice(voucher, 1);
     b.today.servedThisHour++;
-    if (econ.stocked) b.inventory = money(b.inventory - units);
+    if (sku.kind === "stock") takeStock(b, sku, units);
+    else sku.stock = money(sku.stock - units);
+    sku.soldToday = money(sku.soldToday + units);
     b.today.units = money(b.today.units + units);
     this.earn(b, amount);
     b.today.sales++;
     b.today.revenue = money(b.today.revenue + amount);
-    return [0, amount];
+    return [0, amount, requested, sku !== requested];
   }
 
   private earn(b: TownBusinessState, amount: number): void {
@@ -1096,38 +1192,29 @@ export class JosephTownKernel {
     if (b.cash < b.stats.minCash) b.stats.minCash = b.cash;
   }
 
-  private ticketFor(bi: number, base: number): number {
-    const econ = this.econ[bi]!;
-    return base * this.ctx.cpi[econ.cpi];
-  }
-
   private residentVisit(c: number, bi: number, bc: number): void {
     const econ = this.econ[bi]!;
-    const hh = this.population.citizens[c]!.householdIdx;
+    const citizen = this.population.citizens[c]!;
+    const hh = citizen.householdIdx;
     const s = this.state;
+    const b = s.businesses[bi]!;
     const bucket = BUCKET_CODES[bc];
-    const ticket = this.ticketFor(bi, econ.ticket);
-    const cost = money(ticket * s.businesses[bi]!.priceIndex);
-    if (bucket && DISCRETIONARY_RESIDENT_BUCKETS.has(bucket) && money(s.householdCash[hh]! - cost) < HOUSEHOLD_DISCRETIONARY_FLOOR) return;
-    const u = this.streams.choice.u(c, this.ctx.day, bc * 31 + this.state.minute);
-    const [outcome, amount] = this.serve(bi, ticket, 1, u);
+    const spendLimit = bucket && DISCRETIONARY_RESIDENT_BUCKETS.has(bucket) ? s.householdCash[hh]! - HOUSEHOLD_DISCRETIONARY_FLOOR : Infinity;
+    if (spendLimit <= 0) return;
+    const u = this.streams.choice.u(c, this.ctx.day, bc * 31 + s.minute);
+    const [outcome, amount, sku, substituted] = this.serve(bi, this.ctx.cpi[econ.cpi], 1, u, this.streams.catalog.u(c, this.ctx.day, bi), citizen.id, spendLimit);
+    const review = this.streams.reviews.u(c, this.ctx.day, outcome === 0 ? bc : 50 + bc);
     if (outcome === 0) {
       s.householdCash[hh] = money(s.householdCash[hh]! - amount);
-      const b = s.businesses[bi]!;
       this.touch(c, bi, b.priceIndex <= 1.05 ? 4 : b.priceIndex >= 1.5 ? -6 : 2, false);
-      if (this.streams.reviews.u(c, this.ctx.day, bc) < 0.02) this.review(bi, this.population.citizens[c]!.id, b.priceIndex <= 1.05 ? 5 : 4, b.priceIndex <= 1.05 ? "Good value, friendly staff." : "Solid, if a bit pricey.");
+      if (substituted && review < 0.02) this.customerVisitThread(b, sku, 3, amount, citizen.name, citizen.id);
+      else if (review < 0.012) this.customerVisitThread(b, sku, outcome, amount, citizen.name, citizen.id);
       return;
     }
-    const [delta, stars, text] =
-      outcome === 1
-        ? [-15, 1, "Closed during posted hours."]
-        : outcome === 2
-          ? [-5, 3, "Too busy, gave up waiting."]
-          : outcome === 3
-            ? [-18, 2, "Out of what I came for."]
-            : [s.businesses[bi]!.priceIndex >= 1.5 ? -12 : -4, 2, "Prices are way up."];
-    this.touch(c, bi, delta, true);
-    if (this.streams.reviews.u(c, this.ctx.day, 50 + bc) < 0.08) this.review(bi, this.population.citizens[c]!.id, stars, text);
+    if (outcome === 5) return;
+    const delta = outcome === 1 ? -15 : outcome === 2 ? -5 : outcome === 3 ? -18 : b.priceIndex >= 1.5 ? -12 : -4;
+    const recorded = review < 0.055 && this.customerVisitThread(b, sku, outcome, 0, citizen.name, citizen.id, undefined, this.population.households[hh]!.address);
+    this.touch(c, bi, delta, !recorded);
   }
 
   private partyVisit(pi: number, bi: number, kindCode: number): void {
@@ -1136,22 +1223,22 @@ export class JosephTownKernel {
     const econ = this.econ[bi]!;
     const kind = TOURIST_KINDS[kindCode]!;
     const sizeFactor = kind === "dining" || kind === "outdoor" ? p.size / 2.4 : 1;
-    const ticket = this.ticketFor(bi, econ.touristTicket) * sizeFactor;
-    const units = econ.ticket > 0 ? Math.max(1, (econ.touristTicket * sizeFactor) / econ.ticket) : 1;
-    const u = this.streams.choice.u(pi + 100_000 * (p.arrivedDay % 1000), this.ctx.day, kindCode * 1440 + this.state.minute);
-    const [outcome] = this.serve(bi, ticket, units, u);
-    if (this.streams.reviews.u(pi, this.ctx.day, 70 + kindCode) < 0.07) {
-      const b = this.state.businesses[bi]!;
-      const [stars, text] =
-        outcome === 0 ? (b.priceIndex <= 1.1 ? [5, "Loved it, a Joseph highlight."] : [4, "Great spot, pricey."]) : outcome === 1 ? [1, "Closed when the sign said open."] : outcome === 2 ? [3, "Long wait."] : outcome === 3 ? [2, "Sold out."] : [2, "Overpriced."];
-      this.review(bi, "visitor", stars, text);
+    const scale = econ.touristTicket * sizeFactor / (econ.ticket || econ.touristTicket);
+    const units = money(Math.max(1, scale));
+    const key = pi + 100_000 * (p.arrivedDay % 1000);
+    const u = this.streams.choice.u(key, this.ctx.day, kindCode * 1440 + this.state.minute);
+    const [outcome, amount, sku] = this.serve(bi, this.ctx.cpi[econ.cpi] * scale, units, u, this.streams.catalog.u(key, this.ctx.day, bi), p.id);
+    if (this.streams.reviews.u(pi, this.ctx.day, 70 + kindCode) < 0.045) {
+      const visitor = Number(p.id.slice(2));
+      const rng = this.streams.customers;
+      this.customerVisitThread(this.state.businesses[bi]!, sku, outcome, amount, visitorName(rng.u(visitor, 0), rng.u(visitor, 1)), undefined, p.id);
     }
   }
 
   private regionalVisit(k: number, bi: number): void {
     const econ = this.econ[bi]!;
     const u = this.streams.choice.u(500_000 + k, this.ctx.day, bi);
-    this.serve(bi, this.ticketFor(bi, econ.ticket || econ.touristTicket), 1, u);
+    this.serve(bi, this.ctx.cpi[econ.cpi], 1, u, this.streams.catalog.u(500_000 + k, this.ctx.day, bi));
   }
 
   private checkIn(pi: number): void {
@@ -1163,13 +1250,24 @@ export class JosephTownKernel {
     let total = 0;
     const weights = candidates.map((bi) => {
       const b = this.state.businesses[bi]!;
-      const rooms = b.equipment === "broken" && this.ctx.weather.minF < 25 ? Math.floor(b.rooms / 2) : b.rooms;
+      const limit = b.equipment === "broken" && this.ctx.weather.minF < 25 ? Math.floor(b.rooms / 2) : b.rooms;
+      let rooms = limit;
+      for (const r of b.roomReservations) if (r.day > this.ctx.day && r.day < this.ctx.day + nights) rooms = Math.min(rooms, limit - r.units);
       const ok = b.status === "active" && b.roomsBooked < rooms && (this.econ[bi]!.touristWeight > 0) && (b.category !== "rv_park" || this.isPostedOpen(bi, 720));
-      const w = ok ? this.econ[bi]!.touristWeight * (0.5 + b.reputation / 100) * Math.pow(b.priceIndex, -1.5) : 0;
+      const w = ok ? this.econ[bi]!.touristWeight * (0.5 + b.reputation / 100) * this.referralFactor(b.customerConfidence) * Math.pow(b.priceIndex, -1.5) : 0;
       total += w;
       return w;
     });
-    if (total <= 0) return; // No room in town tonight: they stay at Wallowa Lake.
+    if (total <= 0) {
+      const bi = candidates.find((i) => this.state.businesses[i]!.status === "active" && this.isPostedOpen(i, 720));
+      if (bi !== undefined && this.streams.customers.u(pi, this.ctx.day, 30) < 0.12) {
+        const b = this.state.businesses[bi]!;
+        const rng = this.streams.customers;
+        const key = Number(p.id.slice(2));
+        this.customerVisitThread(b, b.skus[0]!, 2, 0, visitorName(rng.u(key, 0), rng.u(key, 1)), undefined, p.id);
+      }
+      return; // They stay at Wallowa Lake.
+    }
     let x = u * total;
     let chosen = -1;
     for (let k = 0; k < candidates.length; k++) {
@@ -1188,17 +1286,25 @@ export class JosephTownKernel {
       b.today.stockoutUnits += nights;
       return;
     }
-    const room = money(this.ticketFor(chosen, econ.touristTicket) * b.priceIndex * nights);
+    const sku = this.pickSku(b, this.streams.catalog.u(pi, this.ctx.day, chosen), "room_night");
+    const voucher = b.customerVouchers.findIndex((v) => v.customerId === p.id);
+    if (voucher >= 0) b.customerVouchers.splice(voucher, 1);
+    const room = money(this.effectiveSkuPrice(sku) * this.ctx.cpi[econ.cpi] * nights * (voucher >= 0 ? 0.92 : 1));
     const tax = money(room * this.pack.economics.lodgingTaxRate);
-    if (econ.stocked) b.inventory = money(b.inventory - nights);
+    if (econ.stocked) takeMixedStock(b, nights);
+    sku.soldToday += nights;
     b.today.units += nights;
     this.earn(b, room);
     b.cash = money(b.cash + tax);
     b.lodgingTaxAccrued = money(b.lodgingTaxAccrued + tax);
     b.roomsBooked++;
+    this.syncRoomStock(b);
     b.today.sales++;
     b.today.revenue = money(b.today.revenue + room);
     p.lodging = chosen;
+    const key = Number(p.id.slice(2));
+    const rng = this.streams.customers;
+    if (rng.u(key, this.ctx.day, 70) < 0.06) this.customerVisitThread(b, sku, 0, room, visitorName(rng.u(key, 0), rng.u(key, 1)), undefined, p.id);
   }
 
   // ------------------------------------------------------------------ affinity & word of mouth
@@ -1262,6 +1368,131 @@ export class JosephTownKernel {
     b.reviews.push({ day: this.ctx.day, author, stars, text });
     if (b.reviews.length > REVIEW_LIMIT) b.reviews.shift();
     b.reputation = money(clamp(b.reputation + (stars * 20 - b.reputation) * 0.06, 0, 100));
+  }
+
+
+  private customerVisitThread(b: TownBusinessState, sku: TownSkuState, outcome: number, amount: number, name: string, citizenId?: string, partyId?: string, address?: string): boolean {
+    if (b.status !== "active") return false;
+    const day = this.ctx.day;
+    const publicReview = outcome === 0 || outcome === 1 || this.streams.customers.u(b.idx, day, this.state.minute) < 0.18;
+    const { thread, experience, stars } = visitThreadDetails(b, sku, outcome, amount, name, this.state.minute, day, publicReview, address);
+    if (publicReview) {
+      this.review(b.idx, citizenId ?? name, stars, experience);
+      if (stars >= 4) b.customerConfidence = money(Math.min(100, b.customerConfidence + 0.18));
+    }
+    const id = this.allocId("customer");
+    if (!addCustomerThread(b, { ...thread, id, status: "open", customerName: name, ...(citizenId ? { citizenId } : {}), ...(partyId ? { partyId } : {}) })) return false;
+    this.notify(b.idx, "customer_thread", `${name} sent a ${thread.kind} about ${sku.label}.`, undefined, id);
+    return true;
+  }
+
+  private drawCustomerInquiry(b: TownBusinessState): void {
+    const ctx = this.ctx;
+    if (b.status !== "active" || this.bizOpenRanges[b.idx]!.length === 0) return;
+    const rng = this.streams.customers;
+    if (rng.u(ctx.day, b.idx, 21) >= (ctx.event ? 0.085 : 0.035)) return;
+    const sku = b.rooms > 0 ? this.pickSku(b, rng.u(ctx.day, b.idx, 22), "room_night")
+      : b.skus.find((s) => s.sku === "baked_pastry") ?? this.pickSku(b, rng.u(ctx.day, b.idx, 22), this.econ[b.idx]!.stocked ? "stock" : "appointment");
+    const { group, units, amount, requestedDay, detail } = inquiryDetails(b, sku, ctx.day, ctx.event, rng.u(ctx.day, b.idx, 23));
+    const liaison = this.adultResidents[rng.int(this.adultResidents.length, ctx.day, b.idx, 24)]!;
+    const thread: TownCustomerThread = {
+      id: this.allocId("customer"), kind: "custom_inquiry", status: "open",
+      customerName: `${liaison.name} · ${group}`, citizenId: liaison.id, createdDay: ctx.day, expiresDay: requestedDay,
+      message: `Could we book ${units} × ${sku.label.toLowerCase()}${detail}? We need them on ${addDays(ctx.date, requestedDay - ctx.day)} and can budget $${amount.toFixed(2)} with a group rate.`,
+      sku: sku.sku, maxRefund: 0, inquiry: { units, amount, requestedDay },
+    };
+    if (addCustomerThread(b, thread)) this.notify(b.idx, "customer_thread", `${group} is asking about ${units} × ${sku.label}.`, undefined, thread.id);
+  }
+
+  private expireCustomerThreads(b: TownBusinessState): void {
+    for (const t of b.customerThreads) {
+      if (t.status !== "open" || this.ctx.day < t.expiresDay) continue;
+      t.status = "expired";
+      b.stats.customerThreadsExpired++;
+      if (t.kind === "review" && (t.stars ?? 5) >= 4) continue;
+      if (b.status === "closed") continue;
+      b.reputation = money(Math.max(0, b.reputation - 0.35));
+      b.customerConfidence = money(Math.max(0, b.customerConfidence - (t.kind === "custom_inquiry" ? 0.55 : 1.65)));
+      const c = t.citizenId && this.population.citizens.find((x) => x.id === t.citizenId);
+      if (c) this.touch(c.idx, b.idx, -3, true);
+    }
+  }
+
+  private replyCustomerThread(b: TownBusinessState, action: Extract<TownAction, { type: "reply_customer_thread" }>): TownActionResult {
+    const no = (reason: string): TownActionResult => ({ accepted: false, reason });
+    const t = b.customerThreads.find((thread) => thread.id === action.threadId);
+    if (!t || t.status !== "open" || this.ctx.day >= t.expiresDay) return no("No open customer thread with that id.");
+    const message = cleanTownText(action.message, 500);
+    if (!message) return no("A reply needs 1–500 characters of text.");
+    const resolution = action.resolution;
+    const isInquiry = t.kind === "custom_inquiry";
+    if (isInquiry ? resolution !== "accept_inquiry" && resolution !== "decline" : resolution !== "apologize" && resolution !== "refund" && resolution !== "voucher") return no("That resolution is unavailable for this thread.");
+    if (resolution !== "refund" && action.refundAmount !== undefined) return no("refundAmount requires the refund resolution.");
+    let refund: number | undefined;
+    let createdId: string | undefined;
+    const c = t.citizenId && this.population.citizens.find((x) => x.id === t.citizenId);
+    if (resolution === "refund") {
+      if (t.maxRefund < 0.01 || (t.kind === "review" && (t.stars ?? 0) >= 4)) return no("This thread is ineligible for a refund.");
+      const amount = action.refundAmount ?? NaN;
+      if (!Number.isFinite(amount) || amount < 0.01 || amount > t.maxRefund || money(amount) > b.cash) return no(`Refund must be $0.01–$${money(Math.max(0, Math.min(t.maxRefund, b.cash))).toFixed(2)}.`);
+      refund = money(amount);
+      this.spend(b, refund, "other");
+      if (c) this.creditHousehold(c.idx, refund);
+      else {
+        const party = this.state.parties.find((p) => p.id === t.partyId);
+        if (party) party.wallet = money(party.wallet + refund);
+      }
+    }
+    if (resolution === "voucher") {
+      const id = t.citizenId ?? t.partyId;
+      if (id) {
+        b.customerVouchers = b.customerVouchers.filter((v) => v.customerId !== id);
+        if (b.customerVouchers.length >= 30) b.customerVouchers.shift();
+        b.customerVouchers.push({ customerId: id, expiresDay: this.ctx.day + 30 });
+      }
+    }
+    if (resolution === "accept_inquiry") {
+      const sku = b.skus.find((s) => s.sku === t.sku);
+      const inquiry = t.inquiry;
+      if (!sku || !inquiry || b.status !== "active") return no("The business cannot take this booking.");
+      const { units, requestedDay, amount } = inquiry;
+      if (sku.kind === "room_night") {
+        const booked = b.roomReservations.find((r) => r.day === requestedDay);
+        const staying = this.state.parties.filter((p) => p.lodging === b.idx && p.departMinute < 0 && this.ctx.day + p.nightsLeft >= requestedDay).length;
+        if ((booked?.units ?? 0) + staying + units > b.rooms) return no("There is not enough room-night capacity.");
+        if (booked) booked.units += units;
+        else b.roomReservations.push({ day: requestedDay, units });
+      } else if (sku.kind === "appointment") {
+        const booked = b.appointmentReservations.find((r) => r.sku === sku.sku && r.day === requestedDay);
+        if ((booked?.units ?? 0) + units > sku.maxStock) return no("There is not enough appointment capacity.");
+        if (booked) booked.units += units;
+        else b.appointmentReservations.push({ sku: sku.sku, day: requestedDay, units });
+      } else {
+        if (sku.stock < units) return no("There isn't enough stock for this inquiry.");
+        takeStock(b, sku, units);
+      }
+      this.checkEscalation(b.idx, "contract", amount);
+      createdId = this.bookReceivable(b, t.id, t.customerName, amount, "on_time");
+    }
+    const recovery = refund !== undefined ? Math.round(12 * refund / t.maxRefund) : resolution === "voucher" ? 8 : resolution === "apologize" ? 4 : 0;
+    if (recovery) {
+      if (c) this.touch(c.idx, b.idx, recovery, false);
+      b.reputation = money(Math.min(100, b.reputation + recovery * 0.08));
+      b.customerConfidence = money(Math.min(100, b.customerConfidence + recovery * 0.16));
+    }
+    t.status = "resolved";
+    t.reply = { resolution, message, day: this.ctx.day, ...(refund !== undefined ? { refundAmount: refund } : {}) };
+    b.stats.customerThreadsResolved++;
+    if (t.kind === "custom_inquiry") b.customerConfidence = money(Math.min(100, b.customerConfidence + 0.5));
+    return { accepted: true, ...(createdId ? { createdId } : {}), detail: { threadId: t.id, resolution, ...(refund !== undefined ? { refundAmount: refund } : {}) } };
+  }
+
+  private bookReceivable(b: TownBusinessState, contractId: string, debtor: string, amount: number, behavior: "on_time" | "late" | "default"): string {
+    const id = this.allocId("ar");
+    this.state.receivables.push({ id, businessId: b.id, contractId, debtor, amount, issuedMinute: this.now, dueMinute: this.now + TOWN_RULES.receivableNetDays * TOWN_DAY_MINUTES, status: "open", nudges: 0, behavior });
+    b.stats.receivablesIssued++;
+    b.stats.receivablesAmount = money(b.stats.receivablesAmount + amount);
+    return id;
   }
 
   // ------------------------------------------------------------------ notices & interrupts
@@ -1550,10 +1781,11 @@ export class JosephTownKernel {
     const ctx = this.ctx;
     const st = this.streams.contracts;
     this.state.businesses.forEach((b, bi) => {
+      this.drawCustomerInquiry(b);
       const profile = this.econ[bi]!.contract;
       if (!profile || b.status !== "active" || this.bizOpenRanges[bi]!.length === 0) return;
       if (profile.months && !profile.months.includes(ctx.month)) return;
-      if (st.u(ctx.day, bi, 1) >= profile.chancePerDay) return;
+      if (st.u(ctx.day, bi, 1) >= profile.chancePerDay * (0.4 + 0.6 * this.referralFactor(b.customerConfidence))) return;
       const amount = money((profile.minAmount + st.u(ctx.day, bi, 2) * (profile.maxAmount - profile.minAmount)) * ctx.cpi.materials);
       const econ = this.econ[bi]!;
       const units = econ.stocked ? Math.ceil(amount / Math.max(1, econ.ticket || econ.touristTicket) * 0.6) : 0;
@@ -1600,8 +1832,10 @@ export class JosephTownKernel {
         const delivered = short ? Math.max(1, Math.min(order.units - 1, Math.floor(order.units * (0.6 + 0.3 * this.streams.shortShip.u(ctx.day, bi, 9))))) : order.units;
         order.status = "delivered";
         order.deliveredUnits = delivered;
-        b.inventory = money(b.inventory + delivered);
-        b.receipts.push({ orderId: order.id, orderedUnits: order.units, deliveredUnits: delivered, unitCost: order.unitCost, day: ctx.day, invoiced: true });
+        const sku = order.sku ? b.skus.find((s) => s.sku === order.sku) : undefined;
+        if (sku) addStock(b, sku, delivered, ctx.day);
+        else addMixedStock(b, delivered, ctx.day);
+        b.receipts.push({ orderId: order.id, ...(order.sku ? { sku: order.sku } : {}), orderedUnits: order.units, deliveredUnits: delivered, unitCost: order.unitCost, day: ctx.day, invoiced: true });
         const total = money(order.units * order.unitCost);
         this.notify(bi, short ? "short_shipment" : "truck_delivered", short ? `Truck from ${econ.wholesaler} short-shipped ${order.id}: ${delivered} of ${order.units} units arrived.` : `Truck from ${econ.wholesaler} delivered ${order.id}: ${delivered} units.`, short ? "short_shipment" : undefined, order.id);
         this.issueBill(bi, "wholesale_invoice", econ.wholesaler, total, TOWN_RULES.netWholesaleDays, wholesaleMemo(order.units, order.unitCost, order.id), { refOrderId: order.id });
@@ -1654,6 +1888,225 @@ export class JosephTownKernel {
   }
 
   /** Hours of today's shift worked before `minute`. */
+
+  private creditHousehold(citizen: number, amount: number, wages = false): void {
+    const h = this.population.citizens[citizen]!.householdIdx;
+    const s = this.state;
+    s.householdCash[h] = money(s.householdCash[h]! + amount);
+    if (wages) s.householdWeekIncome[h] = money(s.householdWeekIncome[h]! + amount);
+  }
+
+  private staffOutput(e: TownEmployee, overtime: boolean): number {
+    const skillFactor = 1 + (e.skill - 1.05) * 0.32;
+    return skillFactor * (e.morale < 55 ? 0.9 : 1) * (overtime ? 1.35 : 1);
+  }
+
+  private postHr(b: TownBusinessState, e: TownEmployee, kind: TownHrRequest["kind"], days: number, message: string): boolean {
+    const c = this.population.citizens[e.citizen];
+    if (!c || b.hrRequests.some((r) => r.citizenId === c.id && r.kind === kind && r.status === "open")) return false;
+    const request: TownHrRequest = { id: this.allocId("hr"), citizenId: c.id, kind, status: "open", day: this.ctx.day, expiresDay: this.ctx.day + days, message };
+    if (!addHrRequest(b, request)) return false;
+    this.notify(b.idx, "hr_request", message, undefined, request.id);
+    return true;
+  }
+
+  private callsOut(b: TownBusinessState, e: TownEmployee): boolean {
+    const ctx = this.ctx;
+    if (e.sickUntilDay > ctx.day) return true;
+    if (e.owner || e.citizen < 0) return false;
+    const winter = ctx.month <= 2 || ctx.month === 12 || ctx.weather.minF <= 19;
+    const rng = this.streams.hr;
+    if (rng.u(e.citizen, ctx.day, 10) >= (winter ? 0.012 : 0.003)) return false;
+    const days = winter && rng.u(e.citizen, ctx.day, 11) < 0.35 ? 2 : 1;
+    e.sickUntilDay = ctx.day + days;
+    this.postHr(b, e, "sick_callout", days, `${e.name} called out sick for ${days === 1 ? "today's shift" : "two days"}. Please arrange shift coverage.`);
+    return true;
+  }
+
+  private startStaffDay(b: TownBusinessState): void {
+    const day = this.ctx.day;
+    for (const r of b.hrRequests) {
+      if (r.status !== "open" || r.expiresDay > day) continue;
+      r.status = r.kind === "sick_callout" ? "resolved" : "expired";
+      const e = b.employees.find((member) => this.population.citizens[member.citizen]?.id === r.citizenId);
+      if (!e || b.status !== "active") continue;
+      if (r.kind === "raise_request") changeMorale(e, -8);
+      if (r.kind === "resignation_risk" && (e.morale < 30 || b.missedPayrollStreak > 0)) this.releaseEmployee(b, e, "resigned after missed pay or low morale", true);
+    }
+    if (b.status !== "active") return;
+    const ctx = this.ctx;
+    const annualReview = ctx.day > 0 && ctx.date.endsWith("-01") && ctx.minWage > minWageOnDate(this.pack.economics, addDays(ctx.date, -1));
+    const profitable = b.month.net > 8_000 && b.month.net > b.month.payroll * 0.8;
+    const target = Math.max(ctx.minWage + 0.75, this.pack.economics.wagesByCategory[b.category]);
+    for (const e of b.employees) {
+      if (e.citizen < 0 || e.owner) continue;
+      if (e.morale < 30 || b.missedPayrollStreak > 0) {
+        this.postHr(b, e, "resignation_risk", 3, `${e.name} is considering leaving unless their pay or working conditions improve.`);
+      }
+      const hasReason = (annualReview && e.hourlyWage < ctx.minWage + 1.5) || e.morale < 55 || (profitable && e.hourlyWage < target);
+      if (hasReason && day - e.lastRaiseRequestDay >= 90 && this.postHr(b, e, "raise_request", 5, `${e.name} is asking to discuss their hourly wage of $${this.staffWage(e).toFixed(2)}.`)) e.lastRaiseRequestDay = day;
+    }
+  }
+
+  staffShift(e: TownEmployee) {
+    const shift = this.empShift.get(e);
+    if (!shift) return null;
+    return { startMinute: shift[0], endMinute: shift[1], overtime: this.overtimeShifts.has(e) };
+  }
+
+  private staffWage(e: TownEmployee): number {
+    return Math.max(e.hourlyWage, this.ctx.minWage + (e.owner ? 0 : 0.25));
+  }
+
+  private staffPay(e: TownEmployee): number {
+    return (e.hoursThisWeek + e.overtimeHoursThisWeek * 1.5) * this.staffWage(e);
+  }
+
+  private hireResident(b: TownBusinessState, c: TownPopulation["citizens"][number]): void {
+    this.state.employer[c.idx] = b.id;
+    this.state.layoffDay[c.idx] = -1;
+    const e: TownEmployee = {
+      citizen: c.idx, name: c.name, profession: this.staffRole(b.category), owner: false,
+      hourlyWage: Math.max(this.pack.economics.wagesByCategory[b.category], this.ctx.minWage + 0.5),
+      hoursThisWeek: 0, sinceDay: this.ctx.day, ...initialHr(this.streams.hr.u(c.idx, b.idx)),
+    };
+    b.employees.push(e);
+    this.notify(b.idx, "hr_request", `${e.name} joined the team as ${e.profession}.`);
+  }
+
+  private staffRole(category: TownBusinessState["category"]): string {
+    if (category === "health_clinic") return "Front office clerk";
+    if (category === "real_estate") return "Office assistant";
+    if (category === "cafe") return "Barista";
+    if (category === "lodging" || category === "rv_park") return "Guest services";
+    if (category === "restaurant" || category === "brewpub") return "Counter staff";
+    return "Store associate";
+  }
+
+  private detachEmployee(b: TownBusinessState, e: TownEmployee): void {
+    const end = this.state.minute;
+    const shift = this.empShift.get(e);
+    if (shift && end < shift[1]) {
+      const byHour = this.bizStaffByHour[b.idx]!;
+      const output = this.staffOutputToday.get(e) ?? 0;
+      for (let h = Math.max(Math.floor(end / 60), Math.floor(shift[0] / 60)); h < Math.ceil(shift[1] / 60) && h < 24; h++) byHour[h] = Math.max(0, byHour[h]! - output);
+    }
+    this.empShift.delete(e);
+    this.empHours.delete(e);
+    this.staffOutputToday.delete(e);
+    this.overtimeShifts.delete(e);
+    if (e.citizen >= 0) {
+      this.state.employer[e.citizen] = `laid_off:${b.id}`;
+      this.state.layoffDay[e.citizen] = this.ctx.day;
+      this.citizenShift.fill(-1, e.citizen * 2, e.citizen * 2 + 2);
+      const id = this.population.citizens[e.citizen]!.id;
+      for (const r of b.hrRequests) if (r.citizenId === id && r.status === "open") r.status = "expired";
+    }
+  }
+
+  private releaseEmployee(b: TownBusinessState, e: TownEmployee, reason: string, voluntary: boolean): void {
+    this.accrueHoursTo(b, this.state.minute);
+    const pay = money(Math.min(Math.max(0, b.cash), this.staffPay(e)));
+    if (pay > 0) {
+      if (e.citizen >= 0) this.creditHousehold(e.citizen, pay, true);
+      this.spend(b, pay, "payroll");
+      b.payrollThisMonth = money(b.payrollThisMonth + pay);
+    }
+    this.detachEmployee(b, e);
+    b.employees.splice(b.employees.indexOf(e), 1);
+    if (voluntary) b.stats.resignations++;
+    else b.stats.layoffs++;
+    this.notify(b.idx, "layoff", `${e.name} left the team (${reason}).`);
+  }
+
+  private seeksWork(c: TownPopulation["citizens"][number]): boolean {
+    return c.role !== "student" && eligibleApplicant(c, null) && this.streams.hr.u(c.idx, 97) < 0.25;
+  }
+
+  localApplicants(businessId: string) {
+    const b = this.business(businessId);
+    if (!b || b.status !== "active") return [];
+    const list = [];
+    for (const c of this.population.citizens) {
+      if (!eligibleApplicant(c, this.state.employer[c.idx])) continue;
+      if (!this.state.employer[c.idx] && !this.seeksWork(c)) continue;
+      list.push({ citizenId: c.id, name: c.name, role: c.profession ?? this.staffRole(b.category), availability: this.state.employer[c.idx] ? "unemployed" : "available" });
+      if (list.length >= 5) break;
+    }
+    return list;
+  }
+
+  private manageStaff(b: TownBusinessState, action: Extract<TownAction, { type: "manage_staff" }>): TownActionResult {
+    const no = (reason: string): TownActionResult => ({ accepted: false, reason });
+    if (b.status !== "active") return no("Staff changes require an active business.");
+    const { citizenId, requestId, amount, days } = action;
+    const c = this.population.citizens.find((person) => person.id === citizenId);
+    if (!c) return no("Unknown Joseph resident.");
+    const request = requestId === undefined ? undefined : b.hrRequests.find((r) => r.id === requestId && r.status === "open");
+    if (requestId !== undefined && !request) return no("Unknown open HR request for this business.");
+    if (request) {
+      const coveringCallout = action.action === "schedule_overtime" && request.kind === "sick_callout" && request.citizenId !== citizenId;
+      const resolvingPay = request.citizenId === citizenId && ((action.action === "give_raise" && request.kind === "raise_request") || ((action.action === "give_raise" || action.action === "give_bonus") && request.kind === "resignation_risk"));
+      if (!coveringCallout && !resolvingPay) return no("This action does not address that HR request.");
+    }
+    if (amount !== undefined && action.action !== "give_raise" && action.action !== "give_bonus") return no("amount applies to a raise or bonus.");
+    if (days !== undefined && action.action !== "schedule_overtime") return no("days applies to overtime.");
+    if (action.action === "hire_resident") {
+      if (request || !eligibleApplicant(c, this.state.employer[c.idx]) || (!this.state.employer[c.idx] && !this.seeksWork(c))) return no("That resident is unavailable for hire.");
+      if (b.employees.length >= Math.min(36, this.statics[b.idx]!.typicalStaff + 5)) return no("The permanent roster is full.");
+      this.hireResident(b, c);
+      return { accepted: true, detail: { citizenId } };
+    }
+    const e = b.employees.find((member) => member.citizen === c.idx);
+    if (!e || e.owner) return no("Select a non-owner resident on your own roster.");
+    if (request && ((action.action === "give_raise" && request.kind === "sick_callout") || (action.action === "give_bonus" && request.kind !== "resignation_risk") || (action.action === "schedule_overtime" && request.kind !== "sick_callout") || action.action === "layoff")) return no("That HR action cannot resolve this request.");
+    switch (action.action) {
+      case "give_raise": {
+        if (amount === undefined || !Number.isFinite(amount) || amount < 0.5 || amount > 10) return no("Raise must be $0.50–$10.00 per hour.");
+        e.hourlyWage = money(this.staffWage(e) + amount);
+        changeMorale(e, 20);
+        for (const r of b.hrRequests) if (r.citizenId === citizenId && r.status === "open" && r.kind === "raise_request") r.status = "resolved";
+        break;
+      }
+      case "give_bonus": {
+        if (amount === undefined || !Number.isFinite(amount) || amount < 0.01 || money(amount) > b.cash) return no("Bonus must be at least $0.01 and within cash on hand.");
+        const bonus = money(amount);
+        if (request && bonus < 25) return no("A bonus must be at least $25 to resolve a resignation risk.");
+        this.checkEscalation(b.idx, "staffing", bonus);
+        this.spend(b, bonus, "payroll");
+        b.payrollThisMonth = money(b.payrollThisMonth + bonus);
+        this.creditHousehold(c.idx, bonus, true);
+        changeMorale(e, Math.round(18 * Math.min(1, bonus / 100)));
+        break;
+      }
+      case "schedule_overtime": {
+        if (days === undefined || !Number.isInteger(days) || days < 1 || days > 7 || e.overtimeDaysLeft + days > 7) return no("Schedule 1–7 overtime days, with at most 7 queued.");
+        const shift = this.empShift.get(e);
+        const canWorkToday = shift && this.state.minute < shift[1] && e.sickUntilDay <= this.ctx.day;
+        if (request && !canWorkToday) return no("Choose a staff member with time left in today's shift to cover the call-out.");
+        e.overtimeDaysLeft += days;
+        if (canWorkToday && !this.overtimeShifts.has(e)) {
+          // Settle the regular hours before adding overtime pay and capacity to the remaining shift.
+          this.accrueHoursTo(b, this.state.minute);
+          this.overtimeShifts.add(e);
+          const byHour = this.bizStaffByHour[b.idx]!;
+          const current = this.staffOutputToday.get(e) ?? 0;
+          this.staffOutputToday.set(e, current * 1.35);
+          for (let h = Math.floor(Math.max(this.state.minute, shift[0]) / 60); h < Math.ceil(shift[1] / 60) && h < 24; h++) byHour[h]! += current * 0.35;
+        }
+        break;
+      }
+      case "layoff":
+        this.releaseEmployee(b, e, "staffing reduction", false);
+        for (const member of b.employees) changeMorale(member, -8);
+        break;
+      default:
+        return no("Unknown staff action.");
+    }
+    if (request) request.status = "resolved";
+    return { accepted: true, detail: { citizenId, hourlyWage: this.staffWage(e), morale: e.morale, overtimeDaysLeft: e.overtimeDaysLeft } };
+  }
+
   private hoursWorkedBefore(e: object, minute: number): number {
     const shift = this.empShift.get(e);
     if (!shift) return 0;
@@ -1670,6 +2123,7 @@ export class JosephTownKernel {
       const h = this.hoursWorkedBefore(e, minute);
       if (h <= 0) continue;
       e.hoursThisWeek = money(e.hoursThisWeek + h);
+      if (this.overtimeShifts.has(e)) e.overtimeHoursThisWeek = money(e.overtimeHoursThisWeek + h * 0.35);
       const total = this.empHours.get(e) ?? 0;
       const [start, end] = this.empShift.get(e)!;
       this.empHours.set(e, money(Math.max(0, total - h)));
@@ -1691,14 +2145,16 @@ export class JosephTownKernel {
       // Friday's shift counts up to the 17:00 cutoff; the rest of it rolls into next week.
       this.accrueHoursTo(b, this.state.minute);
       let due = 0;
-      for (const e of b.employees) due += e.hoursThisWeek * Math.max(e.hourlyWage, ctx.minWage + (e.owner ? 0 : 0.25));
+      for (const e of b.employees) due += this.staffPay(e);
       due = money(due);
       if (due <= 0) return;
       const ratio = b.cash >= due ? 1 : Math.max(0, b.cash) / due;
       for (const e of b.employees) {
-        const pay = money(e.hoursThisWeek * Math.max(e.hourlyWage, ctx.minWage + (e.owner ? 0 : 0.25)) * ratio);
+        const pay = money(this.staffPay(e) * ratio);
         if (e.citizen >= 0 && pay > 0) credit(e.citizen, pay);
         e.hoursThisWeek = 0;
+        e.overtimeHoursThisWeek = 0;
+        if (ratio < 1 && !e.owner) changeMorale(e, -22);
       }
       const paid = money(due * ratio);
       this.spend(b, paid, "payroll");
@@ -1745,18 +2201,13 @@ export class JosephTownKernel {
 
   private layOff(bi: number, count: number, reason: string): void {
     const b = this.state.businesses[bi]!;
-    const s = this.state;
     // Most recent hires first; the owner stays.
     const order = b.employees.map((e, k) => ({ e, k })).filter((x) => !x.e.owner).sort((x, y) => y.e.sinceDay - x.e.sinceDay || y.k - x.k);
     const cut = new Set(order.slice(0, count).map((x) => x.e));
     if (cut.size === 0) return;
-    for (const e of cut) {
-      if (e.citizen >= 0) {
-        s.employer[e.citizen] = `laid_off:${b.id}`;
-        s.layoffDay[e.citizen] = this.ctx.day;
-      }
-    }
+    for (const e of cut) this.detachEmployee(b, e);
     b.employees = b.employees.filter((e) => !cut.has(e));
+    for (const e of b.employees) changeMorale(e, -8);
     b.stats.layoffs += cut.size;
     this.notify(bi, "layoff", `Laid off ${cut.size} staff (${reason}).`);
   }
@@ -1766,12 +2217,11 @@ export class JosephTownKernel {
     const s = this.state;
     // Final paychecks: hours worked this week (and today so far), from whatever cash is left.
     this.accrueHoursTo(b, this.state.minute);
-    const wage = (e: TownBusinessState["employees"][number]) => Math.max(e.hourlyWage, this.ctx.minWage + (e.owner ? 0 : 0.25));
-    const owed = money(b.employees.reduce((x, e) => x + e.hoursThisWeek * wage(e), 0));
+    const owed = money(b.employees.reduce((x, e) => x + this.staffPay(e), 0));
     if (owed > 0) {
       const ratio = b.cash >= owed ? 1 : Math.max(0, b.cash) / owed;
       for (const e of b.employees) {
-        const pay = money(e.hoursThisWeek * wage(e) * ratio);
+        const pay = money(this.staffPay(e) * ratio);
         if (e.citizen >= 0 && pay > 0) {
           const h = this.population.citizens[e.citizen]!.householdIdx;
           s.householdCash[h] = money(s.householdCash[h]! + pay);
@@ -1816,14 +2266,33 @@ export class JosephTownKernel {
     const ctx = this.ctx;
     s.businesses.forEach((b, bi) => {
       // Hours worked today accrue toward Friday payroll.
-      if (b.status === "active") for (const e of b.employees) e.hoursThisWeek = money(e.hoursThisWeek + (this.empHours.get(e) ?? 0));
+      if (b.status === "active") for (const e of b.employees) {
+        const hours = this.empHours.get(e) ?? 0;
+        e.hoursThisWeek = money(e.hoursThisWeek + hours);
+        if (this.overtimeShifts.has(e)) {
+          e.overtimeHoursThisWeek = money(e.overtimeHoursThisWeek + hours * 0.35);
+          e.overtimeDaysLeft--;
+          changeMorale(e, -4);
+        }
+      }
       if (b.tempStaff > 0 && b.status === "active") b.stats.tempStaffDays += b.tempStaff;
-      // Spoilage.
-      const econ = this.econ[bi]!;
-      if (econ.perishableDailyRate > 0 && b.inventory > 0) {
-        const spoiled = money(b.inventory * econ.perishableDailyRate);
-        b.inventory = money(b.inventory - spoiled);
-        b.stats.spoiledUnits = money(b.stats.spoiledUnits + spoiled);
+      if (b.status !== "closed") {
+        let loss = 0;
+        const spoiledItems: string[] = [];
+        for (const sku of b.skus) {
+          const spoiled = spoilStock(b, sku, ctx.day);
+          if (spoiled > 0) spoiledItems.push(sku.label);
+          loss += spoiled;
+        }
+        for (const supply of b.localSupplyStock) {
+          if (supply.spoilageDays !== null && ctx.day - supply.day >= supply.spoilageDays) {
+            loss += supply.stock;
+            supply.stock = 0;
+          }
+        }
+        if (b.localSupplyStock.length) b.localSupplyStock = b.localSupplyStock.filter((item) => item.stock > 0);
+        b.stats.spoiledUnits = money(b.stats.spoiledUnits + loss);
+        if (loss >= 1) this.notify(bi, "spoilage", `Spoiled ${money(loss)} unsold units of ${spoiledItems.join(", ") || "local supplies"}. Consider a smaller order or a promotion.`);
       }
       b.dailyUnits.push(b.today.units);
       if (b.dailyUnits.length > 14) b.dailyUnits.shift();
@@ -1874,10 +2343,8 @@ export class JosephTownKernel {
       if (b.status !== "active" || pool.length === 0) return;
       const st = this.statics[bi]!;
       if (b.employees.length >= st.typicalStaff || this.runwayDays(bi) < 45) return;
-      const c = pool.shift()!;
-      s.employer[c.idx] = b.id;
-      s.layoffDay[c.idx] = -1;
-      b.employees.push({ citizen: c.idx, name: c.name, profession: "Staff", hourlyWage: Math.max(this.pack.economics.wagesByCategory[st.category], this.ctx.minWage + 0.5), owner: false, hoursThisWeek: 0, sinceDay: this.ctx.day });
+      const applicant = pool.findIndex((c) => s.employer[c.idx] !== `laid_off:${b.id}` || this.ctx.day - s.layoffDay[c.idx]! >= 14);
+      if (applicant >= 0) this.hireResident(b, pool.splice(applicant, 1)[0]!);
     });
   }
 
@@ -1925,8 +2392,11 @@ export class JosephTownKernel {
     // which counts against the business) and end_turn are no-ops, so spamming them can't grow it.
     const changed = (res.accepted && action.type !== "end_turn") || res.detail?.outcome === "denied";
     if (this.recording && changed) {
+      const recorded = action.type === "send_business_message" ? { ...action, subject: cleanTownText(action.subject, 100)!, body: cleanTownText(action.body, 600)! }
+        : action.type === "reply_customer_thread" ? { ...action, message: cleanTownText(action.message, 500)! }
+        : action;
       this.timeline.push({
-        t: "action", minute, actorId, action: structuredClone(action),
+        t: "action", minute, actorId, action: structuredClone(recorded),
         ...(byOwner ? { byOwner: true as const } : {}),
         ...(typeof opts.rationale === "string" ? { rationale: opts.rationale.slice(0, 1000) } : {}),
       });
@@ -1940,6 +2410,83 @@ export class JosephTownKernel {
     return this.execute(bi, action);
   }
 
+
+  localSupplyQuote(seller: TownBusinessState, buyer: TownBusinessState, item: TownSkuState, receive = localReceivingSku(buyer, item.sku)) {
+    const rates = this.ctx.cpi;
+    const sellerCpi = rates[this.econ[seller.idx]!.cpi];
+    const cpi = receive ? Math.max(sellerCpi, rates[this.econ[buyer.idx]!.cpi]) : sellerCpi;
+    return localUnitQuote(item, cpi, receive);
+  }
+
+  private placeLocalOrder(b: TownBusinessState, action: Extract<TownAction, { type: "place_local_order" }>): TownActionResult {
+    const no = (reason: string): TownActionResult => ({ accepted: false, reason });
+    const { sellerBusinessId, sku, units } = action;
+    const seller = this.business(sellerBusinessId);
+    if (!seller || seller.id === b.id || seller.status !== "active" || b.status !== "active") return no("Choose another active Joseph business.");
+    if (!Number.isInteger(units) || units < 1 || units > TOWN_RULES.maxOrderUnits) return no("units must be a positive whole number within the order limit.");
+    const item = seller.skus.find((s) => s.sku === sku && s.kind === "stock");
+    if (!item || availableForLocal(item) < units) return no("The supplier has insufficient surplus stock above its shelf reserve.");
+    const receive = localReceivingSku(b, sku);
+    const oldestDay = item.lots[0]?.day ?? this.ctx.day;
+    const stored = receive ? undefined : b.localSupplyStock.find((s) => s.sku === sku && s.day === oldestDay);
+    const supplierStorage = Math.max(12, Math.floor(b.inventoryMax * 0.3));
+    const inTransit = b.orders.reduce((total, o) => total + (o.status === "in_transit" ? o.units : 0), 0);
+    if (receive ? (b.inventory + inTransit + units > b.inventoryMax * 1.5 || receive.stock + units > receive.maxStock * 1.5)
+      : (b.localSupplyStock.reduce((total, s) => total + s.stock, 0) + units > supplierStorage || (!stored && b.localSupplyStock.length >= 12))) return no("There is not enough space for this order.");
+    const { unitPrice, deliveryFeePerUnit } = this.localSupplyQuote(seller, b, item, receive);
+    const total = money(units * unitPrice);
+    const deliveryFee = money(units * deliveryFeePerUnit);
+    if (total > b.cash) return no("There is not enough cash for an immediate local order.");
+    takeStock(seller, item, units);
+    if (receive) addStock(b, receive, units, oldestDay);
+    else if (stored) stored.stock += units;
+    else b.localSupplyStock.push({ sku, label: item.label, stock: units, day: oldestDay, spoilageDays: item.spoilageDays });
+    this.spend(b, total, "cogs");
+    this.earn(seller, total);
+    // The convenience premium pays for same-day delivery. A round trip incurs it on both legs.
+    this.spend(seller, deliveryFee, "other");
+    item.soldToday = money(item.soldToday + units);
+    seller.today.units = money(seller.today.units + units);
+    seller.today.revenue = money(seller.today.revenue + total);
+    this.notify(b.idx, "local_order", `${seller.name} delivered ${units} × ${item.label} for $${total.toFixed(2)}.`);
+    this.notify(seller.idx, "local_order", `${b.name} bought ${units} × ${item.label} for $${total.toFixed(2)} including $${deliveryFee.toFixed(2)} for local delivery.`);
+    return { accepted: true, detail: { sellerBusinessId, sku, units, unitPrice, total, deliveryFee, receivedSku: receive?.sku ?? sku, fulfilledDay: this.ctx.day } };
+  }
+
+  private sendBusinessMessage(b: TownBusinessState, action: Extract<TownAction, { type: "send_business_message" }>): TownActionResult {
+    const no = (reason: string): TownActionResult => ({ accepted: false, reason });
+    const to = this.business(action.toBusinessId);
+    if (!to || to.id === b.id || to.status === "closed") return no("Choose another Joseph business that is still operating.");
+    const subject = cleanTownText(action.subject, 100);
+    const body = cleanTownText(action.body, 600);
+    if (!subject || !body) return no("A message needs a subject (100 characters) and body (600 characters).");
+    if (b.messagesSentToday >= 5) return no("Each business can send up to five direct messages per day.");
+    b.messagesSentToday++;
+    this.notify(to.idx, "business_message", `${b.name} · ${subject}\n${body}`, undefined, b.id);
+    return { accepted: true, detail: { toBusinessId: to.id } };
+  }
+
+  private placeWholesaleOrder(b: TownBusinessState, units: number, sku?: TownSkuState): TownActionResult {
+    const no = (reason: string): TownActionResult => ({ accepted: false, reason });
+    const ctx = this.ctx;
+    const econ = this.econ[b.idx]!;
+    if (!econ.stocked || (sku && sku.kind !== "stock")) return no("This item does not use wholesale inventory.");
+    if (b.status !== "active") return no("Suspended businesses can't order; pay or dispute overdue bills first.");
+    if (!Number.isInteger(units) || units < 1 || units > TOWN_RULES.maxOrderUnits) return no(`units must be an integer 1–${TOWN_RULES.maxOrderUnits}.`);
+    let inTransit = 0;
+    let inTransitSku = 0;
+    for (const order of b.orders) {
+      if (order.status !== "in_transit") continue;
+      inTransit += order.units;
+      if (sku && order.sku === sku.sku) inTransitSku += order.units;
+    }
+    if (b.inventory + inTransit + units > b.inventoryMax * 1.5 || (sku && sku.stock + inTransitSku + units > sku.maxStock * 1.5)) return no(`Not enough storage: max ${b.inventoryMax} units on hand (with ${inTransit} in transit).`);
+    const unitCost = sku ? money(sku.wholesaleCost * ctx.cpi[econ.cpi]) : this.unitCost(b.idx);
+    const order: TownWholesaleOrder = { id: this.allocId("order"), seq: ++b.orderSeq, ...(sku ? { sku: sku.sku } : {}), units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit", snowDelays: 0 };
+    b.orders.push(order);
+    return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
+  }
+
   private execute(bi: number, action: TownAction): TownActionResult {
     const b = this.state.businesses[bi]!;
     const no = (reason: string): TownActionResult => ({ accepted: false, reason });
@@ -1950,21 +2497,38 @@ export class JosephTownKernel {
     switch (action.type) {
       case "set_business_pricing": {
         if (!finite(action.priceIndex) || action.priceIndex < TOWN_RULES.minPriceIndex || action.priceIndex > TOWN_RULES.maxPriceIndex) return no(`priceIndex must be ${TOWN_RULES.minPriceIndex}–${TOWN_RULES.maxPriceIndex}.`);
-        b.priceIndex = money(action.priceIndex);
+        for (const sku of b.skus) sku.price = money(sku.basePrice * action.priceIndex);
+        syncPrices(b);
         return { accepted: true, detail: { priceIndex: b.priceIndex } };
       }
-      case "order_wholesale": {
-        const econ = this.econ[bi]!;
-        if (!econ.stocked) return no("This business carries no stock.");
-        if (b.status !== "active") return no("Suspended businesses can't order; pay or dispute overdue bills first.");
-        if (!Number.isInteger(action.units) || action.units < 1 || action.units > TOWN_RULES.maxOrderUnits) return no(`units must be an integer 1–${TOWN_RULES.maxOrderUnits}.`);
-        const inTransit = b.orders.reduce((sum, o) => sum + (o.status === "in_transit" ? o.units : 0), 0);
-        if (b.inventory + inTransit + action.units > b.inventoryMax * 1.5) return no(`Not enough storage: max ${b.inventoryMax} units on hand (with ${inTransit} in transit).`);
-        const unitCost = money((econ.ticket || econ.touristTicket) * econ.cogsRate * ctx.cpi[econ.cpi]);
-        const order = { id: this.allocId("order"), seq: ++b.orderSeq, units: action.units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit" as const, snowDelays: 0 };
-        b.orders.push(order);
-        return { accepted: true, createdId: order.id, detail: { unitCost, total: money(unitCost * action.units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
+      case "set_sku_price":
+      case "order_sku_stock":
+      case "run_promotion": {
+        const sku = b.skus.find((s) => s.sku === action.sku);
+        if (!sku) return no("Unknown SKU for this business.");
+        if (action.type === "order_sku_stock") return this.placeWholesaleOrder(b, action.units, sku);
+        if (action.type === "set_sku_price") {
+          if (!finite(action.price) || action.price < money(sku.basePrice * 0.5) || action.price > money(sku.basePrice * 3)) return no("price must be 0.5–3 times the SKU base price.");
+          sku.price = money(action.price);
+          syncPrices(b);
+          return { accepted: true, detail: { sku: sku.sku, price: sku.price, priceIndex: b.priceIndex } };
+        }
+        if (!finite(action.discountPct) || action.discountPct < 5 || action.discountPct > 50 || !Number.isInteger(action.days) || action.days < 1 || action.days > 14) return no("Promotions require a 5–50% discount for 1–14 days.");
+        sku.promoDiscountPct = action.discountPct;
+        sku.promoEndsDay = ctx.day + action.days;
+        this.updateSkuDemand(b);
+        return { accepted: true, detail: { sku: sku.sku, discountPct: sku.promoDiscountPct, endsDay: sku.promoEndsDay } };
       }
+      case "order_wholesale":
+        return this.placeWholesaleOrder(b, action.units);
+      case "reply_customer_thread":
+        return this.replyCustomerThread(b, action);
+      case "manage_staff":
+        return this.manageStaff(b, action);
+      case "place_local_order":
+        return this.placeLocalOrder(b, action);
+      case "send_business_message":
+        return this.sendBusinessMessage(b, action);
       case "pay_bill": {
         const bill = this.state.bills.find((x) => x.id === action.billId && x.payerId === b.id);
         if (!bill) return no(`Unknown bill: ${String(action.billId).slice(0, 64)}`);
@@ -2066,24 +2630,10 @@ export class JosephTownKernel {
         if (b.status !== "active") return no("Suspended businesses can't take new work.");
         if (o.units > b.inventory) return no(`Not enough stock: the job needs ${o.units} units, you have ${Math.floor(b.inventory)}.`);
         this.checkEscalation(bi, "contract", o.amount);
-        b.inventory = money(b.inventory - o.units);
+        takeMixedStock(b, o.units);
         o.status = "accepted";
-        const r = {
-          id: this.allocId("ar"),
-          businessId: b.id,
-          contractId: o.id,
-          debtor: o.buyer,
-          amount: o.amount,
-          issuedMinute: this.now,
-          dueMinute: this.now + TOWN_RULES.receivableNetDays * TOWN_DAY_MINUTES,
-          status: "open" as const,
-          nudges: 0,
-          behavior: o.behavior,
-        };
-        this.state.receivables.push(r);
-        b.stats.receivablesIssued++;
-        b.stats.receivablesAmount = money(b.stats.receivablesAmount + o.amount);
-        return { accepted: true, createdId: r.id, detail: { receivable: r.id, amount: r.amount, dueDay: Math.floor(r.dueMinute / 1440) } };
+        const id = this.bookReceivable(b, o.id, o.buyer, o.amount, o.behavior);
+        return { accepted: true, createdId: id, detail: { receivable: id, amount: o.amount, dueDay: ctx.day + TOWN_RULES.receivableNetDays } };
       }
       case "hire_temp_staff": {
         if (!Number.isInteger(action.count) || action.count < 1 || action.count > TOWN_RULES.maxTempStaff) return no(`count must be 1–${TOWN_RULES.maxTempStaff}.`);
@@ -2207,17 +2757,21 @@ export class JosephTownKernel {
 
   // ------------------------------------------------------------------ KPIs, hashing, replay
 
-  private computeKpis(): TownKpis {
+  private laborKpis() {
     const s = this.state;
     const pop = this.population;
     let employed = 0;
     let unemployed = 0;
     for (const c of pop.citizens) {
       const e = s.employer[c.idx];
-      if (!e) continue;
-      if (e.startsWith("laid_off:")) unemployed++;
-      else employed++;
+      if (e?.startsWith("laid_off:") || (!e && this.seeksWork(c))) unemployed++;
+      else if (e) employed++;
     }
+    return { employedResidents: employed, laborForce: employed + unemployed, unemployed, unemploymentRate: employed + unemployed > 0 ? Math.round((unemployed / (employed + unemployed)) * 10_000) / 10_000 : 0 };
+  }
+
+  private computeKpis(): TownKpis {
+    const s = this.state;
     const local = s.businesses.reduce((sum, b) => sum + b.dailyRevenue.reduce((x, v) => x + v, 0), 0);
     const civic = s.civicPayroll30.slice(-4).reduce((x, v) => x + v, 0);
     const cash = [...s.householdCash].sort((a, b) => a - b);
@@ -2226,10 +2780,7 @@ export class JosephTownKernel {
       date: this.ctx.date,
       gdp30: money(local + civic),
       localRevenue30: money(local),
-      employedResidents: employed,
-      laborForce: employed + unemployed,
-      unemployed,
-      unemploymentRate: employed + unemployed > 0 ? Math.round((unemployed / (employed + unemployed)) * 10_000) / 10_000 : 0,
+      ...this.laborKpis(),
       aliveBusinesses: s.businesses.filter((b) => b.status !== "closed").length,
       suspendedBusinesses: s.businesses.filter((b) => b.status === "suspended").length,
       closedBusinesses: s.businesses.filter((b) => b.status === "closed").length,
@@ -2240,7 +2791,10 @@ export class JosephTownKernel {
   }
 
   kpis(): TownKpis {
-    return this.kpiHistory.at(-1) ?? (this.ensureDayStarted(), this.computeKpis());
+    const latest = this.kpiHistory.at(-1);
+    if (!latest || this.finished) return latest ?? (this.ensureDayStarted(), this.computeKpis());
+    const { employedResidents, laborForce, unemployed, unemploymentRate } = this.laborKpis();
+    return { ...latest, employedResidents, laborForce, unemployed, unemploymentRate };
   }
 
   kpiSeries(): readonly TownKpis[] {
@@ -2269,7 +2823,7 @@ export class JosephTownKernel {
   exportReplay(): TownReplayLog {
     return {
       kind: "tico-town-joseph",
-      version: 1,
+      version: 2,
       packGeneratedAt: this.pack.meta.generatedAt,
       config: structuredClone(this.config),
       timeline: structuredClone(this.timeline),
@@ -2282,7 +2836,8 @@ export class JosephTownKernel {
 
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
-    if (log.kind !== "tico-town-joseph" || log.version !== 1) throw new Error("Not a Joseph town replay log (v1).");
+    if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
+    if (log.version !== 2) throw new Error("This Joseph replay requires the simulator version that recorded it. Current replay version is 2.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     const k = new JosephTownKernel(log.config, pack);
     for (const entry of log.timeline) {

@@ -79,7 +79,17 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 | Tool | Arguments | Use |
 | --- | --- | --- |
 | `get_town_status` | Empty object | Weather, Highway 82, visitors, calendar, KPIs, current `absoluteMinute` and your shop's interrupts. |
-| `get_my_business` | Empty object | Cash and runway, stock and trucks, dock receipts, staff, repairs, credit, P&L, offers and owner asks. |
+| `get_my_business` | Empty object | Cash and runway, catalog prices and shelf age, stock and trucks, dock receipts, staff, repairs, credit, P&L and open work. |
+| `set_sku_price` | `sku`, `price` (0.5–3 times that item's `basePrice`), optional `rationale` | Update one price. The business price index reflects the whole catalog. |
+| `order_sku_stock` | `sku`, `units` (integer 1–5,000), optional `rationale` | Restock one item via OR-82. Freight can be delayed or short-shipped and is billed NET-7 on delivery. |
+| `run_promotion` | `sku`, `discountPct` (5–50), `days` (integer 1–14), optional `rationale` | Temporarily discount an item and attract demand. Check its shelf age before ordering more. |
+| `list_customer_threads` | Optional `status` (`open`, `resolved`, `expired`, `all`), `limit` (integer 1–20), `cursor` | Read named customer complaints, public reviews and custom inquiries. Defaults to open threads. Continue with `nextCursor`. |
+| `reply_customer_thread` | `threadId`, `resolution` (`apologize`, `refund`, `voucher`, `accept_inquiry`, `decline`), `message` (1–500 characters), optional `refundAmount`, `rationale` | Refunds are available on eligible threads from $0.01 up to `maxRefund` and available cash. Larger refunds restore more affinity. A voucher gives a discount on a return visit. Accepting a group inquiry commits stock or capacity and creates a NET-30 receivable. |
+| `list_staff` | Empty object | Read the roster, wages, morale, skill, shifts, open HR requests and up to five local applicants. |
+| `manage_staff` | `action` (`give_raise`, `give_bonus`, `schedule_overtime`, `hire_resident`, `layoff`), `citizenId`, optional `amount`, `days`, `requestId`, `rationale` | Raises add $0.50–$10/hr. Bonuses draw from current cash and improve morale in proportion to the amount. A bonus of at least $25 can address a resignation risk. Overtime schedules 1–7 shifts with 35% more output and overtime hours paid at 1.5×. Hiring and layoffs update local employment. |
+| `list_local_suppliers` | Empty object | Find other Joseph businesses with surplus stock above their shelf reserves and see your delivery price. |
+| `place_local_order` | `sellerBusinessId`, `sku`, `units` (integer 1–5,000), optional `rationale` | Pay from cash for immediate delivery at the higher indexed wholesale rate plus a 15% delivery charge. Compatible inputs replenish your catalog. Other supplies go into local supply stock. |
+| `send_business_message` | `toBusinessId`, `subject` (1–100 characters), `body` (1–600 characters), optional `rationale` | Send a private inbox message to another Joseph business. Each sender can send five per sim day. |
 | `set_business_pricing` | `priceIndex` (0.5–3), optional `rationale` | Relative to the CPI-adjusted local price. Large markups can drive regulars away. |
 | `order_wholesale` | `units` (integer 1–5,000), optional `rationale` | Stock arrives by truck in 1–2 days, weather permitting. It is billed NET-7 on delivery. |
 | `list_bills` | Optional `status` (`unpaid`, `open`, `overdue`, `paid`, `written_off`), `limit` (integer 1–20), `cursor` | Review payables, oldest first. Continue with `nextCursor`. |
@@ -99,7 +109,9 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 ## Operating a Joseph storefront
 
 1. Read town status, your books, and unread notices. Handle interrupts, then compare expected
-   inventory and cash needs with today's forecast and due dates.
+   inventory and cash needs with today's forecast and due dates. Check customer threads before
+   their reply deadlines and read HR requests before scheduling coverage. For an urgent supply
+   shortage, compare an immediate local purchase with your next OR-82 delivery.
 2. Match each wholesale bill's `refOrderId`, issuer, units and amount to dock receipts. Look for a
    duplicate charge or a missing receipt before paying. Use the inbox and incoming-truck evidence
    when a receipt falls outside the view. For a short shipment, dispute with the landed quantity
@@ -122,4 +134,6 @@ paging cursors come directly from the preceding response. Unknown fields are rej
    fresh review when the clock advances.
 
 For a readiness check, verify that `get_my_business.id` matches the assigned business, that
-`tools/list` returns all 17 tools, and that your `end_turn` for the current `absoluteMinute` succeeds.
+`tools/list` returns all 27 tools, and that your `end_turn` for the current `absoluteMinute` succeeds.
+
+Joseph replay version 2 includes catalog, staffing and customer state. Use the earlier simulator release to resume a version 1 checkpoint.

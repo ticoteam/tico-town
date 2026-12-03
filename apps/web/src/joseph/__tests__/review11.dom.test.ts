@@ -777,3 +777,102 @@ describe("Joseph PR 12 live deep links and calendar", () => {
     god.hide();
   });
 });
+
+describe("Joseph PR 13 owner organization panels", () => {
+  it("updates catalog, customer, and staff actions in the live owner view without inserting customer HTML", async () => {
+    const k = new JosephTownKernel({ seed: 3, humanOwner: true }, pack);
+    const b = k.business(CAFE)!;
+    const citizen = k.population.citizens[b.employees.find((e) => !e.owner && e.citizen >= 0)!.citizen]!;
+    b.customerThreads.push({
+      id: "customer-55555", kind: "complaint", status: "open", citizenId: citizen.id, customerName: "Maya Lind",
+      message: "<img src=fixture-error> Breakfast plates were sold out.", maxRefund: 12, createdDay: 0, expiresDay: 3,
+    });
+    b.hrRequests.push({ id: "hr-55555", citizenId: citizen.id, kind: "raise_request", status: "open", message: "May we review my wage?", day: 0, expiresDay: 5 });
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    await connectOwner(mountBusiness());
+
+    const pastry = $("bz-catalog").querySelector('[data-sku="baked_pastry"]')!;
+    expect(pastry.textContent).toContain("Baked pastry");
+    expect(pastry.textContent).toContain("spoilage");
+    const submit = (root: Element, text: string) => {
+      const button = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((el) => el.textContent === text)!;
+      expect(button.disabled).toBe(false);
+      button.closest("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+    submit(pastry, "Run Promotion");
+    await until(() => $("bz-catalog").textContent!.includes("10% off"));
+
+    const thread = $("bz-customers").querySelector('[data-thread="customer-55555"]')!;
+    expect(thread.textContent).toContain("<img src=fixture-error>");
+    expect(thread.querySelector("img")).toBeNull();
+    thread.querySelector("textarea")!.value = "Sorry about that. Come by for a voucher.";
+    Array.from(thread.querySelectorAll("button")).find((el) => el.textContent === "Voucher")!.click();
+    await until(() => $("bz-customers").textContent!.includes("No customer messages awaiting a reply."));
+    expect(b.customerThreads[0]!.reply?.message).toBe("Sorry about that. Come by for a voucher.");
+
+    const staff = $("bz-staff").querySelector(`[data-staff="${citizen.id}"]`)!;
+    expect(staff.textContent).toContain("May we review my wage?");
+    expect(staff.textContent).toMatch(/Morale .* Skill/);
+    submit(staff, "Raise");
+    await until(() => !$("bz-staff").textContent!.includes("May we review my wage?"));
+    const rosterSize = b.employees.length;
+    $("bz-applicants").querySelector("button")!.click();
+    await until(() => b.employees.length === rosterSize + 1);
+
+    $("bz-connect").click();
+    for (const id of ["bz-staff", "bz-catalog", "bz-customers", "bz-applicants"]) expect($(id).textContent).toBe("");
+  });
+
+  it("updates suspended actions, cent-rounded pricing, and the bonus cash limit in the owner UI", () => {
+    const biz = mountBusiness();
+    const b = town.kernel.business(CAFE)!;
+    const citizen = town.kernel.population.citizens[b.employees.find((e) => !e.owner && e.citizen >= 0)!.citizen]!;
+    const day = town.kernel.state.day;
+    const thread = { status: "open" as const, citizenId: citizen.id, customerName: "Maya Lind", message: "Could we arrange a group visit?", maxRefund: 10, createdDay: day, expiresDay: day + 3 };
+    b.customerThreads.push(
+      { ...thread, id: "customer-55556", kind: "custom_inquiry", inquiry: { units: 3, amount: 48.60, requestedDay: day + 3 } },
+      { ...thread, id: "customer-55557", kind: "review", stars: 5 },
+    );
+    b.cash = 8.50;
+    town.publish();
+    const button = (selector: string, text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`)).find((el) => el.textContent === text)!;
+    const breakfast = '[data-sku="breakfast_plate"]';
+    const inquiry = '[data-thread="customer-55556"]';
+    const review = '[data-thread="customer-55557"]';
+    const staff = `[data-staff="${citizen.id}"]`;
+    const bonus = () => document.querySelector<HTMLInputElement>(`${staff} input[aria-label^="Cash bonus"]`)!;
+    expect(document.querySelector<HTMLInputElement>(`${breakfast} input[aria-label^="Price for"]`)?.max).toBe("48.6");
+    expect(button(breakfast, "Restock").disabled).toBe(false);
+    expect(button(inquiry, "Accept").disabled).toBe(false);
+    expect(document.querySelector(review)?.textContent).not.toContain("Refund");
+    expect(bonus().value).toBe("8");
+    expect(bonus().max).toBe("8.5");
+    expect(bonus().disabled).toBe(false);
+    expect(bonus().validity.rangeOverflow).toBe(false);
+
+    bonus().focus();
+    bonus().value = "3.50";
+    b.cash = 8.75;
+    town.publish();
+    expect(bonus().max).toBe("8.75");
+    expect(bonus().valueAsNumber).toBe(3.5);
+    bonus().blur();
+    b.cash = 0.75;
+    town.publish();
+    expect(bonus().max).toBe("0.75");
+    expect(bonus().value).toBe("0");
+    expect(button(staff, "Bonus").disabled).toBe(true);
+
+    b.cash = 30;
+    b.status = "suspended";
+    town.publish();
+    expect(button(breakfast, "Restock").disabled).toBe(true);
+    expect(button(inquiry, "Accept").disabled).toBe(true);
+    expect(button(inquiry, "Decline").disabled).toBe(false);
+    expect(button(breakfast, "Set Price").disabled).toBe(false);
+    expect(button(staff, "Bonus").disabled).toBe(true);
+    biz.hide();
+  });
+
+});

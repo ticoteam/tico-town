@@ -8,6 +8,7 @@ import {
   buildOwnerPortal,
   dispatchTownMcpTool,
   loadJosephOregonPack,
+  townWireBytes,
   visibleReceipts,
   type TownBill,
 } from "../index.js";
@@ -92,6 +93,46 @@ describe("N1 (Round 2): get_my_business stays under the MCP cap; the portal keep
     const ids = new Set(portal.receipts.map((r) => r.orderId));
     for (let i = 0; i < 130; i++) expect(ids.has(`order-n${i}`)).toBe(true);
   });
+
+  it("progressively trims the 20-receipt and five quoted-note payload while leaving the owner portal intact", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 424_242, humanOwner: true });
+    k.runDays(95);
+    k.setController(CAFE, "mcp");
+    const b = k.business(CAFE)!;
+    const items = k.state.businesses.filter((shop) => shop.id !== CAFE).flatMap((shop) => shop.skus).filter((sku) => sku.kind === "stock");
+    const skus = [...new Map(items.map((sku) => [sku.sku, sku])).values()].sort((a, z) => z.label.length - a.label.length).slice(0, 12);
+    b.localSupplyStock = skus.map((sku) => ({ sku: sku.sku, label: sku.label, stock: 10, day: k.state.day, spoilageDays: sku.spoilageDays }));
+    b.orders = Array.from({ length: 10 }, (_, i) => ({ id: `order-${810_000 + i}`, sku: "breakfast_plate", units: 24, unitCost: 4.86, placedDay: k.state.day, arriveDay: k.state.day + 1, status: "in_transit", snowDelays: 0, seq: i }));
+    b.receipts = Array.from({ length: 20 }, (_, i) => ({ orderId: `order-${800_000 + i}`, sku: "breakfast_plate", orderedUnits: 240, deliveredUnits: 220, unitCost: 4.86, day: k.state.day - 1, invoiced: true }));
+    for (const receipt of b.receipts) k.state.bills.push(openBill(k, receipt.orderId, 1166.4));
+    for (let i = 0; i < 5; i++) {
+      const ask = k.applyAction(CAFE, { type: "ask_owner", topic: "staffing", question: "Approve the staffing request?", amount: 2500 });
+      expect(ask.accepted).toBe(true);
+      expect(k.ownerReply(CAFE, ask.createdId!, "approve", '"'.repeat(200)).accepted).toBe(true);
+    }
+    b.customerThreads = Array.from({ length: 3 }, (_, i) => ({
+      id: `customer-${820_000 + i}`, status: "open", kind: "custom_inquiry", customerName: "Maya Lind · Joseph Charter School event committee",
+      message: '"Coffee and pastry boxes for a school event," '.repeat(8).trim(), sku: "baked_pastry",
+      createdDay: k.state.day, expiresDay: k.state.day + 3, maxRefund: 0, inquiry: { units: 22, amount: 154.44, requestedDay: k.state.day + 3 },
+    }));
+
+    const portal = buildOwnerPortal(k, CAFE);
+    const view = buildMyBusinessView(k, CAFE);
+    const untrimmed = { ...view, receipts: portal.receipts, localSupplyStock: portal.localSupplyStock, incomingTrucks: portal.incomingTrucks, ownerAsks: portal.ownerAsks, customerThreads: portal.customerThreads, reviews: portal.reviews.slice(-5) };
+    expect(portal.receipts).toHaveLength(20);
+    expect(portal.localSupplyStock).toHaveLength(12);
+    expect(portal.incomingTrucks).toHaveLength(10);
+    expect(portal.ownerAsks.map((ask) => ask.note)).toEqual(Array.from({ length: 5 }, () => '"'.repeat(200)));
+    expect(portal.customerThreads).toHaveLength(3);
+    expect(townWireBytes({ ok: true, result: untrimmed })).toBeGreaterThan(15_360);
+    expect(view.localSupplyStock.length).toBeLessThan(portal.localSupplyStock.length);
+    expect(view.receipts).toHaveLength(20);
+    expect(view.receiptsTotal).toBe(20);
+    const reply = dispatchTownMcpTool(k, CAFE, "get_my_business");
+    expect(reply).toEqual({ ok: true, result: view });
+    expect(townWireBytes(reply)).toBeLessThanOrEqual(15_360);
+  });
+
 });
 
 describe("N3 (Round 2): the owner acting directly isn't the Tico's missed escalation", () => {

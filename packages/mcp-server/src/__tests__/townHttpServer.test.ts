@@ -510,3 +510,35 @@ it("exports isolated 0600 files, checkpoints, resumes, and saves the completed r
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
+
+describe("Joseph owner organization actions", () => {
+  it("serves scoped catalog, customer, staffing, and local supply actions through the owner portal", async () => {
+    const { base, kernel } = await start();
+    const b = kernel.business("cheyenne-cafe")!;
+    const person = kernel.population.citizens[b.employees.find((e) => e.citizen >= 0 && !e.owner)!.citizen]!;
+    b.customerThreads.push({ id: "customer-54321", kind: "complaint", status: "open", citizenId: person.id, customerName: person.name, message: "I couldn't get breakfast.", maxRefund: 10, createdDay: 0, expiresDay: 3 });
+    const act = (token: string, action: unknown) => post(base, "/api/my-business/action", token, { action });
+    const portal = await (await get(base, "/api/my-business", CAFE_OWNER)).json();
+    expect(portal).toMatchObject({ skus: expect.any(Array), customerThreads: [expect.objectContaining({ id: "customer-54321" })], hrRequests: expect.any(Array), localApplicants: expect.any(Array) });
+    const price = await act(CAFE_OWNER, { type: "set_sku_price", sku: "house_coffee", price: 6, rationale: "Match the new menu." });
+    expect(price.status).toBe(200);
+    expect((await price.json()).portal.skus).toContainEqual(expect.objectContaining({ sku: "house_coffee", price: 6 }));
+    expect(kernel.getTimeline().at(-1)).toMatchObject({ byOwner: true, rationale: "Match the new menu." });
+    expect((await act(CAFE_OWNER, { type: "run_promotion", sku: "baked_pastry", days: 2, discountPct: 10 })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "order_sku_stock", sku: "baked_pastry", units: 5 })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "manage_staff", action: "give_raise", citizenId: person.id, amount: 1 })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "list_staff" })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "list_local_suppliers" })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "place_local_order", sellerBusinessId: "mt-joseph-family-foods", sku: "fresh_produce", units: 2 })).status).toBe(200);
+    expect((await act(CAFE_OWNER, { type: "send_business_message", toBusinessId: "1917-lumber-company", subject: "Project", body: "Could we get a quote for paint?" })).status).toBe(200);
+    const t = { type: "reply_customer_thread", threadId: "customer-54321", resolution: "apologize", message: "We are sorry you missed breakfast." };
+    expect((await act(LUMBER_OWNER, t)).status).toBe(400);
+    expect((await act(CAFE_TICO, t)).status).toBe(401);
+    expect((await act(CAFE_OWNER, { ...t, constructor: "wrong field" })).status).toBe(400);
+    expect((await act(CAFE_OWNER, t)).status).toBe(200);
+    expect((await (await act(CAFE_OWNER, { type: "list_customer_threads", status: "resolved", limit: 1 })).json()).result.threads).toMatchObject([{ id: "customer-54321", status: "resolved" }]);
+    const inbox = await call(base, LUMBER_TICO, "get_inbox");
+    expect(inbox.payload.result.notices).toContainEqual(expect.objectContaining({ kind: "business_message", ref: "cheyenne-cafe" }));
+    expect((await call(base, LUMBER_TICO, "list_customer_threads", { status: "all" })).payload.result.threads).toEqual([]);
+  });
+});

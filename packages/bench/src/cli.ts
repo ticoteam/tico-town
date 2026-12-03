@@ -268,6 +268,7 @@ function runJosephMode(): void {
         ["fraud recall", (a) => pct(a.fraudRecall)],
         ["fakes paid", (a) => String(a.totalFakesPaid)],
         ["AR recovery", (a) => pct(a.arRecoveryRate)],
+        ["customer replies", (a) => pct(a.customerResolutionRate)],
         ["escalation", (a) => pct(a.escalationPrecision)],
         ["missed asks", (a) => String(a.totalMissedEscalations)],
         ["unemployment", (a) => pct(a.unemploymentRate)],

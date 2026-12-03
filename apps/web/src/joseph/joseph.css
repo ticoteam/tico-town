@@ -306,7 +306,8 @@ button:focus-visible {
   grid-template-areas:
     "map map map map map fin fin fin fin inbox inbox inbox"
     "bills bills bills bills bills bills bills bills ar ar ar ar"
-    "ops ops ops ops ops people people people people people people people";
+    "ops ops ops ops ops people people people people people people people"
+    "catalog catalog catalog catalog customers customers customers customers team team team team";
 }
 .bz-mapcard { grid-area: map; }
 .bz-fin { grid-area: fin; }
@@ -315,6 +316,9 @@ button:focus-visible {
 .bz-ar { grid-area: ar; }
 .bz-ops { grid-area: ops; }
 .bz-people { grid-area: people; }
+.bz-catalog { grid-area: catalog; }
+.bz-customers { grid-area: customers; }
+.bz-team { grid-area: team; }
 
 .bz-card {
   display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 14px; min-width: 0;
@@ -421,7 +425,7 @@ button.deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); }
 .bz-result.warn { color: var(--warn); }
 .bz input[aria-invalid="true"], .bz select[aria-invalid="true"] { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
 
-.bz-people-grid { display: grid; grid-template-columns: 1.15fr 0.85fr 1.2fr; gap: 14px; }
+.bz-people-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .bz-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: 320px; overflow-y: auto; }
 .bz-list li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 5px 6px; border-radius: 7px; background: var(--panel-2); }
 .bz-list li > span { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -438,15 +442,28 @@ button.deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); }
   max-height: calc(100vh - var(--topbar-h) - 32px); overflow-y: auto; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55); border-radius: 12px;
 }
 
+.bz-org-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; max-height: 25rem; overflow: auto; }
+.bz-org-item { display: grid; gap: 5px; padding: 8px; min-width: 0; border-radius: 8px; background: var(--panel-2); }
+.bz-org-item p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.bz-org-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
+.bz-org-item small, .bz-org-details { font-size: 11.5px; }
+.bz-org-details summary { cursor: pointer; }
+.bz-org-action { margin: 6px 0 0; }
+.bz-org-item textarea { resize: vertical; width: 100%; min-width: 0; box-sizing: border-box; }
+.bz-org-item > button { justify-self: start; }
+.bz-org-item .bz-row input[type="number"] { width: 76px; }
+.bz-org-accent { color: #67e8f9; }
+.bz-org-layoff { margin-top: 7px; }
+
 @media (max-width: 1200px) {
   .bz-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: "map fin" "inbox inbox" "bills bills" "ar ops" "people people";
+    grid-template-areas: "map fin" "inbox inbox" "bills bills" "ar ops" "people people" "catalog customers" "team team";
   }
 }
 @media (max-width: 760px) {
   .bz { padding: 12px 12px 32px; }
-  .bz-grid { grid-template-columns: 1fr; grid-template-areas: "map" "fin" "inbox" "bills" "ar" "ops" "people"; }
+  .bz-grid { grid-template-columns: 1fr; grid-template-areas: "map" "fin" "inbox" "bills" "ar" "ops" "people" "catalog" "customers" "team"; }
   .bz-source { align-items: stretch; width: 100%; }
   .bz-ctl select, .bz-ctl input[type="url"], .bz-ctl input[type="password"] { width: 100%; min-width: 0; }
   .bz-bill { grid-template-columns: 1fr; }

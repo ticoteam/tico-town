@@ -4,6 +4,7 @@ import { byId, clock12, count, fill, h, longDate, money, titleCase } from "./dom
 import { createMapSurface, type MapSurface } from "./mapView.js";
 import { TownOverlay } from "./overlay.js";
 import { OwnerTokenBinding, SessionGuard } from "./liveSession.js";
+import { applicantCards, catalogCards, customerCards, staffCards } from "./ownerOrganization.js";
 import { appliedText, parseCreditAmount, parseOrderUnits, parsePriceIndex, parseTempHire, type Parsed } from "./ownerInputs.js";
 import { LIGHT_COLORS, LIGHT_LABELS, checkInvoice, hoursOn, invoiceLooksBad, placesCollection, receiptsComplete, type BizLight, type InvoiceCheck, type TownGeo } from "./townGeo.js";
 import { LiveTown, fetchJson, normalizeServerUrl, LiveError, HttpError, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
@@ -39,6 +40,11 @@ const NOTICE_TONE: Record<string, string> = {
   owner_reply: "accent",
   large_group_booking: "accent",
   contract_offer: "accent",
+  business_message: "accent",
+  customer_thread: "accent",
+  hr_request: "warn",
+  spoilage: "warn",
+  local_order: "good",
 };
 
 export const CONNECTION_LOST = "Connection interrupted — refreshing to check whether the action took effect.";
@@ -156,7 +162,10 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   const opsInfo = byId("bz-ops-info");
   const offersEl = byId("bz-offers");
   const opsResult = byId("bz-ops-result");
+  const catalogEl = byId("bz-catalog");
+  const customersEl = byId("bz-customers");
   const staffEl = byId("bz-staff");
+  const applicantsEl = byId("bz-applicants");
   const regularsEl = byId("bz-regulars");
   const reviewsEl = byId("bz-reviews");
   const drawer = byId("bz-drawer");
@@ -717,31 +726,46 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     }
   }
 
-  function renderPeople(p: OwnerPortal): void {
-    const k = local.kernel;
+  function renderOrganization(p: OwnerPortal): void {
+    const can = canAct() && p.status !== "closed";
+    const active = can && p.status === "active";
+    const doAction = (action: TownAction, feedback: string) => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      void act(action, feedback);
+    };
     const f = frame();
-    const bs = mode === "local" ? k.business(businessId) : undefined;
+    const bs = mode === "local" ? local.kernel.business(businessId) : undefined;
     const working = f ? f.activities.indexOf("working") : -1;
     const onShift = (i: number) => {
       const c = bs?.employees[i]?.citizen ?? -1;
-      return f && c >= 0 && c < f.residents && f.act[c] === working;
+      return !!f && c >= 0 && c < f.residents && f.act[c] === working;
     };
-    const roster = p.staff.roster;
-    if (changed("staff", [roster.map((r) => [r.name, r.hoursThisWeek]), roster.map((_, i) => onShift(i)), p.staff.temps])) {
-      fill(
-        staffEl,
-        ...roster.map((e, i) =>
-          h(
-            "li",
-            null,
-            h("i", { class: `bz-shift ${onShift(i) ? "on" : ""}`, title: onShift(i) ? "On shift now" : "Off shift" }),
-            h("span", null, h("strong", { text: e.name }), h("small", { class: "muted", text: `${e.profession}${e.owner ? " · owner" : ""}${e.resident ? "" : " · commutes in"}` })),
-            h("small", { class: "mono", text: `$${e.wage.toFixed(2)}/h · ${e.hoursThisWeek.toFixed(0)}h wk` }),
-          ),
-        ),
-        p.staff.temps ? h("li", null, h("i", { class: "bz-shift on" }), h("span", null, h("strong", { text: `${p.staff.temps} temp staff` }), h("small", { class: "muted", text: `Wallowa Valley Temps · through day ${(p.staff.tempsUntilDay ?? 0) + 1}` }))) : null,
-      );
+    const availabilityChanged = changed("organizationAvailability", [can, active]);
+    const update = (el: HTMLElement, key: string, source: unknown, cards: () => HTMLElement[], empty: string) => {
+      if ((!availabilityChanged && el.contains(document.activeElement)) || !changed(key, source)) return;
+      const expanded = new Set(Array.from(el.querySelectorAll("details[open]"), (d) => d.parentElement?.closest("li")?.getAttribute("data-sku") ?? d.parentElement?.closest("li")?.getAttribute("data-staff")));
+      const list = cards();
+      for (const card of list) {
+        if (expanded.has(card.dataset.sku ?? card.dataset.staff ?? null)) card.querySelector("details")?.setAttribute("open", "");
+      }
+      fill(el, ...(list.length ? list : [h("li", { class: "muted small", text: empty })]));
+    };
+    update(catalogEl, "catalog", [p.skus, p.day, can, active], () => catalogCards(p, can, active, doAction), "No catalog items.");
+    update(customersEl, "customers", [p.customerThreads, p.day, p.cash, can, active], () => customerCards(p, can, active, doAction), "No customer messages awaiting a reply.");
+    if (staffEl.contains(document.activeElement)) {
+      // Keep a focused draft while refreshing the cash limit on the existing form.
+      for (const input of staffEl.querySelectorAll<HTMLInputElement>("input[data-staff-bonus]")) {
+        input.max = String(Math.max(0, p.cash));
+        input.disabled = !active || p.cash < 1;
+        const submit = input.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+        if (submit) submit.disabled = input.disabled;
+      }
     }
+    update(staffEl, "staff", [p.staff.roster, p.hrRequests, p.staff.roster.map((_, i) => onShift(i)), active, p.cash], () => staffCards(p, active, doAction, onShift), "No staff on the roster.");
+    update(applicantsEl, "applicants", [p.localApplicants, active], () => applicantCards(p, active, doAction), "No local applicants available.");
+  }
+
+  function renderPeople(p: OwnerPortal): void {
     if (changed("regulars", p.regularCustomers)) {
       fill(
         regularsEl,
@@ -768,7 +792,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
                 { class: "bz-review" },
                 h("span", { class: "bz-stars", "aria-label": `${r.stars} stars`, text: "★".repeat(Math.max(0, Math.min(5, Math.round(r.stars)))) + "☆".repeat(Math.max(0, 5 - Math.round(r.stars))) }),
                 h("span", { text: r.text }),
-                h("small", { class: "muted" }, r.author.startsWith("c-") ? h("button", { type: "button", class: "jv-link", onclick: () => void openCitizen(r.author), text: residentName(r.author) }) : "Visitor", ` · day ${r.day + 1}`),
+                h("small", { class: "muted" }, r.author.startsWith("c-") ? h("button", { type: "button", class: "jv-link", onclick: () => void openCitizen(r.author), text: residentName(r.author) }) : r.author === "visitor" ? "Visitor" : r.author, ` · day ${r.day + 1}`),
               ),
             )
           : [h("li", { class: "muted small", text: "No reviews yet." })]),
@@ -825,6 +849,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     renderBills(p);
     renderAr(p);
     renderOps(p);
+    renderOrganization(p);
     renderPeople(p);
   }
 
@@ -848,7 +873,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     priceEl.value = priceEl.defaultValue;
     priceVal.textContent = `${Number(priceEl.value).toFixed(2)}×`;
     clearMap();
-    for (const el of [asksEl, noticesEl, billsEl, arEl, finEl, opsInfo, offersEl, staffEl, regularsEl, reviewsEl, badgesEl]) fill(el);
+    for (const el of [asksEl, noticesEl, billsEl, arEl, finEl, opsInfo, offersEl, catalogEl, customersEl, staffEl, applicantsEl, regularsEl, reviewsEl, badgesEl]) fill(el);
     for (const el of [askCount, billsSum, arSum, mapNote, opsResult, equipEl]) el.textContent = "";
     drawer.hidden = true;
     fill(drawer);
