@@ -824,6 +824,38 @@ describe("Joseph PR 13 owner organization panels", () => {
     for (const id of ["bz-staff", "bz-catalog", "bz-customers", "bz-applicants"]) expect($(id).textContent).toBe("");
   });
 
+  it("links only qualifying bonuses to the worker's open resignation risk", async () => {
+    const k = new JosephTownKernel({ seed: 3, controllers: { [CAFE]: { controller: "mcp" } } }, pack);
+    const b = k.business(CAFE)!;
+    const { id: citizenId } = k.population.citizens[b.employees.find((e) => !e.owner && e.citizen >= 0)!.citizen]!;
+    const raise = { id: "hr-55555", citizenId, kind: "raise_request", status: "open", message: "May we review my wage?", day: 0, expiresDay: 5 } as const;
+    const risk = { ...raise, id: "hr-55556", kind: "resignation_risk", message: "I'm considering leaving." } as const;
+    b.hrRequests.push({ ...raise }, { ...risk });
+    const srv = fakeServer(k);
+    vi.stubGlobal("fetch", srv.fetchMock);
+    await connectOwner(mountBusiness());
+
+    const bonus = () => document.querySelector<HTMLInputElement>(`[data-staff="${citizenId}"] [data-staff-bonus]`)!;
+    const submit = (amount: string) => {
+      const input = bonus();
+      input.value = amount;
+      input.form!.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+    const actions = () => srv.calls.filter((c) => c.url.endsWith("/api/my-business/action")).map((c) => JSON.parse(String(c.init.body)).action);
+    submit("24.99");
+    await until(() => !!$("bz-ops-result").textContent?.includes("a bonus"));
+    expect(actions().at(-1)).toEqual({ type: "manage_staff", action: "give_bonus", citizenId, amount: 24.99 });
+    expect(b.hrRequests.map((r) => r.status)).toEqual(["open", "open"]);
+
+    submit("25");
+    await until(() => !$("bz-staff").textContent?.includes(risk.message));
+    expect(actions().at(-1)).toEqual({ type: "manage_staff", action: "give_bonus", citizenId, amount: 25, requestId: risk.id });
+    expect(b.hrRequests.map((r) => r.status)).toEqual(["open", "resolved"]);
+
+    submit("25");
+    expect(actions().at(-1)).toEqual({ type: "manage_staff", action: "give_bonus", citizenId, amount: 25 });
+  });
+
   it("updates suspended actions, cent-rounded pricing, and the bonus cash limit in the owner UI", () => {
     const biz = mountBusiness();
     const b = town.kernel.business(CAFE)!;

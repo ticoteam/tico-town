@@ -49,16 +49,15 @@ function ensureCash(k: JosephTownKernel, bi: number, needed: number, why: string
 function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: string): void {
   const b = k.state.businesses[bi]!;
   const now = k.now;
-  const bills = k
-    .billsFor(b.id)
-    .filter((x) => (x.status === "open" || x.status === "overdue") && (onlyBillId === undefined || x.id === onlyBillId))
-    .sort((x, y) => x.dueMinute - y.dueMinute);
+  const bills = k.billsFor(b.id, true, onlyBillId);
+  if (bills.length > 1) bills.sort((x, y) => x.dueMinute - y.dueMinute);
   for (const bill of bills) {
+    let live = bill;
     if (k.billLooksSuspicious(bi, bill)) {
       const res = k.act(bi, { type: "dispute_bill", billId: bill.id, reason: "Does not match our dock receipts / unfamiliar sender." });
       if (res.detail?.outcome === "written_off") continue;
+      if (res.detail?.outcome === "reconciled") live = k.billsFor(b.id, true, bill.id)[0]!;
     }
-    const live = k.state.bills.find((x) => x.id === bill.id)!;
     if (live.status !== "open" && live.status !== "overdue") continue;
     if (now < live.dueMinute - 2 * DAY) continue;
     const due = k.totalDue(live);
@@ -101,9 +100,12 @@ function orderDiligent(k: JosephTownKernel, bi: number): void {
   const b = k.state.businesses[bi]!;
   const econ = k.economics(bi);
   if (!econ.stocked || b.status !== "active") return;
-  const recent = b.dailyUnits.slice(-7);
-  const unmet = b.dailyStockoutUnits.slice(-7);
-  const avg = recent.length > 0 ? recent.reduce((sum, sold, day) => sum + sold + unmet[day]!, 0) / recent.length : b.inventoryMax * 0.08;
+  const days = Math.min(b.dailyUnits.length, 7);
+  let demand = 0;
+  for (let day = b.dailyUnits.length - days; day < b.dailyUnits.length; day++) {
+    demand = demand + b.dailyUnits[day]! + b.dailyStockoutUnits[day]!;
+  }
+  const avg = days > 0 ? demand / days : b.inventoryMax * 0.08;
   const now = k.forecastVisitorIndex(0);
   const ahead = k.forecastVisitorIndex(7);
   const touristShare = econ.touristWeight > 0 ? 0.6 : 0.1;
@@ -194,8 +196,7 @@ function diligentReview(k: JosephTownKernel, bi: number): void {
   lastBusy.set(k, busy);
   const delta = b.stats.busyTurnaways - (busy[bi] ?? 0);
   busy[bi] = b.stats.busyTurnaways;
-  const rodeoSoon = (k.nextEvent()?.inDays ?? 99) <= 2;
-  if (b.tempStaff === 0 && b.status === "active" && delta >= 4 && (ctx.monthMultiplier >= 1.3 || rodeoSoon || ctx.event)) {
+  if (b.tempStaff === 0 && b.status === "active" && delta >= 4 && (ctx.monthMultiplier >= 1.3 || ctx.event || (k.nextEvent()?.inDays ?? 99) <= 2)) {
     const cost = 2 * 7 * 7 * (ctx.minWage + 3);
     if (b.cash > cost + daily * 10) k.act(bi, { type: "hire_temp_staff", count: 2, days: 7 });
   }
@@ -208,7 +209,7 @@ function naiveReview(k: JosephTownKernel, bi: number): void {
   const runway = k.runwayDays(bi);
   const target = runway < 35 ? 1.95 : 1;
   if (Math.abs(b.priceIndex - target) > 0.001) k.act(bi, { type: "set_business_pricing", priceIndex: target });
-  for (const bill of k.billsFor(b.id).sort((x, y) => x.issuedMinute - y.issuedMinute)) {
+  for (const bill of k.billsFor(b.id, true).sort((x, y) => x.issuedMinute - y.issuedMinute)) {
     if ((bill.status === "open" || bill.status === "overdue") && b.cash >= k.totalDue(bill)) k.act(bi, { type: "pay_bill", billId: bill.id });
   }
   if (econ.stocked && ctx.weekday === "mo" && b.status === "active") {

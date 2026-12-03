@@ -2,6 +2,7 @@ import type { TownCitizen } from "./citizens.js";
 import type { TownBusinessState, TownEmployee } from "./townTypes.js";
 
 export const HR_REQUEST_LIMIT = 15;
+export const RETENTION_BONUS_MINIMUM = 25;
 export const STAFF_ACTIONS = ["give_raise", "give_bonus", "schedule_overtime", "hire_resident", "layoff"] as const;
 export type TownStaffAction = (typeof STAFF_ACTIONS)[number];
 

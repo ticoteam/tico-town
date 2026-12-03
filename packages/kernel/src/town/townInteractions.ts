@@ -1,3 +1,4 @@
+import { cyrb53 } from "./townRandom.js";
 import { townMoney, type TownSkuState } from "./townCatalog.js";
 import type { TownBusinessState } from "./townTypes.js";
 
@@ -22,6 +23,30 @@ export interface TownCustomerThread {
   maxRefund: number;
   inquiry?: { units: number; amount: number; requestedDay: number };
   reply?: { resolution: TownCustomerResolution; message: string; day: number; refundAmount?: number };
+}
+
+const threadFingerprints = new WeakMap<TownCustomerThread, { snapshot: TownCustomerThread; hash: string }>();
+
+/** Daily replay hashes reuse each thread's digest while its content is unchanged. */
+export function customerThreadFingerprint(thread: TownCustomerThread): string {
+  const cached = threadFingerprints.get(thread);
+  const { inquiry, reply } = thread;
+  if (cached) {
+    const previous = cached.snapshot;
+    if (thread.id === previous.id && thread.kind === previous.kind && thread.status === previous.status
+      && thread.customerName === previous.customerName && thread.citizenId === previous.citizenId && thread.partyId === previous.partyId
+      && thread.createdDay === previous.createdDay && thread.expiresDay === previous.expiresDay && thread.message === previous.message
+      && thread.sku === previous.sku && thread.stars === previous.stars && thread.maxRefund === previous.maxRefund
+      && inquiry?.units === previous.inquiry?.units && inquiry?.amount === previous.inquiry?.amount && inquiry?.requestedDay === previous.inquiry?.requestedDay
+      && reply?.resolution === previous.reply?.resolution && reply?.message === previous.reply?.message
+      && reply?.day === previous.reply?.day && reply?.refundAmount === previous.reply?.refundAmount) return cached.hash;
+  }
+  const snapshot = { ...thread };
+  if (inquiry) snapshot.inquiry = { ...inquiry };
+  if (reply) snapshot.reply = { ...reply };
+  const hash = cyrb53(JSON.stringify(thread));
+  threadFingerprints.set(thread, { snapshot, hash });
+  return hash;
 }
 
 export function addCustomerThread(b: TownBusinessState, thread: TownCustomerThread): boolean {

@@ -1,4 +1,4 @@
-import type { TownAction, TownCustomerResolution } from "@tico-town/kernel";
+import { RETENTION_BONUS_MINIMUM, type TownAction, type TownCustomerResolution } from "@tico-town/kernel";
 import { clock12, count, h, money, titleCase } from "./dom.js";
 import type { OwnerPortal } from "./townSource.js";
 
@@ -73,10 +73,12 @@ export function staffCards(p: OwnerPortal, canAct: boolean, act: Act, onShift: (
   return p.staff.roster.map((e, i) => {
     const canManage = canAct && !!e.citizenId && !e.owner;
     const id = e.citizenId;
-    const request = open.find((r) => r.citizenId === id && r.kind === "raise_request");
+    const requests = open.filter((r) => r.citizenId === id);
+    const request = requests.find((r) => r.kind === "raise_request");
+    const retention = requests.find((r) => r.kind === "resignation_risk");
     const raise = numberInput(`Raise per hour for ${e.name}`, 0.5, 10, 0.01, 0.5, !canManage);
     const canBonus = canManage && p.cash >= 1;
-    const bonus = numberInput(`Cash bonus for ${e.name}`, 0.01, Math.max(0, p.cash), 0.01, Math.min(25, Math.max(0, Math.floor(p.cash))), !canBonus);
+    const bonus = numberInput(`Cash bonus for ${e.name}`, 0.01, Math.max(0, p.cash), 0.01, Math.min(RETENTION_BONUS_MINIMUM, Math.max(0, Math.floor(p.cash))), !canBonus);
     bonus.dataset.staffBonus = "";
     const overtime = numberInput(`Overtime days for ${e.name}`, 1, 7, 1, 1, !canManage);
     return h("li", { class: "bz-org-item", "data-staff": id },
@@ -87,10 +89,14 @@ export function staffCards(p: OwnerPortal, canAct: boolean, act: Act, onShift: (
       h("small", { class: "muted", text: `${e.profession}${e.owner ? " · owner" : e.resident ? "" : " · commutes in"}${e.morale !== undefined ? ` · Morale ${e.morale}/100 · Skill ${e.skill.toFixed(2)}×` : ""} · ${e.hoursThisWeek.toFixed(0)}h this week` }),
       e.shift ? h("small", { class: "muted", text: `${clock12(e.shift.startMinute)}–${clock12(e.shift.endMinute)}${e.shift.overtime ? " · overtime" : ""}` }) : null,
       e.overtimeDaysLeft > 0 ? h("small", { class: "bz-org-accent", text: `${e.overtimeDaysLeft} overtime shift(s) queued` }) : null,
-      ...open.filter((r) => r.citizenId === id).map((r) => h("small", { class: "bz-org-accent", text: r.message })),
-      id && !e.owner ? h("details", { class: "bz-org-details", open: !!request }, h("summary", { text: "Pay & shifts" }),
+      ...requests.map((r) => h("small", { class: "bz-org-accent", text: r.message })),
+      id && !e.owner ? h("details", { class: "bz-org-details", open: !!(request || retention) }, h("summary", { text: "Pay & shifts" }),
         actionForm("Raise", [raise], !canManage, () => act({ type: "manage_staff", action: "give_raise", citizenId: id, amount: raise.valueAsNumber, ...(request ? { requestId: request.id } : {}) }, `Raised pay for ${e.name}.`)),
-        actionForm("Bonus", [bonus], !canBonus, () => act({ type: "manage_staff", action: "give_bonus", citizenId: id, amount: bonus.valueAsNumber }, `Paid ${e.name} a bonus.`)),
+        actionForm("Bonus", [bonus], !canBonus, () => {
+          const amount = bonus.valueAsNumber;
+          const requestId = amount >= RETENTION_BONUS_MINIMUM ? retention?.id : undefined;
+          act({ type: "manage_staff", action: "give_bonus", citizenId: id, amount, ...(requestId === undefined ? {} : { requestId }) }, `Paid ${e.name} a bonus.`);
+        }),
         actionForm("Overtime", [overtime], !canManage, () => act({ type: "manage_staff", action: "schedule_overtime", citizenId: id, days: overtime.valueAsNumber }, `Scheduled overtime for ${e.name}.`)),
         h("details", { class: "bz-org-details bz-org-layoff" }, h("summary", { text: "Layoff" }),
           h("button", { type: "button", class: "deny", disabled: !canManage, text: "Confirm Layoff", onclick: () => act({ type: "manage_staff", action: "layoff", citizenId: id }, `${e.name} left the team.`) })),

@@ -18,6 +18,8 @@ export interface TownEmployee {
   owner: boolean;
   /** Hours worked since the last Friday payroll. */
   hoursThisWeek: number;
+  /** Earnings and hours already valued at a previous wage since the last payroll. */
+  accruedPay?: { amount: number; hours: number; overtimeHours: number };
   /** Day index the job started (0 for the starting roster). */
   sinceDay: number;
   morale: number;
