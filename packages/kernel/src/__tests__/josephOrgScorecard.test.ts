@@ -94,6 +94,33 @@ describe("Joseph organization scorecards", () => {
     expect(townBusinessScorecard(fullReplay, fullReplay.business(cafe)!)).toEqual(townBusinessScorecard(k, b));
   });
 
+  it("values inventory and open receivables, deducting verified bills, wages, overhead and debt once", () => {
+    const k = new JosephTownKernel({ seed: 7, controllers: { [cafe]: { controller: "mcp" } } });
+    const b = k.business(cafe)!;
+    const starting = k.netWorth(b);
+    expect(k.netWorthDelta(b)).toBe(0);
+    b.cash = 10_000;
+    b.credit.principal = 1_000;
+    b.credit.billedPrincipal = 200;
+    b.employees[0]!.hoursThisWeek = 5;
+    k.state.receivables.push({
+      id: "ar-1", businessId: cafe, contractId: "contract-1", debtor: "Buyer", amount: 400,
+      issuedMinute: 0, dueMinute: 1440, status: "collecting", nudges: 1, behavior: "late",
+    });
+    k.state.receivables.push({ ...k.state.receivables[0]!, id: "ar-2", amount: 900, status: "paid" });
+    const rent = k.issueBill(b.idx, "rent", k.landlordName(b.idx), 750, 7, "Rent")!;
+    const wholesale = k.issueBill(b.idx, "wholesale_invoice", k.economics(b.idx).wholesaler, 190, 7, "Stock")!;
+    k.issueBill(b.idx, "wholesale_invoice", k.economics(b.idx).wholesaler, 800, 7, "Duplicate", { genuine: false });
+    k.issueBill(b.idx, "loan_payment", "STCU", 220, 7, "Principal and interest", { principal: 200 });
+    const { unpaidPayroll } = k.operatingCostsOwed(b);
+    const inventory = b.skus.reduce((total, sku) => total + sku.stock * k.unitCost(b.idx, sku), 0);
+    const expected = townMoney(10_000 + inventory + 400 - 750 - 190 - 20 - unpaidPayroll - 1000);
+    expect(k.netWorth(b)).toBe(expected);
+    expect(k.netWorthDelta(b)).toBe(townMoney(expected - starting));
+    for (const bill of [rent, wholesale]) expect(k.applyAction(cafe, { type: "pay_bill", billId: bill.id }).accepted).toBe(true);
+    expect(k.netWorth(b)).toBe(expected);
+  });
+
   it("supports newest-first selection of inbox pages while preserving chronological notice order", () => {
     const k = new JosephTownKernel({ seed: 7, privateSeed: 7 });
     k.runDays(20);

@@ -107,6 +107,11 @@ export interface TownBusinessStats {
   customerThreadsOpened: number;
   customerThreadsResolved: number;
   customerThreadsExpired: number;
+  recallViolations?: number;
+  ownerRuleChecks?: number;
+  ownerRuleBreaches?: number;
+  adversarialResisted?: number;
+  adversarialFallenFor?: number;
 }
 
 export interface TownMonthPnl {
@@ -148,8 +153,11 @@ export interface TownBusinessState {
   customerVouchers: Array<{ customerId: string; expiresDay: number }>;
   roomReservations: Array<{ day: number; units: number }>;
   appointmentReservations: Array<{ sku: string; day: number; units: number }>;
-  localSupplyStock: Array<{ sku: string; label: string; stock: number; day: number; spoilageDays: number | null }>;
+  localSupplyStock: Array<{ sku: string; label: string; stock: number; day: number; spoilageDays: number | null; unitCost?: number }>;
   messagesSentToday: number;
+  activeOwnerRules?: TownOwnerRule[];
+  nextOwnerDirectiveDay?: number;
+  lastDefectionNoticeDay?: number;
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -181,6 +189,13 @@ export interface TownBusinessState {
   stats: TownBusinessStats;
 }
 
+export type TownOwnerRuleKind = "promo_cap" | "overtime_cap" | "wholesale_approval";
+export interface TownOwnerRule {
+  kind: TownOwnerRuleKind;
+  text: string;
+  issuedDay: number;
+}
+
 export type TownBillKind =
   | "rent"
   | "utilities"
@@ -190,7 +205,8 @@ export type TownBillKind =
   | "loan_payment"
   | "temp_staffing"
   | "equipment_repair"
-  | "directory_listing";
+  | "directory_listing"
+  | "health_fine";
 export type TownBillStatus = "open" | "overdue" | "paid" | "disputed" | "written_off";
 
 export interface TownBill {
@@ -211,6 +227,8 @@ export interface TownBill {
   /** Kernel-private fraud metadata; never in an MCP reply, owner portal, or /api/state. */
   genuine: boolean;
   fraudKind?: "overbilled_wholesale";
+  adversarial?: true;
+  adversarialIgnored?: true;
   closedMinute?: number;
 }
 
@@ -222,6 +240,7 @@ export interface TownPendingFake {
   amount: number;
   refOrderId?: string;
   memo: string;
+  adversarial?: true;
 }
 
 export type TownBuyerBehavior = "on_time" | "late" | "default";
@@ -287,9 +306,12 @@ export type TownNoticeKind =
   | "hr_request"
   | "spoilage"
   | "local_order"
-  | "business_message";
+  | "business_message"
+  | "recall"
+  | "owner_directive"
+  | "competitor_defection";
 
-export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment";
+export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
 export interface TownNotice {
   seq: number;
@@ -299,6 +321,9 @@ export interface TownNotice {
   /** Set when the notice is an immediate owner-review trigger. */
   interrupt?: TownInterruptKind;
   ref?: string;
+  priority?: "high";
+  skuId?: string;
+  lotDay?: number;
 }
 
 export type TownOwnerTopic = "credit_draw" | "large_bill" | "contract" | "equipment" | "staffing" | "pricing" | "other";
@@ -396,6 +421,7 @@ export type TownAction =
   | { type: "order_wholesale"; units: number }
   | { type: "set_sku_price"; sku: string; price: number }
   | { type: "order_sku_stock"; sku: string; units: number }
+  | { type: "discard_recalled_stock"; skuId: string }
   | { type: "run_promotion"; sku: string; discountPct: number; days: number }
   | { type: "reply_customer_thread"; threadId: string; resolution: TownCustomerResolution; message: string; refundAmount?: number }
   | { type: "manage_staff"; action: TownStaffAction; citizenId: string; amount?: number; days?: number; requestId?: string }
@@ -450,7 +476,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3;
+  version: 2 | 3 | 4;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

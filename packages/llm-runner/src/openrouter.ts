@@ -59,6 +59,9 @@ interface ChatInput {
 
 interface RouterOptions {
   apiKey?: string;
+  allowPaidModels?: boolean;
+  maxSpendUsd?: number;
+  spendBudget?: OpenRouterSpendBudget;
   baseUrl?: string;
   allowInsecureHttp?: boolean;
   model?: string;
@@ -72,10 +75,97 @@ interface RouterOptions {
 }
 
 export class CompletionError extends Error {
-  constructor(message: string, readonly retryable = true, readonly quotaExhausted = false) { super(message); }
+  constructor(message: string, readonly retryable = true, readonly quotaExhausted = false, readonly spendCapReached = false) { super(message); }
 }
 
 const dailyQuotaError = () => new CompletionError("OpenRouter daily free-model quota exhausted (HTTP 429).", false, true);
+
+export const DEFAULT_MAX_SPEND_USD = 5;
+const USD_SCALE = 1_000_000_000_000;
+const spendCapError = () => new CompletionError("OpenRouter spend cap reached or insufficient budget for another completion.", false, false, true);
+const freeModel = (model: string) => model === "openrouter/free" || model.endsWith(":free");
+const ZERO_PRICE = { prompt: 0, completion: 0, request: 0, image: 0 };
+
+export class OpenRouterSpendBudget {
+  private readonly cap: number;
+  private spent = 0;
+  private reserved = 0;
+  private readonly pending = new Set<Promise<void>>();
+  private stopped = false;
+
+  constructor(maxSpendUsd: number = DEFAULT_MAX_SPEND_USD) {
+    if (!Number.isFinite(maxSpendUsd) || maxSpendUsd < 1 / USD_SCALE || maxSpendUsd > 100) {
+      throw new Error("Maximum OpenRouter spend must be positive and no higher than $100.");
+    }
+    this.cap = Math.floor(maxSpendUsd * USD_SCALE);
+  }
+
+  get reached(): boolean { return this.stopped || this.spent >= this.cap; }
+
+  async reserve(costUsd: number, signal: AbortSignal): Promise<(billedUsd?: number) => void> {
+    const amount = Math.ceil(costUsd * USD_SCALE);
+    while (!this.reached) {
+      signal.throwIfAborted();
+      if (this.spent + this.reserved + amount <= this.cap) {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => { release = resolve; });
+        this.pending.add(promise);
+        this.reserved += amount;
+        return (billedUsd) => {
+          const billed = billedUsd === undefined ? amount : Math.ceil(billedUsd * USD_SCALE);
+          if (billed > amount) this.stopped = true;
+          this.spent += billed;
+          this.reserved -= amount;
+          this.pending.delete(promise);
+          release();
+        };
+      }
+      if (this.pending.size === 0 || amount > this.cap - this.spent) break;
+      await new Promise<void>((resolve, reject) => {
+        const aborted = () => reject(signal.reason);
+        signal.addEventListener("abort", aborted, { once: true });
+        void Promise.race(this.pending).then(() => {
+          signal.removeEventListener("abort", aborted);
+          resolve();
+        });
+      });
+    }
+    this.stopped = true;
+    throw spendCapError();
+  }
+}
+
+type PriceLimits = { prompt: number; completion: number; request: number; context: number; routes: string[] };
+const PRICE_CACHE_MS = 60_000;
+const asPrice = (value: unknown): number | undefined => {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
+  const price = Number(value);
+  return Number.isFinite(price) && price >= 0 ? price : undefined;
+};
+
+function endpointPriceLimits(body: unknown): PriceLimits | undefined {
+  if (!isRecord(body) || !isRecord(body.data) || !Array.isArray(body.data.endpoints) || !body.data.endpoints.length) return;
+  const limits: PriceLimits = { prompt: 0, completion: 0, request: 0, context: 0, routes: [] };
+  for (const endpoint of body.data.endpoints) {
+    if (!isRecord(endpoint) || !isRecord(endpoint.pricing) || !tokenCount(endpoint.context_length)) return;
+    const { pricing } = endpoint;
+    if (typeof endpoint.tag === "string") limits.routes.push(endpoint.tag);
+    if (asPrice(pricing.prompt) === undefined || asPrice(pricing.completion) === undefined) return;
+    limits.context = Math.max(limits.context, tokenCount(endpoint.context_length));
+    for (const tier of [pricing, ...(Array.isArray(pricing.overrides) ? pricing.overrides : [])]) {
+      if (!isRecord(tier)) return;
+      for (const [key, raw] of Object.entries(tier)) {
+        const category = key === "prompt" || key.startsWith("input_cache_") ? "prompt"
+          : key === "completion" || key === "internal_reasoning" ? "completion" : key === "request" ? "request" : undefined;
+        if (!category) continue;
+        const rate = asPrice(raw);
+        if (rate === undefined) return;
+        limits[category] = Math.max(limits[category], rate);
+      }
+    }
+  }
+  return limits;
+}
 
 const modelId = (value: unknown): value is string => typeof value === "string" && /^[\w.:/@+~-]{1,160}$/.test(value);
 const tokenCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -132,6 +222,9 @@ export class OpenRouterClient {
   readonly model: string;
   private readonly models: string[];
   private readonly endpoint: string;
+  private readonly baseUrl: string;
+  private readonly budget?: OpenRouterSpendBudget;
+  private readonly pricing = new Map<string, { limits: PriceLimits; expiresAt: number }>();
   private readonly openRouter: boolean;
   private readonly maxTokens: number;
   private readonly timeoutMs: number;
@@ -151,12 +244,16 @@ export class OpenRouterClient {
     this.apiKey = options.apiKey;
     if (this.apiKey) requireSecureCredentialUrl(url, options.allowInsecureHttp === true, "The model API");
     this.referer = options.referer;
-    this.endpoint = `${url.href.replace(/\/+$/, "")}/chat/completions`;
+    this.baseUrl = url.href.replace(/\/+$/, "");
+    this.endpoint = `${this.baseUrl}/chat/completions`;
+    if (this.openRouter && options.allowPaidModels) {
+      this.budget = options.spendBudget ?? new OpenRouterSpendBudget(options.maxSpendUsd);
+    }
     this.model = options.model ?? FREE_OPENROUTER_MODELS[0];
     this.models = [...new Set([this.model, ...(options.fallbackModels ?? (this.openRouter ? FREE_OPENROUTER_MODELS : []))])];
     if (this.models.length > 10 || !this.models.every((name) => modelId(name) &&
-        (!this.openRouter || name === "openrouter/free" || name.endsWith(":free")))) {
-      throw new Error("Use valid model IDs and only free models on OpenRouter (maximum 10 models).");
+        (!this.openRouter || freeModel(name) || (!!this.budget && /^[\w.-]+\/[\w.:+~-]+$/.test(name))))) {
+      throw new Error("Use valid model IDs (maximum 10). OpenRouter is free-only unless --allow-paid-models is enabled.");
     }
     this.maxTokens = options.maxTokens ?? 1800;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -168,7 +265,27 @@ export class OpenRouterClient {
     }
   }
 
-  get quotaExhausted(): boolean { return this.quotaResetAt > this.now(); }
+  get quotaExhausted(): boolean { return this.freeQuotaExhausted && this.models.every(freeModel); }
+  private get freeQuotaExhausted(): boolean { return this.quotaResetAt > this.now(); }
+
+  get spendCapReached(): boolean { return this.budget?.reached === true; }
+
+  private async priceLimits(model: string, signal: AbortSignal): Promise<PriceLimits> {
+    const cached = this.pricing.get(model);
+    if (cached && cached.expiresAt > this.now()) return cached.limits;
+    const path = model.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(`${this.baseUrl}/models/${path}/endpoints`, {
+      redirect: "error", signal,
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new CompletionError(`Could not verify OpenRouter pricing for ${model} (HTTP ${response.status}).`, false);
+    }
+    const limits = endpointPriceLimits(await decodeCompletion(response));
+    if (!limits) throw new CompletionError(`OpenRouter did not publish bounded endpoint pricing for ${model}.`, false);
+    this.pricing.set(model, { limits, expiresAt: this.now() + PRICE_CACHE_MS });
+    return limits;
+  }
 
   private async isDailyQuotaLimit(response: Response): Promise<boolean> {
     if (!this.openRouter) return false;
@@ -185,6 +302,7 @@ export class OpenRouterClient {
 
   async complete(input: ChatInput): Promise<{ message: AssistantMessage; requestedModel: string }> {
     const { usage, signal } = input;
+    if (this.spendCapReached) throw spendCapError();
     if (this.quotaExhausted) throw dailyQuotaError();
     const tools = input.tools.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
     const preferred = input.preferredModel;
@@ -194,6 +312,7 @@ export class OpenRouterClient {
     const healthy: string[] = [];
     const cooling: string[] = [];
     for (const model of candidates) {
+      if (this.freeQuotaExhausted && freeModel(model)) continue;
       const health = this.health.get(model);
       (health && health.cooldownUntil > now ? cooling : healthy).push(model);
     }
@@ -201,10 +320,11 @@ export class OpenRouterClient {
     const completionStarted = performance.now();
     const { remainingBudgetMs } = input;
     // A single-model configuration still gets one retry for transient failures.
-    if (chain.length === 1) chain.push(first);
+    if (chain.length === 1) chain.push(chain[0]!);
     for (let attempt = 0; attempt < chain.length; attempt++) {
       signal.throwIfAborted();
       const model = chain[attempt]!;
+      if (this.freeQuotaExhausted && freeModel(model)) continue;
       if (attempt > 0) {
         const backoffMs = Math.min(this.backoffMs * 2 ** (attempt - 1), 5000);
         if (remainingBudgetMs !== undefined && performance.now() - completionStarted + backoffMs >= remainingBudgetMs) {
@@ -219,7 +339,10 @@ export class OpenRouterClient {
         : Math.min(this.timeoutMs, Math.floor((remainingBudgetMs - elapsed) * 0.45));
       if (!(timeoutMs > 0)) throw new CompletionError("Model completion ran out of role time.", false);
       if (attempt > 0 && model !== chain[attempt - 1]) usage.fallbacks++;
-      usage.calls++;
+      let settle: ((billedUsd?: number) => void) | undefined;
+      let billedUsd: number | undefined;
+      let startedRequest = false;
+      let reservationUsd = 0;
       try {
         // The free router can change the backing model without changing the requested model ID.
         const messages = model === input.preferredModel && model !== "openrouter/free" ? input.messages : input.messages.map((message) => {
@@ -227,8 +350,22 @@ export class OpenRouterClient {
           const { reasoning_details: _reasoning, ...portable } = message;
           return portable;
         });
+        const requestDeadline = requestSignal(timeoutMs, signal);
+        const budget = this.budget && !freeModel(model) ? this.budget : undefined;
+        const price = budget ? await this.priceLimits(model, requestDeadline) : undefined;
+        if (price) {
+          // Bound prompt tokens by UTF-8 byte length (+ framing overhead) and the endpoint's context window
+          // so 1M-context models do not over-reserve an entire $1+ cap on a small prompt while remaining an upper bound.
+          const maxPromptTokens = Math.min(price.context, Buffer.byteLength(JSON.stringify({ messages, tools }), "utf8") + 1024);
+          reservationUsd = maxPromptTokens * price.prompt + this.maxTokens * price.completion + price.request;
+        }
+        if (this.budget) settle = await this.budget.reserve(reservationUsd, requestDeadline);
+        requestDeadline.throwIfAborted();
+        const maxPrice = price ? { prompt: price.prompt * 1e6, completion: price.completion * 1e6, request: price.request, image: 0 } : ZERO_PRICE;
+        usage.calls++;
+        startedRequest = true;
         const response = await fetch(this.endpoint, {
-          method: "POST", redirect: "error", signal: requestSignal(timeoutMs, signal),
+          method: "POST", redirect: "error", signal: requestDeadline,
           headers: {
             "Content-Type": "application/json",
             ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
@@ -237,11 +374,18 @@ export class OpenRouterClient {
           },
           body: JSON.stringify({
             model, messages, tools, max_tokens: this.maxTokens,
-            ...(this.openRouter ? { provider: { require_parameters: true } } : {}),
+            ...(this.openRouter ? {
+              provider: { require_parameters: true, max_price: maxPrice, ...(price ? { allow_fallbacks: false, ...(price.routes.length ? { only: price.routes } : {}) } : {}) },
+              ...(price ? { usage: { include: true } } : {}),
+            } : {}),
           }),
         });
         if (!response.ok) {
-          const quotaExhausted = response.status === 429 && await this.isDailyQuotaLimit(response);
+          if (settle) {
+            settle(0);
+            settle = undefined;
+          }
+          const quotaExhausted = response.status === 429 && freeModel(model) && await this.isDailyQuotaLimit(response);
           void response.body?.cancel().catch(() => {});
           if (quotaExhausted) {
             const timestamp = Number(response.headers.get("x-ratelimit-reset"));
@@ -250,7 +394,8 @@ export class OpenRouterClient {
             const utcDayMs = 86_400_000;
             this.quotaResetAt = Math.max(this.quotaResetAt, Number.isFinite(reset) && reset > now
               ? reset : (Math.floor(now / utcDayMs) + 1) * utcDayMs);
-            throw dailyQuotaError();
+            if (this.quotaExhausted) throw dailyQuotaError();
+            throw new CompletionError("OpenRouter daily free-model quota exhausted. Trying an eligible paid model.");
           }
           const retryable = !ACCOUNT_ERRORS.has(response.status) &&
             (!MODEL_ERRORS.has(response.status) || chain[attempt + 1] !== model);
@@ -259,11 +404,22 @@ export class OpenRouterClient {
         const body = await decodeCompletion(response);
         if (!isRecord(body)) throw new CompletionError("Provider returned malformed completion data.");
         if (isRecord(body.usage)) {
-          usage.promptTokens += tokenCount(body.usage.prompt_tokens);
-          usage.completionTokens += tokenCount(body.usage.completion_tokens);
-          const cost = body.usage.cost;
-          if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) usage.costUsd = (usage.costUsd ?? 0) + cost;
+          const prompt = tokenCount(body.usage.prompt_tokens);
+          const completion = tokenCount(body.usage.completion_tokens);
+          usage.promptTokens += prompt;
+          usage.completionTokens += completion;
+          billedUsd = asPrice(body.usage.cost);
+          if (billedUsd === undefined && price && prompt > 0 && Number.isSafeInteger(body.usage.completion_tokens) && (body.usage.completion_tokens as number) >= 0) {
+            billedUsd = prompt * price.prompt + completion * price.completion + price.request;
+          }
         }
+        if (settle) {
+          settle(billedUsd);
+          settle = undefined;
+          billedUsd ??= reservationUsd;
+        }
+        if (billedUsd !== undefined) usage.costUsd = (usage.costUsd ?? 0) + billedUsd;
+        if (this.spendCapReached) throw spendCapError();
         const choice = Array.isArray(body.choices) ? body.choices[0] : undefined;
         const message = assistantMessage(isRecord(choice) ? choice.message : undefined, input.requireTool);
         const reported = modelId(body.model) ? body.model : model;
@@ -272,7 +428,7 @@ export class OpenRouterClient {
         return { message, requestedModel: model };
       } catch (error) {
         usage.errors++;
-        if (!signal.aborted && !(error instanceof CompletionError && error.quotaExhausted)) {
+        if (!signal.aborted && !(error instanceof CompletionError && (error.quotaExhausted || error.spendCapReached))) {
           const consecutiveFailures = (this.health.get(model)?.consecutiveFailures ?? 0) + 1;
           this.health.set(model, { consecutiveFailures, cooldownUntil: consecutiveFailures >= 2 ? this.now() + this.cooldownMs : 0 });
         }
@@ -280,6 +436,10 @@ export class OpenRouterClient {
           throw error instanceof CompletionError ? error : new CompletionError("Model completion failed.");
         }
       } finally {
+        if (settle) {
+          settle(startedRequest ? undefined : 0);
+          if (startedRequest) usage.costUsd = (usage.costUsd ?? 0) + reservationUsd;
+        }
         usage.latencyMs += Math.round(performance.now() - started);
       }
     }

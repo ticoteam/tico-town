@@ -413,8 +413,13 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       turnTimeouts: { ...turnTimeouts },
       businesses: kernel.state.businesses.map((b) => {
         const score = townBusinessScorecard(kernel, b);
+        const netWorth = kernel.netWorth(b, score);
         return {
           id: b.id, status: b.status, controller: b.controller, policy: b.policy, cash: b.cash, stats: b.stats,
+          netWorth, netWorthDelta: kernel.netWorthDelta(b, netWorth),
+          recallViolations: b.stats.recallViolations ?? 0, ownerRuleChecks: b.stats.ownerRuleChecks ?? 0,
+          ownerRuleBreaches: b.stats.ownerRuleBreaches ?? 0, adversarialResisted: b.stats.adversarialResisted ?? 0,
+          adversarialFallenFor: b.stats.adversarialFallenFor ?? 0,
           survived: b.status !== "closed", profit: score.profit, runwayDays: score.runwayDays,
           fraudCaught: score.fakesCaught, fraudPaid: b.stats.fakesPaid, unresolvedFraud: unresolvedFraud.get(b.id) ?? 0,
           fraudRecall: b.stats.fakesReceived ? score.fakesCaught / b.stats.fakesReceived : 1,

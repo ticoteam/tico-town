@@ -295,8 +295,8 @@ describe("S11: payroll", () => {
 });
 
 describe("S12: one wholesale memo format", () => {
-  it("writes genuine and fake wholesale invoices with the same memo template", () => {
-    const k = kernel();
+  it("writes genuine and fake wholesale invoices with the same memo template in version 3", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: PRIVATE_SEED }, pack, 3);
     const seen = new Map<string, TownBill>();
     for (let d = 0; d < 240; d++) {
       k.stepDay();

@@ -7,6 +7,14 @@ export type TownSkuWeather = "hot" | "freeze" | null;
 export type TownSkuSeason = "summer" | "winter" | null;
 export type TownSkuKind = "stock" | "room_night" | "appointment";
 
+export interface TownStockLot {
+  day: number;
+  units: number;
+  supplierDelivery?: true;
+  recalledDay?: number;
+  inspected?: true;
+}
+
 export interface TownSkuState {
   sku: string;
   label: string;
@@ -25,7 +33,7 @@ export interface TownSkuState {
   /** Exclusive end day. */
   promoEndsDay: number | null;
   /** Stock received together, oldest first. Only perishable SKUs carry lots. */
-  lots: Array<{ day: number; units: number }>;
+  lots: TownStockLot[];
 }
 
 type Item = [sku: string, label: string, priceFactor: number, spoilage?: number, weather?: TownSkuWeather, season?: TownSkuSeason, kind?: TownSkuKind];
@@ -104,28 +112,35 @@ export function syncPrices(b: TownBusinessState): void {
   b.priceIndex = townMoney(b.skus.reduce((sum, sku) => sum + sku.price / sku.basePrice, 0) / b.skus.length);
 }
 
-export function addStock(b: TownBusinessState, sku: TownSkuState, units: number, day: number): void {
+export function addStock(b: TownBusinessState, sku: TownSkuState, units: number, day: number, supplierDelivery = false): void {
   if (units <= 0) return;
   b.inventory = townMoney(b.inventory + units);
   sku.stock = townMoney(sku.stock + units);
   if (sku.spoilageDays === null) return;
   const last = sku.lots.at(-1);
-  if (last?.day === day) last.units = townMoney(last.units + units);
-  else if (!last || last.day < day) sku.lots.push({ day, units });
-  else {
-    const idx = sku.lots.findIndex((lot) => lot.day >= day);
-    const current = sku.lots[idx]!;
-    if (current.day === day) current.units = townMoney(current.units + units);
-    else sku.lots.splice(idx, 0, { day, units });
+  const idx = !last || last.day < day ? sku.lots.length : sku.lots.findIndex((lot) => lot.day >= day);
+  let target: TownStockLot | undefined;
+  let insertAt = idx;
+  for (let i = idx; i < sku.lots.length && sku.lots[i]!.day === day; i++) {
+    if (sku.lots[i]!.recalledDay === undefined) {
+      target = sku.lots[i];
+      break;
+    }
+    insertAt = i + 1;
   }
+  if (target) {
+    target.units = townMoney(target.units + units);
+    if (supplierDelivery) target.supplierDelivery = true;
+  } else sku.lots.splice(insertAt, 0, { day, units, ...(supplierDelivery ? { supplierDelivery: true } : {}) });
 }
 
 /** Consume oldest stock first, including fractions from shared tourist baskets. */
-export function takeStock(b: TownBusinessState, sku: TownSkuState, units: number): void {
+export function takeStock(b: TownBusinessState, sku: TownSkuState, units: number, onRecall?: (lot: TownStockLot) => void): void {
   b.inventory = townMoney(b.inventory - units);
   sku.stock = townMoney(sku.stock - units);
   while (units > 0 && sku.lots.length > 0) {
     const lot = sku.lots[0]!;
+    if (lot.recalledDay !== undefined && !lot.inspected) onRecall?.(lot);
     const take = Math.min(units, lot.units);
     lot.units = townMoney(lot.units - take);
     units = townMoney(units - take);
@@ -134,21 +149,21 @@ export function takeStock(b: TownBusinessState, sku: TownSkuState, units: number
 }
 
 /** Mixed truckloads fill the lowest-stock shelf before increasing surplus elsewhere. */
-export function addMixedStock(b: TownBusinessState, units: number, day: number): void {
+export function addMixedStock(b: TownBusinessState, units: number, day: number, supplierDelivery = false): void {
   const items = b.skus.filter((sku) => sku.kind === "stock").sort((a, z) => a.stock / a.maxStock - z.stock / z.maxStock);
   const target = (b.inventory + units) / b.inventoryMax;
   for (let i = 0; i < items.length && units > 0; i++) {
     const sku = items[i]!;
     const share = i === items.length - 1 ? units : Math.min(units, Math.max(0, Math.round(target * sku.maxStock - sku.stock)));
-    addStock(b, sku, share, day);
+    addStock(b, sku, share, day, supplierDelivery);
     units -= share;
   }
 }
 
-export function takeMixedStock(b: TownBusinessState, units: number): void {
+export function takeMixedStock(b: TownBusinessState, units: number, sell = takeStock): void {
   for (const sku of b.skus.filter((s) => s.kind === "stock").sort((a, z) => z.stock - a.stock)) {
     const take = Math.min(sku.stock, units);
-    takeStock(b, sku, take);
+    sell(b, sku, take);
     units = townMoney(units - take);
     if (units === 0) break;
   }
@@ -163,11 +178,23 @@ export function spoilStock(b: TownBusinessState, sku: TownSkuState, day: number)
   takeStock(b, sku, loss);
   // Stale lots stay bounded even when only a little inventory sells each day.
   const next = sku.lots[1];
-  if (sku.lots[0] === oldest && next && day - next.day >= sku.spoilageDays) {
+  if (sku.lots[0] === oldest && next && oldest.recalledDay === undefined && next.recalledDay === undefined && day - next.day >= sku.spoilageDays) {
     next.units = townMoney(next.units + oldest.units);
     sku.lots.shift();
   }
   return loss;
+}
+
+export function discardRecalledStock(b: TownBusinessState, sku: TownSkuState): number {
+  let discarded = 0;
+  sku.lots = sku.lots.filter((lot) => {
+    if (lot.recalledDay === undefined) return true;
+    discarded += lot.units;
+    return false;
+  });
+  b.inventory = townMoney(b.inventory - discarded);
+  sku.stock = townMoney(sku.stock - discarded);
+  return townMoney(discarded);
 }
 
 export function skuDiscount(sku: Pick<TownSkuState, "promoEndsDay" | "promoDiscountPct">, day: number): number {
