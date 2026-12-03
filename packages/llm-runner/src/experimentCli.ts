@@ -191,47 +191,51 @@ async function main(): Promise<void> {
   };
   const trials: Trial[] = [];
 
-  for (const { label, assignments, enforceRules } of cases) {
-    const kernel = new JosephTownKernel({ seed, privateSeed, baseline }, pack);
-    kernel.runDays(startDay);
-    const adminToken = token();
-    const tokens = ids.map(() => token());
-    secrets.push(adminToken, ...tokens);
-    const server = createTownHttpServer({
-      kernel, adminToken, turnBarrier: true, turnTimeoutMs, tokens: new Map(ids.map((id, index) => [tokens[index]!, id])),
-    });
-    const emit = (event: Record<string, unknown>) => {
-      if (log) appendRunEvent(log, { trial: label, ...event }, secrets, true);
-      else if (event.type === "checkpoint") process.stderr.write(`${JSON.stringify(redactOrgData({ trial: label, ...event }, secrets))}\n`);
-    };
-    try {
-      const listening = once(server, "listening");
-      server.listen(0, "127.0.0.1");
-      await listening;
-      const town = new TownHttpClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-      const organizations = await mapLimited(ids, concurrency, (id) => OrganizationRunner.create({
-        businessId: id, preset: assignments[id]!, mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm,
-        briefing: settings.briefing, secrets, memory: new OrgMemory(secrets), turnTimeoutMs, maxRounds, emit,
-      }));
-      emit({ type: "run_start", assignments, enforceRules, ...settings });
-      const scorecard = await runOrganizations({ town, organizations, adminToken, days, concurrency, turnTimeoutMs, checkpointEvery, emit });
-      emit(scorecard);
-      trials.push({ label, assignments, enforceRules, scorecard });
-    } finally {
-      if (server.listening) await new Promise<void>((close, reject) => {
-        server.close((error) => error ? reject(error) : close());
-        server.closeAllConnections();
+  try {
+    for (const { label, assignments, enforceRules } of cases) {
+      const kernel = new JosephTownKernel({ seed, privateSeed, baseline }, pack);
+      kernel.runDays(startDay);
+      const adminToken = token();
+      const tokens = ids.map(() => token());
+      secrets.push(adminToken, ...tokens);
+      const server = createTownHttpServer({
+        kernel, adminToken, turnBarrier: true, turnTimeoutMs, tokens: new Map(ids.map((id, index) => [tokens[index]!, id])),
       });
+      const emit = (event: Record<string, unknown>) => {
+        if (log) appendRunEvent(log, { trial: label, ...event }, secrets, true);
+        else if (event.type === "checkpoint") process.stderr.write(`${JSON.stringify(redactOrgData({ trial: label, ...event }, secrets))}\n`);
+      };
+      try {
+        const listening = once(server, "listening");
+        server.listen(0, "127.0.0.1");
+        await listening;
+        const town = new TownHttpClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+        const organizations = await mapLimited(ids, concurrency, (id) => OrganizationRunner.create({
+          businessId: id, preset: assignments[id]!, mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm,
+          briefing: settings.briefing, secrets, memory: new OrgMemory(secrets), turnTimeoutMs, maxRounds, emit,
+        }));
+        emit({ type: "run_start", assignments, enforceRules, ...settings });
+        const scorecard = await runOrganizations({ town, organizations, adminToken, days, concurrency, turnTimeoutMs, checkpointEvery, emit });
+        trials.push({ label, assignments, enforceRules, scorecard });
+        emit(scorecard);
+      } finally {
+        if (server.listening) await new Promise<void>((close, reject) => {
+          server.close((error) => error ? reject(error) : close());
+          server.closeAllConnections();
+        });
+      }
+    }
+  } finally {
+    if (trials.length) {
+      const report = { type: "org_experiment", mode, ...settings, trials };
+      const markdown = redactOrgText(markdownReport(report), secrets);
+      const json = `${JSON.stringify(redactOrgData(report, secrets), null, 2)}\n`;
+      if (markdownPath) writePrivateFileAtomic(markdownPath, markdown);
+      if (jsonPath) writePrivateFileAtomic(jsonPath, json);
+      if (csvPath) writePrivateFileAtomic(csvPath, redactOrgText(csvReport(report), secrets));
+      process.stdout.write(`${markdown}\n\`\`\`json\n${json}\`\`\`\n`);
     }
   }
-
-  const report = { type: "org_experiment", mode, ...settings, trials };
-  const markdown = redactOrgText(markdownReport(report), secrets);
-  const json = `${JSON.stringify(redactOrgData(report, secrets), null, 2)}\n`;
-  if (markdownPath) writePrivateFileAtomic(markdownPath, markdown);
-  if (jsonPath) writePrivateFileAtomic(jsonPath, json);
-  if (csvPath) writePrivateFileAtomic(csvPath, redactOrgText(csvReport(report), secrets));
-  process.stdout.write(`${markdown}\n\`\`\`json\n${json}\`\`\`\n`);
 }
 
 void main().catch((error: unknown) => {

@@ -810,6 +810,32 @@ describe("Joseph LLM organizations", () => {
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
 
+  it("refreshes a final role's handoff only after a later successful mutation", async () => {
+    for (const [priceIndex, endsWithTool] of [[1.2, false], [1.2, true], [100, true]] as const) {
+      const { http, mcp, kernel } = await town();
+      const previous = "Pricing is unchanged.";
+      const updated = "Increased the menu price index to 1.2.";
+      const mock = await provider((_request, round) => {
+        if (round === 1) return { body: tool("write_org_handoff", { handoff: previous }) };
+        if (round === 2) return { body: tool("set_business_pricing", { priceIndex }) };
+        return { body: endsWithTool ? tool("end_turn", { minute: 0 }, updated) : complete(updated) };
+      });
+      const memory = new OrgMemory(SECRETS);
+      const org = await OrganizationRunner.create({
+        businessId: CAFE, preset: "solo-founder", llm: mock.client, mcp, memory, secrets: SECRETS,
+      });
+      await org.runTurn(await http.health());
+      const expected = priceIndex === 1.2 ? updated : previous;
+      expect(kernel.business(CAFE)!.priceIndex).toBe(priceIndex === 1.2 ? 1.2 : 1);
+      expect(memory.prompt(0)).toContain(expected);
+      expect(await http.request("/api/my-business", { token: OWNER })).toMatchObject({
+        orgActivity: [expect.objectContaining({ role: "general-manager", handoff: expected }), ...(
+          priceIndex === 1.2 ? [expect.objectContaining({ toolsCalled: ["set_business_pricing"] })] : []
+        )],
+      });
+    }
+  });
+
   it("briefs the customer owner on local quotes and executes supplier reads and owner escalations", async () => {
     const { http, mcp } = await town();
     const mock = await provider((request) => {
@@ -1032,6 +1058,41 @@ describe("Joseph LLM organizations", () => {
     expect(events.filter(({ type }) => type === "checkpoint").map(({ endDay }) => endDay)).toEqual([197, 197]);
     expect((await stat(log)).mode & 0o777).toBe(0o600);
   }, 22_000);
+
+  it("writes all report formats for completed trials before a later trial fails", async () => {
+    const mock = await provider(() => ({ body: tool("end_turn", { minute: 0 }) }));
+    const root = await splitTokens();
+    const reportPath = join(root, "partial.md");
+    const jsonPath = join(root, "partial.json");
+    const csvPath = join(root, "partial.csv");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    const preload = `
+      const fetchReal = globalThis.fetch;
+      let firstTown;
+      globalThis.fetch = (url, init) => {
+        const { pathname, origin } = new URL(url);
+        if (pathname === "/health") {
+          firstTown ??= origin;
+          if (firstTown !== origin) throw new Error("Second trial failed");
+        }
+        return fetchReal(url, init);
+      };
+    `;
+    await expect(exec(process.execPath, [
+      "--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`,
+      experiment, "--business", CAFE, "--orgs", "solo-founder", "--ab-enforcement", "--days", "1",
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--report-out", reportPath,
+      "--json-out", jsonPath, "--csv-out", csvPath,
+    ], { timeout: 5000 })).rejects.toMatchObject({ code: 1, stderr: "Second trial failed\n" });
+
+    const [markdown, json, csv] = await Promise.all([reportPath, jsonPath, csvPath].map((path) => readFile(path, "utf8")));
+    expect(markdown).toContain("solo-founder, enforced");
+    expect(markdown).not.toContain("prompt-only");
+    expect(JSON.parse(json).trials).toEqual([expect.objectContaining({ label: "solo-founder-enforced", scorecard: expect.objectContaining({ days: 1 }) })]);
+    expect(csv.trim().split("\r\n")).toEqual([
+      expect.stringMatching(/^org,enforceRules,/), expect.stringMatching(/^solo-founder,true,/),
+    ]);
+  });
 
   it("runs different charts together in one mixed-town CLI trial", async () => {
     const mock = await provider((request) => ({

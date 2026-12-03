@@ -235,6 +235,10 @@ export class OrganizationRunner {
     ];
     let preferredModel: string | undefined;
     let handoff = "";
+    let mutatedAfterHandoff = false;
+    const finishHandoff = (note: string) => {
+      if (note && (!handoff || mutatedAfterHandoff)) handoff = note;
+    };
     let failed = false;
     const publish = async (reads: string[] = [], note?: string, interrupted?: boolean, metrics?: OrgTelemetry) => {
       // A role can exhaust its work budget before it reports its handoff.
@@ -269,7 +273,7 @@ export class OrganizationRunner {
         if (message.content) message.content = safe(message.content);
         const note = () => message.content?.replace(/\s+/g, " ").trim().slice(0, HANDOFF_CHARS) ?? "";
         if (!message.tool_calls?.length) {
-          handoff ||= note();
+          finishHandoff(note());
           break;
         }
         messages.push(message);
@@ -296,6 +300,7 @@ export class OrganizationRunner {
             }
             if (name === HANDOFF_TOOL.name) {
               handoff = (args.handoff as string).replace(/\s+/g, " ").trim();
+              mutatedAfterHandoff = false;
               complete = !finalRole;
               result = { ok: true, result: { saved: true } };
             } else {
@@ -313,6 +318,7 @@ export class OrganizationRunner {
                 accepted.add(name);
                 if (mutation) {
                   telemetry.mutationCalls++;
+                  if (handoff) mutatedAfterHandoff = true;
                   pendingMutations.add(name);
                 }
               } else {
@@ -325,7 +331,7 @@ export class OrganizationRunner {
         }
         if (pendingMutations.size) await publish();
         if (complete) {
-          handoff ||= note();
+          finishHandoff(note());
           break;
         }
       }

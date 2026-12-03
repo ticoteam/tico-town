@@ -28,8 +28,11 @@ export function fnv1a(text: string): number {
 
 /** Hash of a salt and up to three integer keys. */
 export function hashKeys(salt: number, a: number, b: number, c: number): number {
-  let h = fmix32(salt ^ 0x9e3779b9);
-  h = fmix32((h ^ (a | 0)) + 0x632be5ab);
+  return hashFromMixedSalt(fmix32(salt ^ 0x9e3779b9), a, b, c);
+}
+
+function hashFromMixedSalt(salt: number, a: number, b: number, c: number): number {
+  let h = fmix32((salt ^ (a | 0)) + 0x632be5ab);
   h = fmix32((h ^ Math.imul(b | 0, 0x27d4eb2f)) + 0x85157af5);
   h = fmix32(h ^ Math.imul(c | 0, 0x165667b1));
   return h;
@@ -38,15 +41,15 @@ export function hashKeys(salt: number, a: number, b: number, c: number): number 
 /** One named CRN stream: `u(a, b, c)` is a float in [0, 1) keyed by up to three integers. */
 export class TownStream {
   readonly name: string;
-  private readonly salt: number;
+  private readonly mixedSalt: number;
 
   constructor(seed: number, name: string) {
     this.name = name;
-    this.salt = fmix32((seed >>> 0) ^ fnv1a(name));
+    this.mixedSalt = fmix32(fmix32((seed >>> 0) ^ fnv1a(name)) ^ 0x9e3779b9);
   }
 
   u(a: number, b = 0, c = 0): number {
-    return hashKeys(this.salt, a, b, c) / 4294967296;
+    return hashFromMixedSalt(this.mixedSalt, a, b, c) / 4294967296;
   }
 
   /** Integer in [0, n). */
