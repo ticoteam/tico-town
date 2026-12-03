@@ -6,7 +6,8 @@ import { OrgMemory } from "./orgMemory.js";
 import { ROLE_BRIEFS, orgComposition, orgRoles, roleCanUse, type OrgComposition, type OrgPreset } from "./orgPresets.js";
 import { isRecord, redactOrgData, requestSignal } from "./wire.js";
 
-const ACK_BUDGET_MS = 5000;
+export const ACK_BUDGET_MS = 5000;
+const ACTIVITY_GRACE_MS = 1500;
 const HANDOFF_CHARS = 600;
 const READ_TOOLS = new Set(["get_town_status", "get_my_business", "get_inbox", "list_bills", "list_receivables", "list_staff", "list_customer_threads", "list_local_suppliers"]);
 const HANDOFF_TOOL: McpToolDefinition = {
@@ -57,6 +58,7 @@ const USAGE_NUMBERS = ["calls", "promptTokens", "completionTokens", "toolCalls",
 function addUsage(target: Usage, entry: Usage): void {
   for (const field of USAGE_NUMBERS) target[field] += entry[field];
   if (entry.modelUsed) target.modelUsed = entry.modelUsed;
+  if (entry.costUsd !== undefined) target.costUsd = (target.costUsd ?? 0) + entry.costUsd;
 }
 
 export class OrganizationRunner {
@@ -106,9 +108,12 @@ export class OrganizationRunner {
     if (clock.finished) return;
     const { mcp, memory, emit } = this.options;
     const shouldWork = clock.day > this.lastDay;
-    const workBudget = this.turnTimeoutMs - ACK_BUDGET_MS;
+    const activityBudget = this.turnTimeoutMs - ACK_BUDGET_MS;
+    const workBudget = activityBudget - Math.min(ACTIVITY_GRACE_MS, Math.floor(activityBudget / 2));
     const deadline = performance.now() + workBudget;
-    const work = requestSignal(workBudget, workDeadline);
+    // The activity grace period ends before the acknowledgment reserve begins.
+    const activity = requestSignal(activityBudget, workDeadline);
+    const work = requestSignal(workBudget, activity);
     const turnDeadline = AbortSignal.timeout(this.turnTimeoutMs);
     let worked = false;
     let acknowledged = false;
@@ -123,7 +128,7 @@ export class OrganizationRunner {
           if (work.aborted) break;
           const allowed = tools.filter(({ name }) => roleCanUse(this.composition, role, name));
           const roleBudget = Math.max(1, Math.floor((deadline - performance.now()) / (roles.length - index)));
-          const handoff = await this.runRole(role, allowed, clock, handoffs, requestSignal(roleBudget, work), turnDeadline);
+          const handoff = await this.runRole(role, allowed, clock, handoffs, requestSignal(roleBudget, work), activity);
           if (handoff) {
             handoffs.set(role, handoff);
             memory.remember(clock.day, role, handoff);
@@ -162,11 +167,12 @@ export class OrganizationRunner {
     }
   }
 
-  private async runRole(role: OrgRole, tools: McpToolDefinition[], clock: TownClock, handoffs: ReadonlyMap<OrgRole, string>, signal: AbortSignal, turnDeadline: AbortSignal): Promise<string> {
+  private async runRole(role: OrgRole, tools: McpToolDefinition[], clock: TownClock, handoffs: ReadonlyMap<OrgRole, string>, signal: AbortSignal, activityDeadline: AbortSignal): Promise<string> {
     const { mcp, llm, memory, secrets, emit } = this.options;
     const usage = emptyUsage();
     const safe = (value: string) => redactOrgText(value, secrets);
     const accepted = new Set<string>();
+    const pendingMutations = new Set<string>();
     const roleTools = [...tools, HANDOFF_TOOL];
     const byName = new Map(roleTools.map((tool) => [tool.name, tool]));
     const incoming = ORG_ROLES.flatMap((prior) => handoffs.has(prior) ? [`${prior === "controller" ? "Finance" : "Ops"} Handoff: ${handoffs.get(prior)}`] : []);
@@ -188,16 +194,17 @@ export class OrganizationRunner {
     let failed = false;
     const started = performance.now();
 
-    const publish = async (names: string[], note?: string, interrupted?: boolean) => {
+    const publish = async (reads: string[] = [], note?: string, interrupted?: boolean) => {
       // A role can exhaust its work budget before it reports its handoff.
-      const activitySignal = interrupted ? turnDeadline : signal;
+      const activitySignal = interrupted ? activityDeadline : signal;
       if (activitySignal.aborted) return;
       try {
         await mcp.postActivity({
           role, model: safe(usage.modelUsed ?? llm.model), requestedModel: safe(preferredModel ?? llm.model),
-          toolsCalled: names, latencyMs: Math.round(performance.now() - started), absoluteMinute: clock.absoluteMinute,
+          toolsCalled: [...pendingMutations, ...reads], latencyMs: Math.round(performance.now() - started), absoluteMinute: clock.absoluteMinute,
           ...(note ? { handoff: note } : {}), ...(interrupted ? { interrupted } : {}),
         }, activitySignal);
+        pendingMutations.clear();
       } catch {
         emit?.({ type: "org_activity_error", businessId: this.businessId, role, day: clock.day });
       }
@@ -217,7 +224,6 @@ export class OrganizationRunner {
           break;
         }
         messages.push(message);
-        const changed: string[] = [];
         let complete = false;
         for (const call of message.tool_calls) {
           signal.throwIfAborted();
@@ -236,7 +242,7 @@ export class OrganizationRunner {
             if (name === "end_turn") {
               // Defer the actual barrier acknowledgment to runTurn's finalizer.
               complete = true;
-              continue;
+              break;
             }
             if (name === HANDOFF_TOOL.name) {
               handoff = (args.handoff as string).replace(/\s+/g, " ").trim();
@@ -247,13 +253,13 @@ export class OrganizationRunner {
               result = await mcp.call(name, args, signal, clock.absoluteMinute);
               if (result.ok) {
                 accepted.add(name);
-                if (!READ_TOOLS.has(name)) changed.push(name);
+                if (!READ_TOOLS.has(name)) pendingMutations.add(name);
               }
             }
           }
           messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(redactOrgData(result, secrets)) });
         }
-        if (changed.length) await publish(changed);
+        if (pendingMutations.size) await publish();
         if (complete) {
           handoff ||= note();
           break;
@@ -262,6 +268,7 @@ export class OrganizationRunner {
     } catch {
       failed = true;
     }
+    failed ||= signal.aborted;
     const decisions = [...accepted].filter((tool) => !READ_TOOLS.has(tool));
     if (!handoff) handoff = decisions.length ? `Completed: ${decisions.join(", ")}.` : "";
     await publish([...accepted].filter((name) => READ_TOOLS.has(name)), handoff, failed);

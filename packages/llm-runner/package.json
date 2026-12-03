@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && vitest run",
+    "test": "pnpm --filter @tico-town/mcp-server... build && tsc -p tsconfig.json && vitest run",
     "llm-run": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node dist/cli.js"
   },
   "dependencies": { "@tico-town/kernel": "workspace:*" },

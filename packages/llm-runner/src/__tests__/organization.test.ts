@@ -4,12 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { addCustomerThread, createTownStreams, JosephTownKernel, TOWN_MCP_TOOLS } from "@tico-town/kernel";
 import { createTownHttpServer } from "@tico-town/mcp-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, orgComposition, runOrganizations } from "../index.js";
+import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, emptyUsage, orgComposition, runOrganizations } from "../index.js";
 
 const CAFE = "cheyenne-cafe";
 const EARTH = "unique-earth";
@@ -37,6 +38,7 @@ interface RequestData {
 const servers: Server[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => {
     server.close(() => resolve());
     server.closeAllConnections();
@@ -134,6 +136,88 @@ async function warmCafe() {
 }
 
 describe("Joseph LLM organizations", () => {
+  it("ignores a paid preferred model on OpenRouter and sums reported costs when present", async () => {
+    const costs = [0.125, 0.25, -1];
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => {
+      const cost = costs.shift();
+      const reply = tool("end_turn", { minute: 0 });
+      return Response.json({ ...reply, usage: { ...reply.usage, cost } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const llm = new OpenRouterClient({ apiKey: API_KEY });
+    const usage = emptyUsage();
+    for (let round = 0; round < 3; round++) {
+      await llm.complete({
+        messages: [], tools: [], usage, requireTool: true,
+        preferredModel: "openai/paid-test-model", signal: AbortSignal.timeout(2000),
+      });
+    }
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(String(init.body)).model])).toEqual(
+      Array(3).fill(["https://openrouter.ai/api/v1/chat/completions", FREE_OPENROUTER_MODELS[0]]),
+    );
+    expect(usage.costUsd).toBe(0.375);
+  });
+
+  it("requires HTTPS for credentials outside loopback and honors private-network opt-in", async () => {
+    const fetchMock = vi.fn(async (_url: string | URL, _init: RequestInit) => Response.json(tool("end_turn", { minute: 0 })));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(() => new OpenRouterClient({ apiKey: API_KEY, baseUrl: "http://provider.invalid/v1" })).toThrow("The model API requires HTTPS");
+    for (const host of ["openrouter.ai", "openrouter.ai.", "eu.openrouter.ai"]) {
+      expect(() => new OpenRouterClient({
+        apiKey: API_KEY, baseUrl: `http://${host}/api/v1`, allowInsecureHttp: true,
+      })).toThrow("OpenRouter requires HTTPS");
+    }
+    for (const [url, opts] of [
+      ["http://provider.invalid/v1", { apiKey: API_KEY, allowInsecureHttp: true }],
+      ["http://provider.invalid/v1", {}],
+      ["http://127.0.0.1:8789/v1", { apiKey: API_KEY }],
+      ["https://provider.invalid/v1", { apiKey: API_KEY }],
+    ] as const) {
+      const client = new OpenRouterClient({ baseUrl: url, ...opts });
+      await client.complete({ messages: [], tools: [], usage: emptyUsage(), requireTool: true, signal: AbortSignal.timeout(2000) });
+    }
+    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init.headers).get("authorization"))).toEqual([
+      `Bearer ${API_KEY}`, null, `Bearer ${API_KEY}`, `Bearer ${API_KEY}`,
+    ]);
+    fetchMock.mockClear();
+    const remote = new TownHttpClient("http://town.invalid");
+    await expect(remote.request("/mcp", { token: TOKEN })).rejects.toThrow("The Joseph API requires HTTPS");
+    await expect(remote.request("/api/admin/stats", { headers: { authorization: `Bearer ${ADMIN}` } })).rejects.toThrow("The Joseph API requires HTTPS");
+    const trusted = new TownHttpClient("http://town.invalid", { allowInsecureHttp: true });
+    await expect(trusted.request("//other.invalid/mcp", { token: TOKEN })).rejects.toThrow("configured origin");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await remote.request("/health");
+    await trusted.request("/mcp", { token: TOKEN });
+    await new TownHttpClient("http://127.0.0.1").request("/mcp", { token: TOKEN });
+    await new TownHttpClient("http://localhost").request("/mcp", { token: TOKEN });
+    await new TownHttpClient("http://[::1]").request("/mcp", { token: TOKEN });
+    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init.headers).get("authorization"))).toEqual([
+      null, `Bearer ${TOKEN}`, `Bearer ${TOKEN}`, `Bearer ${TOKEN}`, `Bearer ${TOKEN}`,
+    ]);
+  });
+
+  it("enforces model transport in the CLI and honors either explicit opt-in", async () => {
+    const args = [cliPath, "--tokens-dir", ".", "--base-url", "http://provider.invalid/v1", "--api-key-env", "LLM_TEST_KEY", "--days", "0"];
+    const env = { ...process.env, LLM_TEST_KEY: API_KEY, TICO_TOWN_ALLOW_INSECURE_HTTP: "0" };
+    await expect(exec(process.execPath, args, { env })).rejects.toMatchObject({
+      code: 1, stderr: expect.stringContaining("The model API requires HTTPS"),
+    });
+    for (const [command, childEnv] of [
+      [[...args, "--allow-insecure-http"], env],
+      [args, { ...env, TICO_TOWN_ALLOW_INSECURE_HTTP: "1" }],
+    ] as const) {
+      await expect(exec(process.execPath, command, { env: childEnv })).rejects.toMatchObject({
+        code: 1, stderr: expect.stringContaining("--days must be an integer"),
+      });
+    }
+    const tokens = await splitTokens();
+    await expect(exec(process.execPath, [
+      cliPath, "--tokens-dir", tokens, "--url", "http://town.invalid", "--base-url", "http://127.0.0.1:8789/v1",
+    ], { env, timeout: 1000 })).rejects.toMatchObject({
+      code: 1, stderr: expect.stringContaining("The Joseph API requires HTTPS"),
+    });
+  });
+
   it("runs finance, ops and management in sequence across days using live MCP schemas and rolling handoffs", async () => {
     const { k, b, complaint, fake } = await warmCafe();
     const day = k.state.day;
@@ -307,6 +391,54 @@ describe("Joseph LLM organizations", () => {
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
 
+  it("does not execute calls listed after the manager's end_turn", async () => {
+    const { http, mcp, kernel } = await town();
+    const before = kernel.business(CAFE)!.priceIndex;
+    const mock = await provider(() => ({
+      body: complete(null, [
+        rawCall("end_turn", '{"minute":0}'),
+        rawCall("set_business_pricing", '{"priceIndex":1.2}'),
+      ]),
+    }));
+    const org = await OrganizationRunner.create({ businessId: CAFE, preset: "solo", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS });
+    const call = vi.spyOn(mcp, "call");
+    await org.runTurn(await http.health());
+    expect(call.mock.calls.map(([name]) => name)).toEqual(["end_turn"]);
+    expect(kernel.business(CAFE)!.priceIndex).toBe(before);
+    expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
+  });
+
+  it("publishes a successful mutation from an interrupted batch once and keeps earlier publications separate", async () => {
+    const { k, fake } = await warmCafe();
+    const { http, mcp } = await town(k);
+    const mock = await provider((_request, round) => {
+      if (round === 1) return { body: tool("set_business_pricing", { priceIndex: 1.2 }) };
+      return { body: complete(null, [
+        rawCall("dispute_bill", JSON.stringify({ billId: fake.id, reason: "No matching dock receipt." })),
+        rawCall("get_my_business", "{}"),
+      ]) };
+    });
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "solo", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS, turnTimeoutMs: 5600,
+    });
+    const call = mcp.call.bind(mcp);
+    vi.spyOn(mcp, "call").mockImplementation((name, args, signal, minute) =>
+      name === "get_my_business" ? delay(30_000, undefined, { signal }).then(() => ({ ok: false, error: "Timeout expected." }))
+        : call(name, args, signal, minute));
+    const post = vi.spyOn(mcp, "postActivity");
+    await org.runTurn(await http.health());
+    expect(fake.status).toBe("written_off");
+    expect(post.mock.calls.map(([entry]) => entry)).toEqual([
+      expect.objectContaining({ toolsCalled: ["set_business_pricing"] }),
+      expect.objectContaining({ toolsCalled: ["dispute_bill"], interrupted: true }),
+    ]);
+    expect(await http.request("/api/state")).toMatchObject({ orgActivity: [
+      { summary: "Disputed an invoice", toolsCalled: ["dispute_bill"] },
+      { summary: "Updated pricing", toolsCalled: ["set_business_pricing"] },
+    ] });
+    expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
+  });
+
   it("acknowledges even when every model response is malformed", async () => {
     const { http, mcp } = await town();
     const mock = await provider(() => ({ body: { choices: [{ message: { tool_calls: [{ function: null }] } }] } }));
@@ -362,6 +494,24 @@ describe("Joseph LLM organizations", () => {
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
 
+  it("cancels a slow interruption report before the end_turn reserve", async () => {
+    const { http, mcp } = await town();
+    const mock = await provider(() => ({ hang: true }));
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "solo", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS, turnTimeoutMs: 5400,
+    });
+    const post = vi.spyOn(mcp, "postActivity").mockImplementation(async (_activity, signal) => {
+      await delay(30_000, undefined, { signal });
+    });
+    const started = performance.now();
+    await org.runTurn(await http.health());
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0]?.[0]).toMatchObject({ interrupted: true });
+    expect(post.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1700);
+    expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
+  });
+
   it("acknowledges each minute requested by a passive clock while working only once per day", async () => {
     const { http, mcp } = await town();
     const mock = await provider(() => ({ body: tool("end_turn", { minute: 0 }) }));
@@ -404,6 +554,37 @@ describe("Joseph LLM organizations", () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(memory.prompt(0)).toContain("Stock reviewed.");
     expect(await adminStats(http)).toMatchObject({ day: 1, turnTimeouts: { [CAFE]: 0, [EARTH]: 0 } });
+  });
+
+  it.each(["stalled request", "unchanged clock"])("caps the passive clock wait for a %s", async (scenario) => {
+    let requests = 0;
+    const origin = await listen(createServer((req, res) => {
+      expect(req.url).toBe("/health");
+      requests++;
+      if (requests > 1 && scenario === "stalled request") return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, town: "joseph-or", day: 0, absoluteMinute: 0, finished: false }));
+    }));
+    const started = performance.now();
+    await expect(runOrganizations({
+      town: new TownHttpClient(origin), organizations: [], days: 1, concurrency: 1, turnTimeoutMs: 90_000, clockWaitMs: 120,
+    })).rejects.toThrow("The external Joseph clock did not advance past minute 0.");
+    expect(requests).toBeGreaterThan(1);
+    expect(performance.now() - started).toBeLessThan(450);
+  });
+
+  it("rejects clock progress that arrives after the passive deadline", async () => {
+    const town = new TownHttpClient("http://127.0.0.1");
+    const health = vi.spyOn(town, "health")
+      .mockResolvedValueOnce({ day: 0, absoluteMinute: 0, finished: false })
+      .mockImplementationOnce(async () => {
+        await delay(150);
+        return { day: 1, absoluteMinute: 1440, finished: true };
+      });
+    await expect(runOrganizations({
+      town, organizations: [], days: 1, concurrency: 1, turnTimeoutMs: 90_000, clockWaitMs: 80,
+    })).rejects.toThrow("The external Joseph clock did not advance past minute 0.");
+    expect(health.mock.calls[1]?.[0]).toBeLessThanOrEqual(80);
   });
 
   it("rejects --drive-clock before model work when another active MCP business was omitted", async () => {

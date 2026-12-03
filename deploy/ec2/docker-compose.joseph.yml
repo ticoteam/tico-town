@@ -110,6 +110,8 @@ services:
       - /var/log/joseph/llm-orgs.jsonl
       - --memory-dir
       - /var/log/joseph/org-memory
+    environment:
+      TICO_TOWN_ALLOW_INSECURE_HTTP: "1"
     env_file:
       - path: ./.env.joseph
         required: false

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { redactOrgText } from "@tico-town/kernel";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
-import { OPENROUTER_URL, OpenRouterClient } from "./openrouter.js";
+import { OPENROUTER_URL, OpenRouterClient, isOpenRouterUrl } from "./openrouter.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_PRESETS, type OrgPreset } from "./orgPresets.js";
 import { OrganizationRunner } from "./orgRuntime.js";
@@ -23,6 +23,7 @@ const flags = {
   "base-url": { type: "string", default: process.env.LLM_BASE_URL },
   "fallback-models": { type: "string" },
   "api-key-env": { type: "string" },
+  "allow-insecure-http": { type: "boolean", default: false },
   referer: { type: "string" },
   "max-tokens": { type: "string", default: "1800" },
   "request-timeout-ms": { type: "string", default: "20000" },
@@ -45,6 +46,7 @@ const help = `Usage: pnpm llm-run --tokens-dir ./split [options]
   --base-url <url>                   OpenAI-compatible API base (default OpenRouter)
   --fallback-models <ids>            Comma-separated fallback models
   --api-key-env <name>                API key environment variable (default OPENROUTER_API_KEY)
+  --allow-insecure-http              Allow credentials over HTTP on a trusted private network
   --referer <url>                    Optional OpenRouter HTTP-Referer header
   --max-tokens <n> --max-rounds <n>   Model output and per-role round limits
   --request-timeout-ms <n>           Model request timeout (default 20000)
@@ -92,18 +94,19 @@ async function main(): Promise<void> {
   if (!tokensDir) throw new Error("--tokens-dir is required.");
   const invocationDir = process.env.INIT_CWD || process.cwd();
   const root = resolve(invocationDir, tokensDir);
-  const providerHost = httpUrl(values["base-url"] ?? OPENROUTER_URL).hostname;
-  const envName = values["api-key-env"] ?? (["openrouter.ai", "www.openrouter.ai"].includes(providerHost) ? "OPENROUTER_API_KEY" : undefined);
+  const providerUrl = httpUrl(values["base-url"] ?? OPENROUTER_URL);
+  const envName = values["api-key-env"] ?? (isOpenRouterUrl(providerUrl) ? "OPENROUTER_API_KEY" : undefined);
   if (envName !== undefined && !/^[a-z_][a-z_\d]*$/i.test(envName)) throw new Error("--api-key-env must be an environment variable name.");
   const apiKey = envName ? process.env[envName]?.trim() : undefined;
   for (const secret of new Set([apiKey, process.env.OPENROUTER_API_KEY?.trim()])) if (secret) secrets.push(secret);
+  const allowInsecureHttp = values["allow-insecure-http"] || process.env.TICO_TOWN_ALLOW_INSECURE_HTTP === "1";
   const llm = new OpenRouterClient({
-    apiKey, baseUrl: values["base-url"], model: values.model, referer: values.referer,
+    apiKey, allowInsecureHttp, baseUrl: values["base-url"], model: values.model, referer: values.referer,
     fallbackModels: values["fallback-models"] === undefined ? undefined : csv(values["fallback-models"]),
     maxTokens: number("max-tokens", values["max-tokens"], 1, 8192),
     timeoutMs: number("request-timeout-ms", values["request-timeout-ms"], 1, 120_000),
   });
-  const town = new TownHttpClient(values.url);
+  const town = new TownHttpClient(values.url, { allowInsecureHttp });
   const turnTimeoutMs = number("turn-timeout-ms", values["turn-timeout-ms"], 5001, 600_000);
   const maxRounds = number("max-rounds", values["max-rounds"], 1, 12);
   const concurrency = number("concurrency", values.concurrency, 1, 39);

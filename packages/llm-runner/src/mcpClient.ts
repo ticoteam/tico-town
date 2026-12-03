@@ -1,5 +1,5 @@
 import type { McpToolDefinition, OrgRole } from "@tico-town/kernel";
-import { httpUrl, isRecord, requestSignal } from "./wire.js";
+import { httpUrl, isRecord, requestSignal, requireSecureCredentialUrl } from "./wire.js";
 
 const PROTOCOL_VERSION = "2025-06-18";
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
@@ -24,25 +24,31 @@ function clock(value: unknown): TownClock {
 }
 
 export class TownHttpClient {
-  private readonly origin: string;
+  private readonly url: URL;
+  private readonly allowInsecureHttp: boolean;
 
-  constructor(url: string) {
+  constructor(url: string, options: { allowInsecureHttp?: boolean } = {}) {
     const parsed = httpUrl(url);
     if (parsed.pathname !== "/") throw new Error("The Joseph URL must be an origin.");
-    this.origin = parsed.origin;
+    this.url = parsed;
+    this.allowInsecureHttp = options.allowInsecureHttp === true;
   }
 
   async request(path: string, options: { token?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number; headers?: Record<string, string> } = {}): Promise<unknown> {
-    const response = await fetch(`${this.origin}${path}`, {
+    const endpoint = new URL(path, this.url);
+    if (endpoint.origin !== this.url.origin) throw new Error("Joseph requests must stay on the configured origin.");
+    const headers = new Headers({
+      Accept: "application/json",
+      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...options.headers,
+    });
+    if (headers.has("Authorization")) requireSecureCredentialUrl(endpoint, this.allowInsecureHttp, "The Joseph API");
+    const response = await fetch(endpoint, {
       method: options.body === undefined ? "GET" : "POST",
       redirect: "error",
       signal: requestSignal(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, options.signal),
-      headers: {
-        Accept: "application/json",
-        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
-        ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...options.headers,
-      },
+      headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     });
     if (!response.ok) {
@@ -52,8 +58,8 @@ export class TownHttpClient {
     return response.status === 202 ? undefined : response.json();
   }
 
-  async health(): Promise<TownClock> {
-    const body = await this.request("/health");
+  async health(timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<TownClock> {
+    const body = await this.request("/health", { timeoutMs: Math.min(timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS) });
     if (!isRecord(body) || !body.ok || body.town !== "joseph-or") throw new Error("Expected a Joseph, Oregon server.");
     return clock(body);
   }

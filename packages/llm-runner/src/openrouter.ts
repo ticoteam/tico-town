@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { FREE_OPENROUTER_MODELS, redactOrgText, type McpToolDefinition } from "@tico-town/kernel";
-import { httpUrl, isRecord, requestSignal } from "./wire.js";
+import { httpUrl, isRecord, requestSignal, requireSecureCredentialUrl } from "./wire.js";
 
 export { FREE_OPENROUTER_MODELS };
 export const OPENROUTER_URL = "https://openrouter.ai/api/v1";
@@ -8,6 +8,11 @@ export const MAX_ROUND_TOOL_CALLS = 8;
 const MAX_COMPLETION_BYTES = 256 * 1024;
 const ACCOUNT_ERRORS = new Set([401, 402, 403]);
 const MODEL_ERRORS = new Set([400, 404]);
+
+export function isOpenRouterUrl(url: URL): boolean {
+  const host = url.hostname.replace(/\.$/, "");
+  return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+}
 
 export interface Usage {
   calls: number;
@@ -18,6 +23,7 @@ export interface Usage {
   errors: number;
   latencyMs: number;
   modelUsed: string | null;
+  costUsd?: number;
 }
 
 export function emptyUsage(): Usage {
@@ -53,6 +59,7 @@ interface ChatInput {
 interface RouterOptions {
   apiKey?: string;
   baseUrl?: string;
+  allowInsecureHttp?: boolean;
   model?: string;
   fallbackModels?: readonly string[];
   referer?: string;
@@ -127,10 +134,11 @@ export class OpenRouterClient {
 
   constructor(options: RouterOptions = {}) {
     const url = httpUrl(options.baseUrl ?? OPENROUTER_URL);
-    this.openRouter = url.hostname === "openrouter.ai" || url.hostname === "www.openrouter.ai";
+    this.openRouter = isOpenRouterUrl(url);
     if (this.openRouter && url.protocol !== "https:") throw new Error("OpenRouter requires HTTPS.");
     if (this.openRouter && !options.apiKey) throw new Error("An OpenRouter API key is required.");
     this.apiKey = options.apiKey;
+    if (this.apiKey) requireSecureCredentialUrl(url, options.allowInsecureHttp === true, "The model API");
     this.referer = options.referer;
     this.endpoint = `${url.href.replace(/\/+$/, "")}/chat/completions`;
     this.model = options.model ?? FREE_OPENROUTER_MODELS[0];
@@ -150,7 +158,8 @@ export class OpenRouterClient {
   async complete(input: ChatInput): Promise<{ message: AssistantMessage; requestedModel: string }> {
     const { usage, signal } = input;
     const tools = input.tools.map(({ name, description, inputSchema }) => ({ type: "function", function: { name, description, parameters: inputSchema } }));
-    const first = input.preferredModel ?? this.model;
+    const preferred = input.preferredModel;
+    const first = preferred && this.models.includes(preferred) ? preferred : this.model;
     const chain = [...new Set([first, ...this.models])];
     // A single-model configuration still gets one retry for transient failures.
     if (chain.length === 1) chain.push(first);
@@ -194,6 +203,8 @@ export class OpenRouterClient {
         if (isRecord(body.usage)) {
           usage.promptTokens += tokenCount(body.usage.prompt_tokens);
           usage.completionTokens += tokenCount(body.usage.completion_tokens);
+          const cost = body.usage.cost;
+          if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) usage.costUsd = (usage.costUsd ?? 0) + cost;
         }
         const choice = Array.isArray(body.choices) ? body.choices[0] : undefined;
         const message = assistantMessage(isRecord(choice) ? choice.message : undefined, input.requireTool);

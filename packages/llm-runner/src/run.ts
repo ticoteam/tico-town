@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { TownHttpClient, type TownClock } from "./mcpClient.js";
-import type { OrganizationRunner } from "./orgRuntime.js";
+import { ACK_BUDGET_MS, type OrganizationRunner } from "./orgRuntime.js";
 
 export async function mapLimited<T, R>(items: readonly T[], concurrency: number, run: (item: T) => Promise<R>): Promise<R[]> {
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error("Concurrency must be a positive integer.");
@@ -34,12 +34,16 @@ interface RunOptions {
 
 async function waitForClock(town: TownHttpClient, previous: TownClock, timeoutMs: number): Promise<TownClock> {
   const deadline = performance.now() + timeoutMs;
-  do {
-    await delay(500);
-    const current = await town.health().catch(() => undefined);
+  let remaining = Math.floor(deadline - performance.now());
+  while (remaining > 0) {
+    const current = await town.health(remaining).catch(() => undefined);
+    remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) break;
     if (current?.finished || (current && current.absoluteMinute > previous.absoluteMinute)) return current;
     if (current && current.absoluteMinute < previous.absoluteMinute) throw new Error("The Joseph clock reset during the run.");
-  } while (performance.now() < deadline);
+    await delay(Math.min(500, remaining));
+    remaining = Math.floor(deadline - performance.now());
+  }
   throw new Error(`The external Joseph clock did not advance past minute ${previous.absoluteMinute}.`);
 }
 
@@ -57,7 +61,7 @@ export async function runOrganizations(options: RunOptions) {
   while (!state.finished && state.day < endDay) {
     const clock = state;
     // Passive runs acknowledge each observed minute. Flow work runs at most once per sim day.
-    const deadline = adminToken ? undefined : AbortSignal.timeout(turnTimeoutMs - 5000);
+    const deadline = adminToken ? undefined : AbortSignal.timeout(turnTimeoutMs - ACK_BUDGET_MS);
     await mapLimited(organizations, concurrency, (org) => org.runTurn(clock, deadline));
     state = adminToken ? await town.tick(adminToken, clock, turnTimeoutMs) : await waitForClock(town, clock, options.clockWaitMs ?? 300_000);
   }
