@@ -8,12 +8,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/kernel/package.json packages/kernel/
 COPY packages/mcp-server/package.json packages/mcp-server/
 COPY packages/bench/package.json packages/bench/
+COPY packages/llm-runner/package.json packages/llm-runner/
 COPY apps/web/package.json apps/web/
-RUN pnpm install --frozen-lockfile --filter "@tico-town/mcp-server..." --filter "@tico-town/web..."
+RUN pnpm install --frozen-lockfile --filter "@tico-town/mcp-server..." --filter "@tico-town/web..." --filter "@tico-town/llm-runner..."
 COPY packages/kernel packages/kernel
 COPY packages/mcp-server packages/mcp-server
+COPY packages/llm-runner packages/llm-runner
 COPY apps/web apps/web
-RUN pnpm --filter "@tico-town/mcp-server..." --filter "@tico-town/web..." build && rm -rf packages/*/dist/__tests__
+RUN pnpm --filter "@tico-town/mcp-server..." --filter "@tico-town/web..." --filter "@tico-town/llm-runner..." build && rm -rf packages/*/dist/__tests__
 
 # Runtime: compiled JS only. The server has no third-party runtime dependencies.
 FROM node:22-slim
@@ -26,6 +28,8 @@ COPY --from=build /app/packages/kernel/dist node_modules/@tico-town/kernel/dist
 COPY --from=build /app/packages/kernel/data node_modules/@tico-town/kernel/data
 COPY --from=build /app/packages/mcp-server/package.json packages/mcp-server/package.json
 COPY --from=build /app/packages/mcp-server/dist packages/mcp-server/dist
+COPY --from=build /app/packages/llm-runner/package.json packages/llm-runner/package.json
+COPY --from=build /app/packages/llm-runner/dist packages/llm-runner/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 RUN mkdir -p /data/replays /data/tokens && chown -R node:node /data && chmod 700 /data/tokens
 USER node

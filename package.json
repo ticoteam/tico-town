@@ -9,10 +9,11 @@
   "scripts": {
     "dev": "pnpm --filter @tico-town/kernel build && pnpm --filter @tico-town/web dev",
     "build": "pnpm -r --if-present build",
-    "typecheck": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present typecheck",
-    "test": "pnpm --filter @tico-town/kernel build && pnpm -r --if-present test",
+    "typecheck": "pnpm --filter @tico-town/mcp-server... build && pnpm -r --if-present typecheck",
+    "test": "pnpm --filter @tico-town/mcp-server... build && pnpm -r --if-present test",
     "bench": "pnpm --silent --filter @tico-town/kernel build 1>&2 && pnpm --silent --filter @tico-town/bench bench",
-    "import-town": "pnpm --filter @tico-town/kernel build && node scripts/import-town.mjs"
+    "import-town": "pnpm --filter @tico-town/kernel build && node scripts/import-town.mjs",
+    "llm-run": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node packages/llm-runner/dist/cli.js"
   },
   "devDependencies": {
     "typescript": "^5.8.0"

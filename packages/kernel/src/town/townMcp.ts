@@ -491,7 +491,15 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
 }
 
 export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
-  const view = businessOverview(k, businessId);
+  const business = k.business(businessId)!;
+  const { fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired } = business.stats;
+  const view = {
+    ...businessOverview(k, businessId),
+    scorecard: {
+      profit: round(k.monthlyPnl(businessId).reduce((sum, month) => sum + month.net, k.finished ? 0 : business.month.net)),
+      fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
+    },
+  };
   const payload = { ok: true, result: view };
   if (townWireBytes(payload) <= PAYLOAD_BUDGET_BYTES) return view;
   // Keep the core view and preserve dock receipts as long as possible for invoice reconciliation.
@@ -552,15 +560,15 @@ function fromResult(action: TownAction, res: TownActionResult): McpToolResponse 
  * Runs one town MCP tool as `businessId` (bound by the server from the bearer token). Reads come
  * from live state copied into plain objects; every reply passes the final wire-size guard.
  */
-export function dispatchTownMcpTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown> = {}): McpToolResponse {
-  const res = routeTownTool(k, businessId, toolName, args);
+export function dispatchTownMcpTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown> = {}, options: { requireOwnerApproval?: boolean } = {}): McpToolResponse {
+  const res = routeTownTool(k, businessId, toolName, args, options.requireOwnerApproval);
   if (townWireBytes(res) <= PAYLOAD_BUDGET_BYTES) return res;
   return res.ok ? { ok: true, result: { accepted: true, note: "Reply trimmed to fit the payload cap." } } : { ok: false, error: clip(res.error ?? "Response too large.", 300) };
 }
 
 const toolsByName = new Map(TOWN_MCP_TOOLS.map((tool) => [tool.name, tool]));
 
-function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown>): McpToolResponse {
+function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown>, requireOwnerApproval?: boolean): McpToolResponse {
   if (!k.business(businessId)) return { ok: false, error: `Unknown business: ${clip(businessId)}` };
   const invalid = (message: string): McpToolResponse => ({ ok: false, error: `Invalid arguments: ${message}` });
   const tool = toolsByName.get(toolName);
@@ -571,11 +579,11 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
   if (rationale !== undefined) input.rationale = rationale;
   if (isTownOrganizationAction(toolName)) {
     const parsed = parseTownOrganizationAction(toolName, input);
-    return parsed.ok ? fromResult(parsed.action, k.applyAction(businessId, parsed.action, { rationale: parsed.rationale })) : invalid(parsed.error);
+    return parsed.ok ? fromResult(parsed.action, k.applyAction(businessId, parsed.action, { rationale: parsed.rationale, requireOwnerApproval })) : invalid(parsed.error);
   }
   const error = validateToolArguments(tool, input);
   if (error) return invalid(error);
-  const act = (action: TownAction) => fromResult(action, k.applyAction(businessId, action, { rationale }));
+  const act = (action: TownAction) => fromResult(action, k.applyAction(businessId, action, { rationale, requireOwnerApproval }));
   const read = (build: () => unknown): McpToolResponse => {
     try {
       const res = { ok: true, result: structuredClone(build()) };

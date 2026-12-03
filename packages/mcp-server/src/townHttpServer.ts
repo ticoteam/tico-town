@@ -1,6 +1,7 @@
 import { createReadStream, realpathSync, statSync, accessSync, constants } from "node:fs";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { MAX_ACTIVITY_BODY_BYTES, OrgActivityFeed } from "./orgActivity.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   TOWN_MCP_TOOLS,
@@ -103,6 +104,7 @@ export interface TownMcpHandlerOptions {
   onEndTurn?: (businessId: string, minute: number) => void;
   /** Turn barrier on: `end_turn` must name the minute it ends. */
   turnBarrier?: boolean;
+  requireOwnerApproval?: boolean;
 }
 
 /** MCP JSON-RPC handler bound to one Joseph business (fixed from the bearer token). */
@@ -137,7 +139,7 @@ export function createTownMcpHandler(kernel: JosephTownKernel, businessId: strin
           return toolResult({ ok: false, error: `end_turn needs minute (the turn you are ending, now ${kernel.now}) while the turn barrier is on.` });
         }
         const minute = kernel.now;
-        const response = dispatchTownMcpTool(kernel, businessId, name, args);
+        const response = dispatchTownMcpTool(kernel, businessId, name, args, { requireOwnerApproval: options.requireOwnerApproval });
         if (name === "end_turn" && response.ok) options.onEndTurn?.(businessId, minute);
         return toolResult(response);
       }
@@ -222,6 +224,8 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
   const ticoFor = makeTokenMatcher(tokens);
   const ownerFor = makeTokenMatcher(ownerTokens);
   const isAdmin = makeTokenMatcher(adminToken !== undefined ? new Map([[adminToken, "admin"]]) : new Map());
+  const orgActivity = new OrgActivityFeed(adminToken ? [...allTokens, adminToken] : allTokens);
+  const ownerPortal = (id: string) => ({ ...buildOwnerPortal(kernel, id), orgActivity: orgActivity.ownerEntries(id) });
 
   // ---- turn barrier
   const turnBarrier = options.turnBarrier ?? false;
@@ -256,9 +260,10 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     });
 
   const handlers = new Map<string, McpRequestHandler>();
-  const handlerFor = (id: string) => {
-    let h = handlers.get(id);
-    if (!h) handlers.set(id, (h = createTownMcpHandler(kernel, id, { onEndTurn, turnBarrier })));
+  const handlerFor = (id: string, requireOwnerApproval: boolean) => {
+    const key = `${id}:${requireOwnerApproval}`;
+    let h = handlers.get(key);
+    if (!h) handlers.set(key, (h = createTownMcpHandler(kernel, id, { onEndTurn, turnBarrier, requireOwnerApproval })));
     return h;
   };
 
@@ -276,8 +281,8 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
   const bodyError = (res: ServerResponse, status: 400 | 413) => send(res, status, { error: status === 413 ? "Request body too large." : "Bad request." }, { Connection: "close" });
   const notAllowed = (res: ServerResponse, allow: string) => send(res, 405, { error: "Method not allowed." }, { Allow: allow });
 
-  async function readJson(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | undefined> {
-    const body = await readBody(req, maxBodyBytes);
+  async function readJson(req: IncomingMessage, res: ServerResponse, limit = maxBodyBytes): Promise<Record<string, unknown> | undefined> {
+    const body = await readBody(req, limit);
     if (!body.ok) return void bodyError(res, body.status);
     if (body.text.trim() === "") return {};
     let parsed: unknown;
@@ -303,10 +308,37 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     }
     const body = await readBody(req, maxBodyBytes);
     if (!body.ok) return bodyError(res, body.status);
-    const response: JsonRpcResponse | null = handlerFor(id)(body.text);
+    const expectedMinute = req.headers["x-town-absolute-minute"];
+    if (expectedMinute !== undefined && expectedMinute !== String(kernel.now)) {
+      return send(res, 409, { error: "The clock has already moved.", absoluteMinute: kernel.now });
+    }
+    const response: JsonRpcResponse | null = handlerFor(id, req.headers["x-town-require-owner-approval"] === "true")(body.text);
     if (response === null) return send(res, 202);
     const malformed = "error" in response && (response.error.code === JSON_RPC_ERROR.PARSE_ERROR || response.error.code === JSON_RPC_ERROR.INVALID_REQUEST);
     send(res, malformed ? 400 : 200, response);
+  }
+
+  async function handleOrgActivity(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") return notAllowed(res, "POST");
+    const token = bearer(req);
+    const tico = ticoFor(token);
+    if (!tico && !isAdmin(token)) {
+      req.resume();
+      return unauthorized(res);
+    }
+    const input = await readJson(req, res, Math.min(maxBodyBytes, MAX_ACTIVITY_BODY_BYTES));
+    if (!input) return;
+    if (tico && input.businessId !== undefined && tico !== input.businessId) {
+      return send(res, 403, { error: "This credential is scoped to its own business." });
+    }
+    const id = tico ?? input.businessId;
+    const business = typeof id === "string" && kernel.business(id);
+    if (!business) return send(res, 400, { error: "A known business is required." });
+    if (input.absoluteMinute !== undefined && input.absoluteMinute !== kernel.now) {
+      return send(res, 409, { error: "The clock has already moved.", absoluteMinute: kernel.now });
+    }
+    if (!orgActivity.add(business, kernel.state.day, input)) return send(res, 400, { error: "Send a valid role, model, toolsCalled, latencyMs, and optional summary and handoff." });
+    send(res, 201, { ok: true });
   }
 
   async function handleTick(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -382,7 +414,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       req.resume();
       if (req.method !== "GET") return notAllowed(res, "GET");
       if (!id) return unauthorized(res);
-      return send(res, 200, buildOwnerPortal(kernel, id));
+      return send(res, 200, ownerPortal(id));
     }
     if (req.method !== "POST") return notAllowed(res, "POST");
     if (!id) {
@@ -406,7 +438,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       // The business comes from the owner token only; the body can't name another one.
       // The owner deciding directly: not the Tico's escalation to make or miss.
       const result = kernel.applyAction(id, parsed.action, { byOwner: true, rationale: parsed.rationale });
-      const portal = buildOwnerPortal(kernel, id);
+      const portal = ownerPortal(id);
       return send(res, result.accepted ? 200 : 400, result.accepted ? { result, portal } : { error: result.reason ?? "Not accepted.", result, portal });
     }
     const { askId, decision, note = "" } = params;
@@ -455,7 +487,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       req.resume();
       return send(res, 204, undefined, {
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Protocol-Version",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Protocol-Version, X-Town-Absolute-Minute, X-Town-Require-Owner-Approval",
         "Access-Control-Max-Age": "600",
       });
     }
@@ -476,6 +508,8 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         return handleMcp(req, res);
       case "/api/tick":
         return handleTick(req, res);
+      case "/api/org-activity":
+        return handleOrgActivity(req, res);
       case "/api/admin/stats":
         return handleAdminStats(req, res);
       case "/api/my-business":
@@ -489,7 +523,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       case "/api/state":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
-        return send(res, 200, buildTownPublicState(kernel));
+        return send(res, 200, { ...buildTownPublicState(kernel), orgActivity: orgActivity.publicEntries() });
       default:
         req.resume();
         return serveStatic(req, res, path);

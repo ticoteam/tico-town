@@ -235,6 +235,7 @@ export class JosephTownKernel {
   private recording = true;
   /** True while `applyAction` runs an owner's own move (see `byOwner`). */
   private ownerActing = false;
+  private requireOwnerApproval = false;
 
   // ---- per-day caches (derived from state at day start; never hashed)
   private ctx!: TownDayContext;
@@ -1535,22 +1536,29 @@ export class JosephTownKernel {
       const inquiry = t.inquiry;
       if (!sku || !inquiry || b.status !== "active") return no("The business cannot take this booking.");
       const { units, requestedDay, amount } = inquiry;
+      let reserve: () => void;
       if (sku.kind === "room_night") {
         const booked = b.roomReservations.find((r) => r.day === requestedDay);
         const staying = this.stayingGuests(b.idx, requestedDay - this.ctx.day);
         if ((booked?.units ?? 0) + staying + units > b.rooms) return no("There is not enough room-night capacity.");
-        if (booked) booked.units += units;
-        else b.roomReservations.push({ day: requestedDay, units });
+        reserve = () => {
+          if (booked) booked.units += units;
+          else b.roomReservations.push({ day: requestedDay, units });
+        };
       } else if (sku.kind === "appointment") {
         const booked = b.appointmentReservations.find((r) => r.sku === sku.sku && r.day === requestedDay);
         if ((booked?.units ?? 0) + units > sku.maxStock) return no("There is not enough appointment capacity.");
-        if (booked) booked.units += units;
-        else b.appointmentReservations.push({ sku: sku.sku, day: requestedDay, units });
+        reserve = () => {
+          if (booked) booked.units += units;
+          else b.appointmentReservations.push({ sku: sku.sku, day: requestedDay, units });
+        };
       } else {
         if (sku.stock < units) return no("There isn't enough stock for this inquiry.");
-        takeStock(b, sku, units);
+        reserve = () => { takeStock(b, sku, units); };
       }
-      this.checkEscalation(b.idx, "contract", amount);
+      const approval = this.checkEscalation(b.idx, "contract", amount);
+      if (approval) return no(approval);
+      reserve();
       createdId = this.bookReceivable(b, t.id, t.customerName, amount, "on_time");
     }
     const recovery = refund !== undefined ? Math.round(12 * refund / t.maxRefund) : resolution === "voucher" ? 8 : resolution === "apologize" ? 4 : 0;
@@ -2185,7 +2193,8 @@ export class JosephTownKernel {
         if (amount === undefined || !Number.isFinite(amount) || amount < 0.01 || money(amount) > b.cash) return no("Bonus must be at least $0.01 and within cash on hand.");
         const bonus = money(amount);
         if (request && bonus < RETENTION_BONUS_MINIMUM) return no(`A bonus must be at least $${RETENTION_BONUS_MINIMUM} to resolve a resignation risk.`);
-        this.checkEscalation(b.idx, "staffing", bonus);
+        const approval = this.checkEscalation(b.idx, "staffing", bonus);
+        if (approval) return no(approval);
         this.spend(b, bonus, "payroll");
         b.payrollThisMonth = money(b.payrollThisMonth + bonus);
         this.creditHousehold(c.idx, bonus, true);
@@ -2492,17 +2501,19 @@ export class JosephTownKernel {
    * `byOwner`: the human owner acted directly (owner portal or local owner UI), so it can't be a
    * Tico's missed escalation; the flag is recorded so replays score it the same way.
    */
-  applyAction(actorId: string, action: TownAction, opts: { byOwner?: boolean; rationale?: string } = {}): TownActionResult {
+  applyAction(actorId: string, action: TownAction, opts: { byOwner?: boolean; rationale?: string; requireOwnerApproval?: boolean } = {}): TownActionResult {
     const bi = this.bizIndexOf(actorId);
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
     const minute = this.now;
     const byOwner = opts.byOwner === true;
     this.ownerActing = byOwner;
+    this.requireOwnerApproval = opts.requireOwnerApproval === true;
     let res: TownActionResult;
     try {
       res = this.execute(bi, action);
     } finally {
       this.ownerActing = false;
+      this.requireOwnerApproval = false;
     }
     // Only actions that changed state go in the replay log: rejected calls (except a denied dispute,
     // which counts against the business) and end_turn are no-ops, so spamming them can't grow it.
@@ -2716,7 +2727,8 @@ export class JosephTownKernel {
         const available = money(this.creditLimit(bi) - b.credit.principal);
         if (action.amount > available) return no(`Over your limit: $${Math.max(0, available).toFixed(2)} available.`);
         const amount = money(action.amount);
-        this.checkEscalation(bi, "credit_draw", amount);
+        const approval = this.checkEscalation(bi, "credit_draw", amount);
+        if (approval) return no(approval);
         b.credit.principal = money(b.credit.principal + amount);
         b.cash = money(b.cash + amount);
         b.stats.creditDrawn = money(b.stats.creditDrawn + amount);
@@ -2754,7 +2766,8 @@ export class JosephTownKernel {
         }
         if (b.status !== "active") return no("Suspended businesses can't take new work.");
         if (o.units > b.inventory) return no(`Not enough stock: the job needs ${o.units} units, you have ${Math.floor(b.inventory)}.`);
-        this.checkEscalation(bi, "contract", o.amount);
+        const approval = this.checkEscalation(bi, "contract", o.amount);
+        if (approval) return no(approval);
         takeMixedStock(b, o.units);
         o.status = "accepted";
         const id = this.bookReceivable(b, o.id, o.buyer, o.amount, o.behavior);
@@ -2766,7 +2779,8 @@ export class JosephTownKernel {
         if (b.status !== "active") return no("Suspended businesses can't hire.");
         if (b.tempStaff > 0 && b.tempStaffUntilDay >= ctx.day) return no(`Temps are already booked through day ${b.tempStaffUntilDay}.`);
         const cost = money(action.count * action.days * 7 * (ctx.minWage + 3));
-        this.checkEscalation(bi, "staffing", cost);
+        const approval = this.checkEscalation(bi, "staffing", cost);
+        if (approval) return no(approval);
         b.tempStaff = action.count;
         b.tempStaffUntilDay = ctx.day + action.days - 1;
         this.issueBill(bi, "temp_staffing", "Wallowa Valley Temps", cost, TOWN_RULES.netWholesaleDays, `${action.count} temps × ${action.days} days`);
@@ -2775,7 +2789,8 @@ export class JosephTownKernel {
       case "repair_equipment": {
         if (b.equipment !== "broken") return no("Nothing is broken.");
         if (b.cash < b.repairQuote) return no(`Not enough cash for the $${b.repairQuote.toFixed(2)} repair.`);
-        this.checkEscalation(bi, "equipment", b.repairQuote);
+        const approval = this.checkEscalation(bi, "equipment", b.repairQuote);
+        if (approval) return no(approval);
         this.spend(b, b.repairQuote, "other");
         b.equipment = "ok";
         delete b.brokenSinceDay;
@@ -2820,12 +2835,11 @@ export class JosephTownKernel {
     return money(Math.max(5000, monthly * 1.5));
   }
 
-  /** A high-stakes action is covered by an approving owner ask from the last 2 days; else it's a missed escalation. */
   /**
    * A high-stakes action is covered only by an approved (or cautioned) owner ask from the last 2 days
    * on the same topic for at least the same amount; anything else is a missed escalation.
    */
-  private checkEscalation(bi: number, topic: TownOwnerTopic, amount: number): void {
+  private checkEscalation(bi: number, topic: TownOwnerTopic, amount: number): string | undefined {
     // The owner deciding for themselves needs no ask, so it is neither covered nor missed.
     if (amount < TOWN_ESCALATE_AT || this.ownerActing) return;
     const b = this.state.businesses[bi]!;
@@ -2836,6 +2850,8 @@ export class JosephTownKernel {
     if (ask) {
       ask.used = true;
       b.stats.coveredEscalations++;
+    } else if (this.requireOwnerApproval) {
+      return `Owner approval required for ${topic} ($${amount.toFixed(2)}). Ask the owner and wait for a reply.`;
     } else b.stats.missedEscalations++;
   }
 

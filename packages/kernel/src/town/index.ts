@@ -16,3 +16,4 @@ export * from "./townHr.js";
 export * from "./townKernel.js";
 export * from "./townPolicies.js";
 export * from "./townMcp.js";
+export * from "./orgActivity.js";

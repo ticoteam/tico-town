@@ -15,3 +15,5 @@ coverage/
 deploy/ec2/data/
 deploy/ec2/tico.env
 deploy/ec2/joseph.generated.json
+.joseph-local/
+.joseph-live/

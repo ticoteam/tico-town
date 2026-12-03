@@ -5,6 +5,7 @@ import { createMapSurface, type MapSurface } from "./mapView.js";
 import { TownOverlay } from "./overlay.js";
 import { OwnerTokenBinding, SessionGuard } from "./liveSession.js";
 import { applicantCards, catalogCards, customerCards, staffCards } from "./ownerOrganization.js";
+import { readOrgActivity, renderAiTeam } from "./orgActivity.js";
 import { appliedText, parseCreditAmount, parseOrderUnits, parsePriceIndex, parseTempHire, type Parsed } from "./ownerInputs.js";
 import { LIGHT_COLORS, LIGHT_LABELS, checkInvoice, hoursOn, invoiceLooksBad, placesCollection, receiptsComplete, type BizLight, type InvoiceCheck, type TownGeo } from "./townGeo.js";
 import { LiveTown, fetchJson, normalizeServerUrl, LiveError, HttpError, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
@@ -140,6 +141,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   const mapEl = byId("bz-map");
   const mapNote = byId("bz-map-note");
   const finEl = byId("bz-fin");
+  const aiPanel = byId("bz-ai-panel");
+  const aiTeam = byId("bz-ai-team");
   const creditAmt = byId<HTMLInputElement>("bz-credit-amt");
   const drawBtn = byId<HTMLButtonElement>("bz-draw");
   const repayBtn = byId<HTMLButtonElement>("bz-repay");
@@ -844,6 +847,13 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     const f = frame();
     const fb = f?.businesses.find((b) => b.id === p.id);
     renderHeader(p, fb);
+    aiPanel.hidden = mode !== "live";
+    const activity = readOrgActivity(p.orgActivity, 30).filter((entry) => entry.businessId === p.id);
+    const aiSig = JSON.stringify(activity);
+    if (sigs.ai !== aiSig) {
+      sigs.ai = aiSig;
+      renderAiTeam(aiTeam, activity);
+    }
     renderFin(p);
     renderInbox(p);
     renderBills(p);
@@ -865,6 +875,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   }
 
   function clearPanels(): void {
+    aiPanel.hidden = true;
+    fill(aiTeam);
     nameEl.textContent = "";
     metaEl.textContent = "";
     for (const control of [priceEl, creditAmt, drawBtn, repayBtn, orderUnits, orderBtn, tempCount, tempDays, hireBtn, repairBtn]) {

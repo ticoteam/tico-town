@@ -8,14 +8,17 @@ import {
   type TownMover,
   type TownOwnerDecision,
   type TownPack,
+  type PrivateOrgActivity,
+  type PublicOrgActivity,
 } from "@tico-town/kernel";
 import { LocalTicoSeat, type ParkedSeat } from "./localTico.js";
 import { HttpError, LiveError, normalizeServerUrl } from "./liveSession.js";
 import { bizLight, type BizLight } from "./townGeo.js";
+import { readOrgActivity } from "./orgActivity.js";
 
-export type PublicState = ReturnType<typeof buildTownPublicState>;
+export type PublicState = ReturnType<typeof buildTownPublicState> & { orgActivity?: PublicOrgActivity[] };
 export type CitizenProfile = NonNullable<ReturnType<typeof buildCitizenProfile>>;
-export type OwnerPortal = ReturnType<typeof buildOwnerPortal>;
+export type OwnerPortal = ReturnType<typeof buildOwnerPortal> & { orgActivity?: PrivateOrgActivity[] };
 
 export interface FrameBusiness {
   id: string;
@@ -69,6 +72,7 @@ export interface TownFrame {
   movers: TownMover[];
   businesses: FrameBusiness[];
   civic: PublicState["civic"];
+  orgActivity?: PublicOrgActivity[];
 }
 
 let frameSeq = 0;
@@ -114,6 +118,7 @@ export function frameFromPublicState(s: PublicState, source: "local" | "live", e
     movers: s.movers,
     businesses,
     civic: s.civic,
+    orgActivity: readOrgActivity(s.orgActivity, 100),
   };
 }
 
