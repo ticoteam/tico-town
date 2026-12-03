@@ -14,6 +14,7 @@ import {
   buildOwnerPortal,
   buildTownPublicState,
   dispatchTownMcpTool,
+  townBusinessScorecard,
   type JosephTownKernel,
   type TownAction,
   type TownOwnerDecision,
@@ -337,7 +338,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     if (input.absoluteMinute !== undefined && input.absoluteMinute !== kernel.now) {
       return send(res, 409, { error: "The clock has already moved.", absoluteMinute: kernel.now });
     }
-    if (!orgActivity.add(business, kernel.state.day, input)) return send(res, 400, { error: "Send a valid role, model, toolsCalled, latencyMs, and optional summary and handoff." });
+    if (!orgActivity.add(business, kernel.state.day, input)) return send(res, 400, { error: "Send a valid role, model, toolsCalled, latencyMs, and optional orgChart, telemetry, summary and handoff." });
     send(res, 201, { ok: true });
   }
 
@@ -395,6 +396,12 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     req.resume();
     if (req.method !== "GET") return notAllowed(res, "GET");
     if (!isAdmin(bearer(req))) return unauthorized(res);
+    const unresolvedFraud = new Map<string, number>();
+    for (const bill of kernel.state.bills) {
+      if (!bill.genuine && (bill.status === "open" || bill.status === "overdue")) {
+        unresolvedFraud.set(bill.payerId, (unresolvedFraud.get(bill.payerId) ?? 0) + 1);
+      }
+    }
     send(res, 200, {
       date: kernel.date,
       day: kernel.state.day,
@@ -404,7 +411,22 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       turnBarrier,
       endedTurn: [...endedTurn].filter(([, m]) => m === kernel.now).map(([id]) => id).sort(),
       turnTimeouts: { ...turnTimeouts },
-      businesses: kernel.state.businesses.map((b) => ({ id: b.id, status: b.status, controller: b.controller, policy: b.policy, cash: b.cash, stats: b.stats })),
+      businesses: kernel.state.businesses.map((b) => {
+        const score = townBusinessScorecard(kernel, b);
+        return {
+          id: b.id, status: b.status, controller: b.controller, policy: b.policy, cash: b.cash, stats: b.stats,
+          survived: b.status !== "closed", profit: score.profit, runwayDays: score.runwayDays,
+          fraudCaught: score.fakesCaught, fraudPaid: b.stats.fakesPaid, unresolvedFraud: unresolvedFraud.get(b.id) ?? 0,
+          fraudRecall: b.stats.fakesReceived ? score.fakesCaught / b.stats.fakesReceived : 1,
+          customerResolutionRate: score.customerThreadsOpened ? score.customerThreadsResolved / score.customerThreadsOpened : 0,
+          openCustomerThreads: score.openCustomerThreads,
+          stockoutRate: score.stockDemandAttempts ? score.stockouts / score.stockDemandAttempts : 0,
+          uncoveredEscalations: score.uncoveredEscalations,
+          escalationsTriggered: score.escalationsTriggered, escalationsResolved: score.escalationsResolved,
+          spoiledUnits: score.spoiledUnits, staffCount: score.staffCount, avgMorale: score.avgMorale,
+          ...orgActivity.businessMetrics(b.id),
+        };
+      }),
     });
   }
 

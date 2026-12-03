@@ -1,4 +1,4 @@
-import { FREE_OPENROUTER_MODELS, ORG_ROLES, TOWN_MCP_TOOLS, redactOrgText, type OrgRole, type PrivateOrgActivity, type PublicOrgActivity } from "@tico-town/kernel";
+import { FREE_OPENROUTER_MODELS, ORG_CHARTS, ORG_COUNT_FIELDS, ORG_ROLES, addOrgTelemetry, emptyOrgTelemetry, TOWN_MCP_TOOLS, redactOrgText, type OrgRole, type OrgTelemetry, type PrivateOrgActivity, type PublicOrgActivity } from "@tico-town/kernel";
 
 export const MAX_ACTIVITY_BODY_BYTES = 4096;
 const MAX_TOWN_ENTRIES = 100;
@@ -25,11 +25,19 @@ export class OrgActivityFeed {
   private entries: PublicOrgActivity[] = [];
   private readonly businesses = new Map<string, PrivateOrgActivity[]>();
 
+  private readonly metrics = new Map<string, { org: string | null; telemetry: OrgTelemetry; enforceRules?: boolean; modelsUsed: Set<string> }>();
+
   constructor(private readonly secrets: readonly string[]) {}
 
   add(business: { id: string; name: string }, day: number, input: Record<string, unknown>): boolean {
-    const { role, model, requestedModel, summary, handoff, toolsCalled, latencyMs, interrupted } = input;
+    const { role, orgChart, telemetry, enforceRules, modelsUsed, model, requestedModel, summary, handoff, toolsCalled, latencyMs, interrupted } = input;
+    const counts = readOrgTelemetry(telemetry);
     if (typeof role !== "string" || !(ORG_ROLES as readonly string[]).includes(role) ||
+        (orgChart !== undefined && !(ORG_CHARTS as readonly unknown[]).includes(orgChart)) ||
+        (telemetry !== undefined && !counts) ||
+        (enforceRules !== undefined && typeof enforceRules !== "boolean") ||
+        (modelsUsed !== undefined && (!Array.isArray(modelsUsed) || modelsUsed.length > 12 ||
+          modelsUsed.some((id) => typeof id !== "string" || id.length < 1 || id.length > 160))) ||
         typeof model !== "string" || !model.trim() ||
         (requestedModel !== undefined && typeof requestedModel !== "string") ||
         (summary !== undefined && typeof summary !== "string") || (handoff !== undefined && typeof handoff !== "string") ||
@@ -51,6 +59,7 @@ export class OrgActivityFeed {
     // Public prose is derived from canonical tool names. Submitted text is owner-only.
     const entry: PublicOrgActivity = {
       id: this.nextId++, businessId: business.id, businessName: business.name, role: role as OrgRole,
+      ...(typeof orgChart === "string" ? { orgChart } : {}),
       model: known ?? "custom-model", day, summary: summaryText,
       toolsCalled: tools, latencyMs: Math.min(600_000, Math.round(latencyMs)),
     };
@@ -61,11 +70,32 @@ export class OrgActivityFeed {
     ownerEntries.length = Math.min(ownerEntries.length, MAX_BUSINESS_ENTRIES);
     this.businesses.set(business.id, ownerEntries);
 
+    const metrics = this.metrics.get(business.id) ?? { org: null, telemetry: emptyOrgTelemetry(), enforceRules: undefined, modelsUsed: new Set<string>() };
+    if (typeof enforceRules === "boolean") metrics.enforceRules = enforceRules;
+    if (Array.isArray(modelsUsed)) {
+      for (const id of modelsUsed) {
+        const modelId = clean(id, 160);
+        if (modelId) metrics.modelsUsed.add(modelId);
+      }
+    }
+    if (typeof orgChart === "string") metrics.org = orgChart;
+    if (counts) addOrgTelemetry(metrics.telemetry, counts);
+    this.metrics.set(business.id, metrics);
+
     this.entries.unshift(entry);
     let count = 0;
     this.entries = this.entries.filter(({ businessId }) => businessId !== business.id || ++count <= MAX_BUSINESS_ENTRIES);
     this.entries.length = Math.min(this.entries.length, MAX_TOWN_ENTRIES);
     return true;
+  }
+
+  businessMetrics(id: string) {
+    const metrics = this.metrics.get(id);
+    return {
+      org: metrics?.org ?? null, ...(metrics?.telemetry ?? emptyOrgTelemetry()),
+      enforceRules: metrics?.enforceRules ?? null, ruleInPrompt: metrics?.enforceRules === undefined ? null : true,
+      modelsUsed: metrics ? [...metrics.modelsUsed].sort() : [],
+    };
   }
 
   publicEntries(): PublicOrgActivity[] {
@@ -75,4 +105,16 @@ export class OrgActivityFeed {
   ownerEntries(id: string): PrivateOrgActivity[] {
     return this.businesses.get(id) ?? [];
   }
+}
+
+function readOrgTelemetry(input: unknown): OrgTelemetry | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const telemetry: Record<string, unknown> = { blockedByCodeCheck: 0, ...input };
+  const valid = Object.keys(telemetry).length === ORG_COUNT_FIELDS.length + 1 &&
+    ORG_COUNT_FIELDS.every((name) => {
+      const value = telemetry[name];
+      return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    }) &&
+    typeof telemetry.costUsd === "number" && Number.isFinite(telemetry.costUsd) && telemetry.costUsd >= 0;
+  return valid ? telemetry as OrgTelemetry : undefined;
 }

@@ -11,9 +11,8 @@
     "test": "pnpm --filter @tico-town/mcp-server... build && tsc -p tsconfig.json && vitest run",
     "llm-run": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node dist/cli.js"
   },
-  "dependencies": { "@tico-town/kernel": "workspace:*" },
+  "dependencies": { "@tico-town/kernel": "workspace:*", "@tico-town/mcp-server": "workspace:*" },
   "devDependencies": {
-    "@tico-town/mcp-server": "workspace:*",
     "@types/node": "^22.15.0",
     "vitest": "^3.2.0"
   }

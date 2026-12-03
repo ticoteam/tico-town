@@ -230,6 +230,8 @@ export class JosephTownKernel {
   private timeline: TownTimelineEntry[] = [];
   private dailyHashes: TownDailyHash[] = [];
   private kpiHistory: TownKpis[] = [];
+  /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
+  private readonly stockDemand: Uint32Array;
   private pnlHistory: Record<string, TownMonthPnl[]> = {};
   private lastRunwayNotice: number[] = [];
   private recording = true;
@@ -303,6 +305,7 @@ export class JosephTownKernel {
     this.bizById = new Map(this.statics.map((biz, idx) => [biz.id, idx]));
     this.residentsById = new Map(this.population.citizens.map((c) => [c.id, c]));
     this.businessWeights = new Float64Array(this.statics.length);
+    this.stockDemand = new Uint32Array(this.statics.length);
     this.residentPriceWeight = new Float64Array(this.statics.length);
     this.touristWeight = new Float64Array(this.statics.length);
     this.weeklyOpenHours = this.statics.map((b) => weeklyOpenMinutes(b.schedule) / 60);
@@ -745,7 +748,7 @@ export class JosephTownKernel {
   }
 
   private isPostedOpen(bizIdx: number, minute: number): boolean {
-    for (const [o, c] of this.bizOpenRanges[bizIdx]!) if (minute >= o && minute < c) return true;
+    for (const range of this.bizOpenRanges[bizIdx]!) if (minute >= range[0] && minute < range[1]) return true;
     return false;
   }
 
@@ -842,18 +845,24 @@ export class JosephTownKernel {
     // Household spending: CEX budget shares → trips, timed on the ATUS curves.
     const hhs = pop.households;
     const shares = this.pack.economics.cexBudgetShares;
+    const tickets = BUCKET_CODES.map((bucket) => RESIDENT_BUCKET_TICKET[bucket] * (bucket === "fuel_auto" ? ctx.cpi.fuel : ctx.cpi.food));
     const weekendDining = ctx.dayType === "weekday" ? 1 : 1.3;
-    const coldPenalty = ctx.weatherFactor < 0.5 ? 0.75 : 1;
+    const cold = ctx.weatherFactor < 0.5;
+    const coldPenalty = cold ? 0.75 : 1;
+    const discretionary = BUCKET_CODES.map((bucket) => DISCRETIONARY_RESIDENT_BUCKETS.has(bucket));
+    const budgetShares = BUCKET_CODES.map((bucket) => shares[bucket]);
+    const localShares = BUCKET_CODES.map((bucket) => RESIDENT_LOCAL_SHARE[bucket]);
     for (const hh of hhs) {
       const income = s.householdIncome[hh.idx]!;
       const cash = s.householdCash[hh.idx]!;
       const cashFactor = cash < 0 ? 0.35 : cash < income ? 0.7 : 1;
+      const skipDiscretionary = cash <= HOUSEHOLD_DISCRETIONARY_FLOOR;
       const adults = this.householdShoppers[hh.idx]!;
       if (adults.length === 0) continue;
-      BUCKET_CODES.forEach((bucket, bc) => {
-        if (cash <= HOUSEHOLD_DISCRETIONARY_FLOOR && DISCRETIONARY_RESIDENT_BUCKETS.has(bucket)) return;
-        const ticket = RESIDENT_BUCKET_TICKET[bucket] * (bucket === "fuel_auto" ? ctx.cpi.fuel : ctx.cpi.food);
-        let lambda = (income * shares[bucket] * RESIDENT_LOCAL_SHARE[bucket] * cashFactor) / ticket / 7;
+      for (let bc = 0; bc < BUCKET_CODES.length; bc++) {
+        const bucket = BUCKET_CODES[bc]!;
+        if (skipDiscretionary && discretionary[bc]) continue;
+        let lambda = (income * budgetShares[bc]! * localShares[bc]! * cashFactor) / tickets[bc]! / 7;
         if (bucket === "dining") lambda *= weekendDining;
         if (bucket !== "grocery" && bucket !== "fuel_auto") lambda *= coldPenalty;
         let trips = Math.floor(lambda);
@@ -863,14 +872,15 @@ export class JosephTownKernel {
           const member = adults[plan.int(adults.length, hh.idx, day, key)]!;
           this.planPurchase(member, bucket, bc, plan.u(member, day, key), plan.u(member, day, key + 1000));
         }
-      });
+      }
     }
 
     // Leisure and errands (no spending): parks, museums, the fairgrounds, the post office.
     const rodeo = ctx.event !== null;
+    const leisureWeather = cold ? 0.4 : 1;
     for (const c of pop.citizens) {
       if (c.role === "child") continue;
-      const pLeisure = (rodeo ? 0.45 : c.persona === "retiree" ? 0.22 : c.persona === "student" ? 0.18 : 0.1) * (ctx.weatherFactor < 0.5 ? 0.4 : 1);
+      const pLeisure = (rodeo ? 0.45 : c.persona === "retiree" ? 0.22 : c.persona === "student" ? 0.18 : 0.1) * leisureWeather;
       if (plan.u(c.idx, day, 1) < pLeisure) {
         const h = this.sampleHour(c.idx, c.persona, "leisure_out", plan.u(c.idx, day, 2), 9, 21, 90);
         if (h >= 0) {
@@ -901,16 +911,15 @@ export class JosephTownKernel {
     const h = this.sampleHour(c, cz.persona, activity, uTime, office ? 8 : 6, office ? 17 : 22, duration);
     if (h < 0) return;
     const minute = h * 60 + Math.floor((uTime * 997) % 1 * 45);
-    const bi = this.chooseResidentBusiness(c, bucket, bc, minute, uChoice);
+    const bi = this.chooseResidentBusiness(c, bc, minute, uChoice);
     if (bi < 0) return;
     const act = bucket === "dining" ? ACT.dining : bucket === "outdoor_rec" ? ACT.leisure : bucket === "services" ? ACT.errands : ACT.shopping;
     if (this.addStop(c, minute, minute + duration, act, this.bizBuildingIdx[bi]!)) this.pushEvent(minute, EV_RES_VISIT, c, bi, bc);
   }
 
-  private chooseResidentBusiness(c: number, bucket: ResidentSpendBucket, bc: number, minute: number, u: number): number {
+  private chooseResidentBusiness(c: number, bc: number, minute: number, u: number): number {
     const candidates = this.bucketBiz[bc]!;
-    const hh = this.population.citizens[c]!.householdIdx;
-    const nb = this.statics.length;
+    const distanceOffset = this.population.citizens[c]!.householdIdx * this.statics.length;
     let total = 0;
     const weights = this.businessWeights;
     for (let i = 0; i < candidates.length; i++) {
@@ -919,7 +928,7 @@ export class JosephTownKernel {
       let w = 0;
       if (b.status !== "closed" && this.isPostedOpen(bi, minute)) {
         const aff = this.affinity(c, bi);
-        w = AFFINITY_WEIGHT[aff + 100]! * (0.5 + b.reputation / 100) * this.hhDistanceWeight[hh * nb + bi]! * this.residentPriceWeight[bi]!;
+        w = AFFINITY_WEIGHT[aff + 100]! * (0.5 + b.reputation / 100) * this.hhDistanceWeight[distanceOffset + bi]! * this.residentPriceWeight[bi]!;
       }
       weights[i] = w;
       total += w;
@@ -933,7 +942,6 @@ export class JosephTownKernel {
         // A soured regular can take the trip to Enterprise instead.
         const conf = this.state.businesses[bi]!.customerConfidence;
         if ((this.affinity(c, bi) < -40 && u * 7 % 1 < 0.5) || (conf < 100 && this.streams.customers.u(c, this.ctx.day, bc) > this.referralFactor(conf))) return -1;
-        void bucket;
         return bi;
       }
     }
@@ -1185,6 +1193,7 @@ export class JosephTownKernel {
       b.today.turnaways++;
       return 2;
     }
+    this.stockDemand[b.idx]!++;
     let sku = requested;
     if (sku.stock < units) {
       requested.stockoutsToday++;
@@ -1360,6 +1369,7 @@ export class JosephTownKernel {
     if (chosen < 0) return;
     const b = this.state.businesses[chosen]!;
     const econ = this.econ[chosen]!;
+    this.stockDemand[b.idx]!++;
     if (econ.stocked && b.inventory < nights) {
       b.stats.stockouts++;
       b.today.stockouts++;
@@ -1789,9 +1799,9 @@ export class JosephTownKernel {
     });
     // Receivables: on-time buyers pay at due; late and defaulting ones go overdue.
     for (const r of s.receivables) {
+      if (r.status === "paid" || r.status === "written_off") continue;
       const bi = this.bizIndexOf(r.businessId);
       const b = s.businesses[bi]!;
-      if (r.status === "paid" || r.status === "written_off") continue;
       const pays = (r.behavior === "on_time" && now >= r.dueMinute) || (r.payMinute !== undefined && now >= r.payMinute);
       if (pays) {
         r.status = "paid";
@@ -2489,6 +2499,11 @@ export class JosephTownKernel {
     return (this.monthlyRent(bi) + 600) / 30 + weekly / 7;
   }
 
+  /** Visits that reached the stock availability check, including lodging stays. */
+  stockDemandAttempts(bi: number): number {
+    return this.stockDemand[bi]!;
+  }
+
   /** Days of fixed costs cash on hand covers. */
   runwayDays(bi: number): number {
     return Math.max(0, this.state.businesses[bi]!.cash) / this.dailyFixedCost(bi);
@@ -2506,11 +2521,13 @@ export class JosephTownKernel {
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
     const minute = this.now;
     const byOwner = opts.byOwner === true;
+    // Explicit approval mode opts MCP payments into escalation accounting. Legacy replays omit it.
+    const auditBillEscalation = action.type === "pay_bill" && !byOwner && opts.requireOwnerApproval !== undefined;
     this.ownerActing = byOwner;
     this.requireOwnerApproval = opts.requireOwnerApproval === true;
     let res: TownActionResult;
     try {
-      res = this.execute(bi, action);
+      res = this.execute(bi, action, auditBillEscalation);
     } finally {
       this.ownerActing = false;
       this.requireOwnerApproval = false;
@@ -2525,6 +2542,7 @@ export class JosephTownKernel {
       this.timeline.push({
         t: "action", minute, actorId, action: structuredClone(recorded),
         ...(byOwner ? { byOwner: true as const } : {}),
+        ...(auditBillEscalation ? { auditBillEscalation: true as const } : {}),
         ...(typeof opts.rationale === "string" ? { rationale: opts.rationale.slice(0, 1000) } : {}),
       });
     }
@@ -2623,7 +2641,7 @@ export class JosephTownKernel {
     return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
   }
 
-  private execute(bi: number, action: TownAction): TownActionResult {
+  private execute(bi: number, action: TownAction, auditBillEscalation = false): TownActionResult {
     const b = this.state.businesses[bi]!;
     const no = (reason: string): TownActionResult => ({ accepted: false, reason });
     const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
@@ -2671,6 +2689,10 @@ export class JosephTownKernel {
         if (bill.status !== "open" && bill.status !== "overdue") return no(`Bill ${bill.id} is ${bill.status}.`);
         const due = this.totalDue(bill);
         if (b.cash < due) return no(`Not enough cash: $${b.cash.toFixed(2)} for $${due.toFixed(2)}.`);
+        if (auditBillEscalation) {
+          const blocked = this.checkEscalation(bi, "large_bill", due);
+          if (blocked) return no(blocked);
+        }
         const line = bill.kind === "rent" ? "rent" : bill.kind === "utilities" ? "utilities" : bill.kind === "wholesale_invoice" ? "cogs" : bill.kind === "payroll_tax" || bill.kind === "lodging_tax" ? "taxes" : bill.kind === "temp_staffing" ? "payroll" : "other";
         if (bill.kind === "loan_payment") {
           const principal = bill.principal ?? 0;
@@ -2949,11 +2971,11 @@ export class JosephTownKernel {
   /** Daily fingerprints skip the derived inbox and reuse the digests of unchanged customer threads. */
   hashState(full: boolean): string {
     if (full) return cyrb53(JSON.stringify(this.state));
-    const { inbox: _inbox, ...rest } = this.state;
-    const businesses = rest.businesses.map((b) => ({
+    const businesses = this.state.businesses.map((b) => ({
       ...b, customerThreads: b.customerThreads.map(customerThreadFingerprint),
     }));
-    return cyrb53(JSON.stringify({ ...rest, businesses }));
+    // JSON omits undefined properties without changing the serialized order of the remaining keys.
+    return cyrb53(JSON.stringify({ ...this.state, businesses, inbox: undefined }));
   }
 
   getDailyHashes(): readonly TownDailyHash[] {
@@ -2991,7 +3013,10 @@ export class JosephTownKernel {
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);
-          k.applyAction(entry.actorId, entry.action, { byOwner: entry.byOwner === true, rationale: entry.rationale });
+          k.applyAction(entry.actorId, entry.action, {
+            byOwner: entry.byOwner === true, rationale: entry.rationale,
+            ...(entry.auditBillEscalation ? { requireOwnerApproval: false } : {}),
+          });
           break;
         case "controller":
           k.setController(entry.businessId, entry.controller, entry.policy);

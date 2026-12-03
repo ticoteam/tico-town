@@ -13,7 +13,8 @@
     "test": "pnpm --filter @tico-town/mcp-server... build && pnpm -r --if-present test",
     "bench": "pnpm --silent --filter @tico-town/kernel build 1>&2 && pnpm --silent --filter @tico-town/bench bench",
     "import-town": "pnpm --filter @tico-town/kernel build && node scripts/import-town.mjs",
-    "llm-run": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node packages/llm-runner/dist/cli.js"
+    "llm-run": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node packages/llm-runner/dist/cli.js",
+    "llm-experiment": "pnpm --silent --filter @tico-town/llm-runner... build 1>&2 && node packages/llm-runner/dist/experimentCli.js"
   },
   "devDependencies": {
     "typescript": "^5.8.0"

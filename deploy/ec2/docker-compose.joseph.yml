@@ -42,6 +42,7 @@ services:
       - ${JOSEPH_CHECKPOINT_DAYS:-1}
     environment:
       JOSEPH_SEED: ${JOSEPH_SEED:-1}
+      JOSEPH_START_DAY: ${JOSEPH_START_DAY:-0}
     depends_on:
       joseph-init:
         condition: service_completed_successfully
@@ -96,7 +97,9 @@ services:
       - --tokens-dir
       - /run/tico-town/split
       - --org
-      - auto
+      - ${JOSEPH_LLM_ORG:-auto}
+      - --max-rounds
+      - ${JOSEPH_LLM_MAX_ROUNDS:-6}
       - --model
       - openrouter/free
       - --days
@@ -108,6 +111,8 @@ services:
       - --drive-clock
       - --log-out
       - /var/log/joseph/llm-orgs.jsonl
+      - --checkpoint-every
+      - "1"
       - --memory-dir
       - /var/log/joseph/org-memory
     environment:

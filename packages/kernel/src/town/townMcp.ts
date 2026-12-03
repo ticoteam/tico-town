@@ -127,10 +127,10 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "get_inbox",
-    description: "Your notices after sinceSeq, oldest first: trucks, short shipments, bills, breakdowns, contract offers, receivables, owner replies, and daily reviews. Notices with `interrupt` need attention now.",
+    description: "Your notices after sinceSeq, oldest first: trucks, short shipments, bills, breakdowns, contract offers, receivables, owner replies, and daily reviews. Notices with `interrupt` need attention now. Set latest to read the newest page.",
     inputSchema: {
       type: "object",
-      properties: { sinceSeq: { type: "integer", minimum: 0 }, limit: limit(MCP_INBOX_LIMIT) },
+      properties: { sinceSeq: { type: "integer", minimum: 0 }, limit: limit(MCP_INBOX_LIMIT), latest: { type: "boolean" } },
       additionalProperties: false,
     },
   },
@@ -490,15 +490,27 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
   return view;
 }
 
+export function townBusinessScorecard(k: JosephTownKernel, business: TownBusinessState) {
+  const { fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
+    stockouts, spoiledUnits, missedEscalations, appropriateAsks, unnecessaryAsks } = business.stats;
+  const staffCount = business.employees.length;
+  return {
+    profit: round(k.monthlyPnl(business.id).reduce((sum, month) => sum + month.net, k.finished ? 0 : business.month.net)),
+    runwayDays: round(k.runwayDays(business.idx)),
+    fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
+    uncoveredEscalations: missedEscalations,
+    escalationsTriggered: appropriateAsks + unnecessaryAsks,
+    escalationsResolved: k.state.asks.filter((ask) => ask.businessId === business.id && ask.status === "answered").length,
+    openCustomerThreads: business.customerThreads.filter((thread) => thread.status === "open").length,
+    stockouts, stockDemandAttempts: k.stockDemandAttempts(business.idx), spoiledUnits, staffCount,
+    avgMorale: staffCount ? round(business.employees.reduce((sum, employee) => sum + employee.morale, 0) / staffCount) : 0,
+  };
+}
+
 export function buildMyBusinessView(k: JosephTownKernel, businessId: string) {
-  const business = k.business(businessId)!;
-  const { fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired } = business.stats;
   const view = {
     ...businessOverview(k, businessId),
-    scorecard: {
-      profit: round(k.monthlyPnl(businessId).reduce((sum, month) => sum + month.net, k.finished ? 0 : business.month.net)),
-      fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
-    },
+    scorecard: townBusinessScorecard(k, k.business(businessId)!),
   };
   const payload = { ok: true, result: view };
   if (townWireBytes(payload) <= PAYLOAD_BUDGET_BYTES) return view;
@@ -539,12 +551,16 @@ export function buildTownReceivablesPage(k: JosephTownKernel, businessId: string
   return { day: k.state.day, receivables: items, nextCursor: items.length < rows.length && items.length > 0 ? String(seqOf(items.at(-1)!.id)) : null };
 }
 
-export function buildTownInboxPage(k: JosephTownKernel, businessId: string, args: { sinceSeq?: unknown; limit?: unknown }) {
+export function buildTownInboxPage(k: JosephTownKernel, businessId: string, args: { sinceSeq?: unknown; limit?: unknown; latest?: unknown }) {
   if (args.sinceSeq !== undefined && !(Number.isSafeInteger(args.sinceSeq) && (args.sinceSeq as number) >= 0)) throw new CursorError("sinceSeq must be a non-negative integer.");
   const since = (args.sinceSeq as number | undefined) ?? 0;
   const inbox = k.state.inbox[businessId] ?? [];
-  const fresh = inbox.filter((n) => n.seq > since).map((n) => ({ ...n, text: clip(n.text, 760) }));
-  const notices = fitPage(fresh, pageLimit(args.limit, 20, MCP_INBOX_LIMIT), LIST_BUDGET_BYTES);
+  const pageSize = pageLimit(args.limit, 20, MCP_INBOX_LIMIT);
+  const fresh = inbox.filter((n) => n.seq > since);
+  // Preserve chronological order in the payload while fitting the newest notices first.
+  if (args.latest === true) fresh.reverse();
+  const notices = fitPage(fresh.slice(0, pageSize).map((n) => ({ ...n, text: clip(n.text, 760) })), pageSize, LIST_BUDGET_BYTES);
+  if (args.latest === true) notices.reverse();
   return { notices, nextSeq: notices.at(-1)?.seq ?? since, more: notices.length < fresh.length, oldestSeq: inbox[0]?.seq ?? null };
 }
 

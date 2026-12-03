@@ -588,3 +588,51 @@ describe("Joseph owner organization actions", () => {
     expect((await call(base, LUMBER_TICO, "list_customer_threads", { status: "all" })).payload.result.threads).toEqual([]);
   });
 });
+
+it("warms the Joseph CLI with its scripted baseline before handing off on day 195", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "joseph-start-day-"));
+  const replay = join(dir, "replay.json");
+  const child = await launchJoseph([
+    "--seed", "7", "--private-seed", "7", "--start-day", "195", "--mcp-businesses", "cheyenne-cafe",
+    "--admin-token", ADMIN, "--tokens-dir", join(dir, "split"), "--replay-out", replay,
+  ]);
+  try {
+    expect(await (await get(child.base, "/health")).json()).toMatchObject({ day: 195, absoluteMinute: 195 * 1440 });
+    const expected = new JosephTownKernel({ seed: 7, privateSeed: 7 });
+    expected.runDays(195);
+    const stats = await (await get(child.base, "/api/admin/stats", ADMIN)).json();
+    expect(stats.businesses).toContainEqual(expect.objectContaining({
+      id: "cheyenne-cafe", controller: "mcp", cash: expected.business("cheyenne-cafe")!.cash,
+    }));
+    expect(await child.stop()).toBe(0);
+    const log = JSON.parse(readFileSync(replay, "utf8"));
+    expect(log.timeline.at(-1)).toEqual({ t: "controller", minute: 195 * 1440, controller: "mcp", businessId: "cheyenne-cafe" });
+    expect(JosephTownKernel.replay(log).state.day).toBe(195);
+  } finally {
+    await child.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);
+
+it.each(["0", "195"])("rejects explicit --start-day %s with --replay-in before reading the replay", async (day) => {
+  await expect(launchJoseph(["--start-day", day, "--replay-in", "/path/does/not/exist"])).rejects
+    .toThrow(/Joseph CLI exited with 2: --start-day cannot be combined with --replay-in/);
+});
+
+it("validates org chart and reports scoped metrics only through admin stats", async () => {
+  const { base } = await start();
+  const body = { role: "owner-cash", model: "openrouter/free", toolsCalled: ["pay_bill"], latencyMs: 200 };
+  expect((await post(base, "/api/org-activity", CAFE_TICO, { ...body, orgChart: "unknown" })).status).toBe(400);
+  expect((await post(base, "/api/org-activity", CAFE_TICO, { ...body, orgChart: ["ownership-domains"] })).status).toBe(400);
+  expect((await post(base, "/api/org-activity", CAFE_TICO, { ...body, telemetry: { mutationCalls: -1 } })).status).toBe(400);
+  expect((await post(base, "/api/org-activity", CAFE_TICO, {
+    ...body, orgChart: "ownership-domains", telemetry: { mutationCalls: 1, rejectedToolCalls: 2, duplicateActions: 0, handoffsShared: 1, briefingReads: 5, costUsd: 0 },
+  })).status).toBe(201);
+  expect((await get(base, "/api/admin/stats", CAFE_TICO)).status).toBe(401);
+  expect(await (await get(base, "/api/admin/stats", ADMIN)).json()).toMatchObject({
+    businesses: expect.arrayContaining([expect.objectContaining({ id: "cheyenne-cafe", org: "ownership-domains", mutationCalls: 1, rejectedToolCalls: 2 })]),
+  });
+  const feed = await (await get(base, "/api/state")).json();
+  expect(feed.orgActivity[0]).toMatchObject({ orgChart: "ownership-domains", role: "owner-cash" });
+  expect(feed.orgActivity[0]).not.toHaveProperty("telemetry");
+});

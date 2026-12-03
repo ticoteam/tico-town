@@ -26,6 +26,8 @@ COPY --from=build /app/packages/kernel/package.json node_modules/@tico-town/kern
 COPY --from=build /app/packages/kernel/dist node_modules/@tico-town/kernel/dist
 # Town Packs: dist/town/loader.js imports ../../data/towns/*.json.
 COPY --from=build /app/packages/kernel/data node_modules/@tico-town/kernel/data
+COPY --from=build /app/packages/mcp-server/package.json node_modules/@tico-town/mcp-server/package.json
+COPY --from=build /app/packages/mcp-server/dist node_modules/@tico-town/mcp-server/dist
 COPY --from=build /app/packages/mcp-server/package.json packages/mcp-server/package.json
 COPY --from=build /app/packages/mcp-server/dist packages/mcp-server/dist
 COPY --from=build /app/packages/llm-runner/package.json packages/llm-runner/package.json

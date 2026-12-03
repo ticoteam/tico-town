@@ -55,10 +55,10 @@ importers:
       '@tico-town/kernel':
         specifier: workspace:*
         version: link:../kernel
-    devDependencies:
       '@tico-town/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
+    devDependencies:
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.7
