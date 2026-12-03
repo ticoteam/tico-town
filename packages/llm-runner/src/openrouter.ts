@@ -206,11 +206,19 @@ export class OpenRouterClient {
       signal.throwIfAborted();
       const model = chain[attempt]!;
       if (attempt > 0) {
-        await delay(Math.min(this.backoffMs * 2 ** (attempt - 1), 5000), undefined, { signal });
+        const backoffMs = Math.min(this.backoffMs * 2 ** (attempt - 1), 5000);
+        if (remainingBudgetMs !== undefined && performance.now() - completionStarted + backoffMs >= remainingBudgetMs) {
+          throw new CompletionError("Model completion ran out of role time.", false);
+        }
+        await delay(backoffMs, undefined, { signal });
         if (this.quotaExhausted) throw dailyQuotaError();
-        if (model !== chain[attempt - 1]) usage.fallbacks++;
       }
       const started = performance.now();
+      const elapsed = attempt === 0 ? 0 : started - completionStarted;
+      const timeoutMs = remainingBudgetMs === undefined ? this.timeoutMs
+        : Math.min(this.timeoutMs, Math.floor((remainingBudgetMs - elapsed) * 0.45));
+      if (!(timeoutMs > 0)) throw new CompletionError("Model completion ran out of role time.", false);
+      if (attempt > 0 && model !== chain[attempt - 1]) usage.fallbacks++;
       usage.calls++;
       try {
         // The free router can change the backing model without changing the requested model ID.
@@ -219,9 +227,6 @@ export class OpenRouterClient {
           const { reasoning_details: _reasoning, ...portable } = message;
           return portable;
         });
-        const elapsed = attempt === 0 ? 0 : performance.now() - completionStarted;
-        const timeoutMs = remainingBudgetMs === undefined ? this.timeoutMs
-          : Math.min(this.timeoutMs, Math.max(8_000, Math.floor((remainingBudgetMs - elapsed) * 0.45)));
         const response = await fetch(this.endpoint, {
           method: "POST", redirect: "error", signal: requestSignal(timeoutMs, signal),
           headers: {

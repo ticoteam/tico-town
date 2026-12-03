@@ -233,6 +233,8 @@ export class JosephTownKernel {
   private kpiHistory: TownKpis[] = [];
   /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
   private readonly stockDemand: Uint32Array;
+  /** Friday shortfalls derived on replay for reporting, keyed by business index. */
+  private readonly payrollArrearsCents = new Map<number, number>();
   private pnlHistory: Record<string, TownMonthPnl[]> = {};
   private lastRunwayNotice: number[] = [];
   private recording = true;
@@ -2319,6 +2321,8 @@ export class JosephTownKernel {
       this.spend(b, paid, "payroll");
       b.payrollThisMonth = money(b.payrollThisMonth + paid);
       if (ratio < 1) {
+        const unpaidCents = Math.round(due * 100) - Math.round(paid * 100);
+        this.payrollArrearsCents.set(bi, (this.payrollArrearsCents.get(bi) ?? 0) + unpaidCents);
         b.missedPayrollStreak++;
         b.stats.missedPayrolls++;
         this.notify(bi, "payroll_missed", `Payroll short: paid ${Math.round(ratio * 100)}% of $${due.toFixed(2)}.`, "low_cash_runway");
@@ -2998,7 +3002,7 @@ export class JosephTownKernel {
 
   /** Earned wages and billed overhead still outstanding at this snapshot. */
   operatingCostsOwed(b: TownBusinessState): { unpaidPayroll: number; unpaidOverhead: number } {
-    let payroll = 0;
+    let payroll = (this.payrollArrearsCents.get(b.idx) ?? 0) / 100;
     for (const e of b.employees) {
       const hours = b.status === "active" ? this.hoursWorkedBefore(e, this.state.minute) : 0;
       const overtime = this.overtimeShifts.has(e) ? money(hours * 0.35) : 0;

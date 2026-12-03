@@ -210,13 +210,14 @@ describe("Joseph LLM organizations", () => {
     await expect(run()).resolves.toMatchObject({ requestedModel: primary });
   });
 
-  it("caps a hung HTTP attempt so a fallback can finish within the remaining role budget", async () => {
-    const timeout = AbortSignal.timeout(20_000);
+  it.each([20_000, 8_000])("caps a hung HTTP attempt and falls back within a %i ms role budget", async (remainingBudgetMs) => {
+    const timeout = AbortSignal.timeout(remainingBudgetMs);
     const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const firstCap = Math.floor(remainingBudgetMs * 0.45);
     const requestTimeouts: number[] = [];
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       requestTimeouts.push(ms);
-      return nativeTimeout(ms <= 9_000 ? 5 : ms);
+      return nativeTimeout(ms <= firstCap ? 5 : ms);
     });
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body));
@@ -229,15 +230,27 @@ describe("Joseph LLM organizations", () => {
         apiKey: API_KEY, timeoutMs: 45_000, fallbackModels: [FREE_OPENROUTER_MODELS[1]], backoffMs: 1,
       });
       const usage = emptyUsage();
-      await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: timeout, remainingBudgetMs: 20_000 }))
+      await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: timeout, remainingBudgetMs }))
         .resolves.toMatchObject({ requestedModel: FREE_OPENROUTER_MODELS[1] });
       expect(requestTimeouts).toHaveLength(2);
-      expect(requestTimeouts[0]).toBe(9_000);
-      expect(requestTimeouts.every((ms) => ms >= 8_000 && ms <= 9_000)).toBe(true);
+      expect(requestTimeouts[0]).toBe(firstCap);
+      expect(requestTimeouts[1]).toBeGreaterThan(0);
+      expect(requestTimeouts[1]).toBeLessThan(firstCap);
       expect(usage).toMatchObject({ calls: 2, errors: 1, fallbacks: 1 });
     } finally {
       timeoutSpy.mockRestore();
     }
+  });
+
+  it.each([0, -1, 1])("stops before making an HTTP attempt if the role budget is %i ms", async (remainingBudgetMs) => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const llm = new OpenRouterClient({ apiKey: API_KEY });
+    const usage = emptyUsage();
+    await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: new AbortController().signal, remainingBudgetMs }))
+      .rejects.toMatchObject({ message: "Model completion ran out of role time.", retryable: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(usage).toMatchObject({ calls: 0, fallbacks: 0 });
   });
 
   it("requires HTTPS for credentials outside loopback and honors private-network opt-in", async () => {
@@ -619,7 +632,10 @@ describe("Joseph LLM organizations", () => {
     });
     const clock = await http.health();
     await Promise.all([org.runTurn(clock), http.tick(ADMIN, clock, 2000)]);
-    expect(mock.requests).toHaveLength(2);
+    const [initialModel, ...stalledModels] = mock.requests.map(({ model }) => model);
+    expect(initialModel).toBe(FREE_OPENROUTER_MODELS[0]);
+    expect(stalledModels.length).toBeGreaterThan(0);
+    expect(stalledModels).toEqual(FREE_OPENROUTER_MODELS.slice(0, stalledModels.length));
     const publicFeed = await http.request("/api/state");
     expect(publicFeed).toMatchObject({ orgActivity: [{ role: "general-manager", summary: "Model work interrupted" }] });
     expect(JSON.stringify(publicFeed)).not.toContain(handoff);
@@ -646,9 +662,12 @@ describe("Joseph LLM organizations", () => {
     expect(await http.request("/api/my-business", { token: OWNER })).toMatchObject({ orgActivity: expect.arrayContaining([
       interrupted, expect.objectContaining({ role: "ops-lead", handoff: "Freight is on track." }),
     ]) });
-    expect(mock.requests.map(roleName).map((role) => role?.split("the ")[1])).toEqual([
-      "Controller", "Operations & Supply Lead", "General Manager",
-    ]);
+    const roleNames = mock.requests.map(roleName).map((role) => role?.split("the ")[1]);
+    expect(roleNames.slice(-2)).toEqual(["Operations & Supply Lead", "General Manager"]);
+    const controllerAttempts = mock.requests.slice(0, -2);
+    expect(controllerAttempts.length).toBeGreaterThan(0);
+    expect(roleNames.slice(0, -2).every((role) => role === "Controller")).toBe(true);
+    expect(controllerAttempts.map(({ model }) => model)).toEqual(FREE_OPENROUTER_MODELS.slice(0, controllerAttempts.length));
     expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
   });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  JosephTownKernel, ORG_ARCHETYPES, ORG_CHARTS, ORG_ROLES, dispatchTownMcpTool, townBusinessScorecard,
+  JosephTownKernel, ORG_ARCHETYPES, ORG_CHARTS, ORG_ROLES, dispatchTownMcpTool, loadJosephOregonPack, townBusinessScorecard, townMoney,
 } from "../index.js";
 
 const cafe = "cheyenne-cafe";
@@ -57,6 +57,41 @@ describe("Joseph organization scorecards", () => {
     expect(after.profit).toBeCloseTo(suspended.profit - (after.unpaidOverhead - suspended.unpaidOverhead), 2);
     const replay = JosephTownKernel.replay(k.exportReplay());
     expect(townBusinessScorecard(replay, replay.business(cafe)!)).toEqual(after);
+  });
+
+  it.each([
+    { version: 2, partialHash: "0e16db378e29d9", fullHash: "0614ee26340f47" },
+    { version: 3, partialHash: "1844feac26e524", fullHash: "197d5834d5d549" },
+  ] as const)("retains partial Friday wages through version $version replay and the next full payroll", ({ version, partialHash, fullHash }) => {
+    const k = new JosephTownKernel({ seed: 7, controllers: { [cafe]: { controller: "mcp" } } }, loadJosephOregonPack(), version);
+    k.runDays(5);
+    k.stepMinutes(17 * 60);
+    const b = k.business(cafe)!;
+    const employee = b.employees.find(({ owner, citizen }) => !owner && citizen >= 0)!;
+    // Use a recorded owner action to leave exactly $100 available at the Friday cutoff.
+    expect(k.applyAction(cafe, {
+      type: "manage_staff", action: "give_bonus", citizenId: k.population.citizens[employee.citizen]!.id, amount: townMoney(b.cash - 100),
+    }, { byOwner: true }).accepted).toBe(true);
+    const before = townBusinessScorecard(k, b);
+    expect(before.unpaidPayroll).toBe(3444.63);
+    const paidBefore = b.payrollThisMonth;
+    k.stepMinutes(1);
+    expect(townMoney(b.payrollThisMonth - paidBefore)).toBe(100);
+    expect(k.operatingCostsOwed(b).unpaidPayroll).toBe(3344.63);
+    expect(townBusinessScorecard(k, b)).toMatchObject({ unpaidPayroll: 3344.63, profit: before.profit });
+    // These hashes were recorded with the original payroll settlement rules.
+    expect(k.exportReplay()).toMatchObject({ version, finalHash: partialHash });
+    const partialReplay = JosephTownKernel.replay(k.exportReplay());
+    expect(townBusinessScorecard(partialReplay, partialReplay.business(cafe)!)).toEqual(townBusinessScorecard(k, b));
+
+    expect(k.applyAction(cafe, { type: "draw_credit", amount: 10_000 }, { byOwner: true }).accepted).toBe(true);
+    k.stepMinutes(7 * 1440);
+    expect(b.missedPayrollStreak).toBe(0);
+    expect(b.stats.missedPayrolls).toBe(1);
+    expect(k.operatingCostsOwed(b).unpaidPayroll).toBe(3344.63);
+    expect(k.exportReplay()).toMatchObject({ version, finalHash: fullHash });
+    const fullReplay = JosephTownKernel.replay(k.exportReplay());
+    expect(townBusinessScorecard(fullReplay, fullReplay.business(cafe)!)).toEqual(townBusinessScorecard(k, b));
   });
 
   it("supports newest-first selection of inbox pages while preserving chronological notice order", () => {

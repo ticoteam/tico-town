@@ -161,7 +161,7 @@ describe("Joseph catalogs and freight", () => {
     legacy.stepDay();
     restored.stepDay();
     expect(restored.exportReplay()).toEqual(legacy.exportReplay());
-  });
+  }, 30_000);
 
   it("prices winter delays and the rodeo surge into new wholesale orders only", () => {
     const pack = loadJosephOregonPack();

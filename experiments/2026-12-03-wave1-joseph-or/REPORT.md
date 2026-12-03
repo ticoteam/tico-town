@@ -23,10 +23,11 @@ Both arms ran on the exact same weather, rodeo tourist surge (days 206–210), c
 | **Net profit (14d)** | **-$7,599.88** | -$9,396.17 | **+$1,796.29** |
 | **Ending cash / runway** | **$25,101.24 / 40.36d** | $23,304.95 / 37.48d | **+$1,796.29 / +2.88d** |
 | **Stockout rate** | **79.3%** | 81.0% | -1.7 pp |
+| **Spoiled units (14d)** | 28.51 | **27.53** | +0.98 |
 | **LLM calls / tokens** | 173 / 800,469 | 180 / 719,572 | -7 calls |
 | **Cost (USD)** | **$0.00** | **$0.00** | $0.00 |
 
-**Key takeaway:** Adding a lightweight integrating `general-manager` on top of autonomous outcome owners (`ownership-pod-ceo`) beat peer-only `ownership-domains` on every operational and financial metric on the exact same CRN seed—catching the ShadowInvoice fake (100% vs. 0%), nearly doubling customer resolution (32.0% vs. 17.3%), executing 56.5% more mutations with fewer LLM calls and zero cross-role collisions, and finishing $1,796 ahead in cash.
+**Key takeaway:** Adding a lightweight integrating `general-manager` on top of autonomous outcome owners (`ownership-pod-ceo`) outperformed peer-only `ownership-domains` on fraud recall (100% vs. 0%), customer resolution (32.0% vs. 17.3%), accepted mutations (+56.5% with fewer LLM calls), zero cross-role duplicates (0 vs. 1), staff morale (86.17 vs. 83.50), stockout rate (79.3% vs. 81.0%), and ending cash/profit (+$1,796.29), with a slight increase in spoiled units (28.51 vs. 27.53).
 
 ## 2. 14-Day Jan 2024 `-21.6°F` Arctic Freeze (`Mt Joseph Family Foods`, CRN `seed=11`, Days 370–383)
 
