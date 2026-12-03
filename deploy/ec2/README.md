@@ -150,6 +150,22 @@ mounts only the admin bearer. Human owner tokens are in
 `data/joseph/split/owners/<business-id>.owner.token`. Access these private files through
 your operator account with the appropriate UID or host privileges.
 
+### Run Joseph with OpenRouter AI teams
+
+The `llm` profile uses the same town image and runs the selected businesses directly over Joseph's MCP endpoint. It assigns one, two, or three roles by typical staff size, uses `openrouter/free` with free-model fallbacks, and advances one simulation day after every enrolled business acknowledges its turn. Run a single clock driver and start either the LLM runner or the upstream Tico operators for a given business.
+
+From `deploy/ec2`, put `OPENROUTER_API_KEY=...` in `.env.joseph`, keep the file private, and run:
+
+```bash
+chmod 600 .env.joseph
+node joseph-compose.mjs --preset iconic > joseph.generated.json
+joseph() { docker compose -f docker-compose.joseph.yml -f joseph.generated.json "$@"; }
+joseph up --build --wait tico-town
+joseph --profile llm run --rm joseph-llm-runner
+```
+
+The first command that starts the town prepares the mounted runner tokens. The runner receives the selected Tico credentials and the clock credential. Its per-business notes and private JSONL scorecard are under `data/joseph/logs/`. Set `JOSEPH_LLM_DAYS`, `JOSEPH_LLM_CONCURRENCY`, or `JOSEPH_LLM_TURN_TIMEOUT_MS` in the Compose shell to change the seven-day, three-concurrent-business defaults. During a run, the public map shows **AI Org Feed** and the owner portal shows each role’s latest actions and handoffs under **Your AI Team**.
+
 ### Connect operators and start the clock
 
 The generated Tico services run the upstream server image. Enroll one runner per selected
@@ -179,7 +195,7 @@ from the Compose network. Upstream native MCP Tools requires an endpoint that pa
 public HTTPS checks. Use a trusted HTTPS endpoint for native Tools.
 
 Give each bot a recurring turn or an operator dispatch that wakes it for each absolute minute.
-Verify the assigned identity with `get_my_business`, all 17 tools with `tools/list`, and the
+Verify the assigned identity with `get_my_business`, the available tools with `tools/list`, and the
 current acknowledgment with `end_turn`. Start one clock only after these checks pass for
 every enrolled business.
 

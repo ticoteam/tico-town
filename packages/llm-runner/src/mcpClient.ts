@@ -1,0 +1,127 @@
+import type { McpToolDefinition, OrgRole } from "@tico-town/kernel";
+import { httpUrl, isRecord, requestSignal } from "./wire.js";
+
+const PROTOCOL_VERSION = "2025-06-18";
+const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
+
+export type ToolResult = { ok: true; result: unknown } | { ok: false; error: string; result?: unknown };
+
+export class TownHttpError extends Error {
+  constructor(readonly status: number, operation: string) { super(`${operation} returned HTTP ${status}.`); }
+}
+
+export interface TownClock {
+  day: number;
+  absoluteMinute: number;
+  finished: boolean;
+}
+
+function clock(value: unknown): TownClock {
+  if (!isRecord(value) || typeof value.day !== "number" || !Number.isSafeInteger(value.day) || value.day < 0 ||
+      typeof value.absoluteMinute !== "number" || !Number.isSafeInteger(value.absoluteMinute) || value.absoluteMinute < 0 ||
+      typeof value.finished !== "boolean") throw new Error("Joseph returned an invalid clock.");
+  return { day: value.day, absoluteMinute: value.absoluteMinute, finished: value.finished };
+}
+
+export class TownHttpClient {
+  private readonly origin: string;
+
+  constructor(url: string) {
+    const parsed = httpUrl(url);
+    if (parsed.pathname !== "/") throw new Error("The Joseph URL must be an origin.");
+    this.origin = parsed.origin;
+  }
+
+  async request(path: string, options: { token?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number; headers?: Record<string, string> } = {}): Promise<unknown> {
+    const response = await fetch(`${this.origin}${path}`, {
+      method: options.body === undefined ? "GET" : "POST",
+      redirect: "error",
+      signal: requestSignal(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, options.signal),
+      headers: {
+        Accept: "application/json",
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+        ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
+      },
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new TownHttpError(response.status, path);
+    }
+    return response.status === 202 ? undefined : response.json();
+  }
+
+  async health(): Promise<TownClock> {
+    const body = await this.request("/health");
+    if (!isRecord(body) || !body.ok || body.town !== "joseph-or") throw new Error("Expected a Joseph, Oregon server.");
+    return clock(body);
+  }
+
+  async managedBusinesses(token: string): Promise<string[]> {
+    const body = await this.request("/api/admin/stats", { token });
+    if (!isRecord(body) || body.turnBarrier !== true || !Array.isArray(body.businesses)) {
+      throw new Error("Drive-clock mode requires a Joseph server with the turn barrier enabled.");
+    }
+    return body.businesses.flatMap((business: unknown) => isRecord(business) && business.controller === "mcp" && business.status !== "closed" && typeof business.id === "string" ? [business.id] : []);
+  }
+
+  async tick(token: string, previous: TownClock, timeoutMs: number): Promise<TownClock> {
+    const body = await this.request("/api/tick", {
+      token, timeoutMs: timeoutMs + DEFAULT_REQUEST_TIMEOUT_MS,
+      body: { days: 1, waitForBarrier: true, requireAllTurns: true, expectedAbsoluteMinute: previous.absoluteMinute, timeoutMs },
+    });
+    return clock(body);
+  }
+}
+
+function isTool(value: unknown): value is McpToolDefinition {
+  return isRecord(value) && typeof value.name === "string" && typeof value.description === "string" && isRecord(value.inputSchema) && value.inputSchema.type === "object";
+}
+
+export class JosephMcpClient {
+  private nextId = 1;
+  private tools?: McpToolDefinition[];
+
+  constructor(private readonly town: TownHttpClient, private readonly token: string) {}
+
+  private async rpc(method: string, params: Record<string, unknown>, signal?: AbortSignal, minute?: number): Promise<unknown> {
+    const id = this.nextId++;
+    const body = await this.town.request("/mcp", {
+      token: this.token, signal, body: { jsonrpc: "2.0", id, method, params },
+      headers: { "Mcp-Protocol-Version": PROTOCOL_VERSION, "X-Town-Require-Owner-Approval": "true", ...(minute === undefined ? {} : { "X-Town-Absolute-Minute": String(minute) }) },
+    });
+    if (!isRecord(body) || body.id !== id || body.jsonrpc !== "2.0" || !("result" in body)) throw new Error("Invalid Joseph MCP reply.");
+    return body.result;
+  }
+
+  async discover(signal?: AbortSignal): Promise<readonly McpToolDefinition[]> {
+    if (this.tools) return this.tools;
+    const info = await this.rpc("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "tico-town-llm-runner", version: "0.1.0" } }, signal);
+    if (!isRecord(info) || info.protocolVersion !== PROTOCOL_VERSION) throw new Error("Joseph did not negotiate MCP 2025-06-18.");
+    await this.town.request("/mcp", { token: this.token, signal, body: { jsonrpc: "2.0", method: "notifications/initialized" }, headers: { "Mcp-Protocol-Version": PROTOCOL_VERSION } });
+    const list = await this.rpc("tools/list", {}, signal);
+    if (!isRecord(list) || !Array.isArray(list.tools) || !list.tools.length || !list.tools.every(isTool)) throw new Error("Joseph returned an invalid MCP tool list.");
+    this.tools = list.tools;
+    return this.tools;
+  }
+
+  async call(name: string, args: Record<string, unknown>, signal?: AbortSignal, minute?: number): Promise<ToolResult> {
+    const envelope = await this.rpc("tools/call", { name, arguments: args }, signal, minute);
+    const content = isRecord(envelope) && Array.isArray(envelope.content) ? envelope.content[0] : undefined;
+    if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") throw new Error("Invalid Joseph MCP tool envelope.");
+    const result: unknown = JSON.parse(content.text);
+    if (isRecord(result) && result.ok === true && "result" in result) return { ok: true, result: result.result };
+    if (isRecord(result) && result.ok === false && typeof result.error === "string") return { ok: false, error: result.error, result: result.result };
+    throw new Error("Invalid Joseph MCP tool result.");
+  }
+
+  async endTurn(minute: number, signal?: AbortSignal): Promise<void> {
+    const result = await this.call("end_turn", { minute }, signal, minute);
+    if (!result.ok) throw new Error("Joseph rejected end_turn.");
+  }
+
+  async postActivity(activity: { role: OrgRole; model: string; requestedModel: string; toolsCalled: string[]; latencyMs: number; handoff?: string; interrupted?: boolean; absoluteMinute: number }, signal: AbortSignal): Promise<void> {
+    await this.town.request("/api/org-activity", { token: this.token, body: activity, signal, timeoutMs: 1500 });
+  }
+}

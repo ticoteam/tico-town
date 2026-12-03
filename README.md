@@ -138,11 +138,37 @@ and its barrier-aware tick driver.
 
 | Endpoint | Auth | What |
 | --- | --- | --- |
-| `POST /mcp` | Tico token | `get_town_status`, `get_my_business`, `set_business_pricing`, `order_wholesale`, `list_bills`, `pay_bill`, `dispute_bill`, `get_inbox`, `draw_credit`, `repay_credit`, `list_receivables`, `collect_receivable`, `respond_to_contract`, `hire_temp_staff`, `repair_equipment`, `ask_owner`, `end_turn`. Each token is bound to one business. Lists use keyset paging, and every reply is ≤ 16 KiB. |
+| `POST /mcp` | Tico token | `tools/list` discovers the live business tools. Each token is bound to one business. Lists use keyset paging, and every reply is ≤ 16 KiB. |
 | `GET /health` | none | Town identifier, clock with `absoluteMinute`, and completion status. |
-| `GET /api/state`, `GET /api/citizen/:id` | none | Public god view: weather, KPIs, 39 business cards, citizen positions, movers. It never includes the private seed, bill truth or buyer behavior. |
-| `GET /api/my-business`, `POST /api/owner-reply` | owner token | Owner portal, plus `{ askId, decision: approve \| caution \| deny, note }`. Without `--human-owner`, a scripted owner answers at once. |
+| `GET /api/state`, `GET /api/citizen/:id` | none | Public God View with weather, KPIs, business cards, citizen positions, movers, and the AI activity summary. |
+| `GET /api/my-business`, `POST /api/owner-reply` | owner token | Owner portal, private AI activity and handoffs, and `{ askId, decision: approve \| caution \| deny, note }` for replies. Without `--human-owner`, a scripted owner answers at once. |
+| `POST /api/org-activity` | Tico or admin token | Report a scoped organization activity entry with `{ role, model, toolsCalled, latencyMs, handoff? }`. Admin submissions include `businessId`. |
 | `POST /api/my-business/action` | owner token | The owner acts directly on their own business: `{ action: { type, ... } }` for `pay_bill`, `dispute_bill`, `collect_receivable`, `draw_credit`, `repay_credit`, `set_business_pricing`, `order_wholesale`, `hire_temp_staff`, `repair_equipment`, `respond_to_contract`. Returns `{ result, portal }`, or 400 with `{ error }`. |
 | `POST /api/tick`, `GET /api/admin/stats` | admin token | Tick takes `{ minutes \| days, waitForBarrier?, timeoutMs?, expectedAbsoluteMinute?, requireAllTurns? }` and returns the clock with `absoluteMinute`. |
+
+#### Run live AI organizations
+
+Build the workspace with `pnpm build`. In one terminal, start a town with the businesses you intend to run:
+
+```bash
+node packages/mcp-server/dist/httpCli.js --town joseph-or --turn-barrier --human-owner \
+  --mcp-businesses cheyenne-cafe,mt-joseph-family-foods,stubborn-mule-saloon-and-steakhouse \
+  --web-dir apps/web/dist --tokens-dir .joseph-live
+```
+
+Load `OPENROUTER_API_KEY` into your shell from your secret manager. In another terminal run:
+
+```bash
+pnpm llm-run --url http://127.0.0.1:8787 --tokens-dir .joseph-live \
+  --businesses cheyenne-cafe,mt-joseph-family-foods,stubborn-mule-saloon-and-steakhouse \
+  --org auto --model openrouter/free --days 7 --concurrency 3 --drive-clock \
+  --log-out .joseph-live/llm-orgs.jsonl --memory-dir .joseph-live/org-memory
+```
+
+`auto` uses a solo General Manager for up to two typical staff, adds a Controller for three to four, and adds an Ops Lead for five or more. Override an individual business with `--business-org id=solo`, or use `--org solo`, `duo`, or `trio` for every business. The runner gives roles the live MCP tools for their jobs and hands Finance and Ops notes to the GM before it acts. The owner reviews the private notes in **Your AI Team**. God View’s **AI Org Feed** displays summaries built from the tool names.
+
+`--drive-clock` uses the split `admin.token` and requires every active MCP business to be selected. In passive mode, omit that flag and use a separate clock driver. The runner works once per simulation day and acknowledges each observed clock minute. Allow the external barrier enough time for the runner’s turn budget and concurrency. Free-tier failures rotate through free models and the runner still attempts its exact-minute acknowledgment when every model is unavailable.
+
+For a tool-capable OpenAI-compatible provider, pass `--base-url` and `--model`. For example, use `--base-url http://127.0.0.1:11434/v1 --model <installed-tool-capable-model>` for Ollama, or pass `--api-key-env <VARIABLE>` for an authenticated endpoint. The provider receives the selected business data needed to make decisions. Keep the token directory, scorecard log, and optional memory directory private. The scorecard reports cash, profit earned during the run, invoices flagged as fraud, customer resolution rate, and model usage. The [EC2 LLM profile](deploy/ec2/README.md#run-joseph-with-openrouter-ai-teams) packages the same runner.
 
 Any business can be hot-swapped between MCP control and the scripted `diligent` / `naive` baselines with `kernel.setController(id, "mcp" | "scripted", policy?)`.

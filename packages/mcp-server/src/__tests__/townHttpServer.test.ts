@@ -73,6 +73,52 @@ const post = (base: string, path: string, token: string, body: unknown) =>
   fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
 
 describe("Joseph town HTTP server", () => {
+  it("authenticates organization activity, clips private text and bounds both feed views", async () => {
+    const { kernel, base } = await start();
+    const path = "/api/org-activity";
+    const activity = {
+      role: "controller", model: "openrouter/free", toolsCalled: ["list_bills", "dispute_bill"], latencyMs: 73,
+      summary: `Cash on hand is $913,745.33. ${CAFE_TICO}`,
+      handoff: `Finance handoff: keep $913,745.33 private. ${ADMIN} Bearer fourth-business-secret sk-or-v1-my-secret ${"x".repeat(700)}`,
+    };
+    expect((await post(base, path, "", activity)).status).toBe(401);
+    expect((await post(base, path, CAFE_OWNER, activity)).status).toBe(401);
+    expect((await post(base, path, CAFE_TICO, { ...activity, businessId: "1917-lumber-company" })).status).toBe(403);
+    expect((await post(base, path, ADMIN, activity)).status).toBe(400);
+    expect((await post(base, path, CAFE_TICO, { ...activity, role: CAFE_TICO })).status).toBe(400);
+    expect((await post(base, path, CAFE_TICO, { ...activity, toolsCalled: ["cash $913,745.33"] })).status).toBe(400);
+    expect((await post(base, path, CAFE_TICO, { ...activity, absoluteMinute: kernel.now + 1 })).status).toBe(409);
+    expect((await post(base, path, CAFE_TICO, { ...activity, handoff: "a".repeat(5000) })).status).toBe(413);
+    for (let i = 0; i < 35; i++) expect((await post(base, path, CAFE_TICO, activity)).status).toBe(201);
+    let publicText = await (await get(base, "/api/state")).text();
+    expect(JSON.parse(publicText).orgActivity).toHaveLength(30);
+    expect(JSON.parse(publicText).orgActivity.at(-1).id).toBe(6);
+    const others = kernel.state.businesses.filter(({ id }) => id !== "cheyenne-cafe").slice(0, 4);
+    for (const business of others) {
+      for (let i = 0; i < 19; i++) expect((await post(base, path, ADMIN, {
+        ...activity, businessId: business.id, model: "$913,745.33 private-model",
+      })).status).toBe(201);
+    }
+    publicText = await (await get(base, "/api/state")).text();
+    const feed = JSON.parse(publicText).orgActivity;
+    expect(feed).toHaveLength(100);
+    expect(feed[0]).toEqual({
+      id: 111, businessId: others.at(-1)!.id, businessName: others.at(-1)!.name, role: "controller", model: "custom-model",
+      summary: "Disputed an invoice", day: 0, toolsCalled: ["list_bills", "dispute_bill"], latencyMs: 73,
+    });
+    expect(publicText).not.toMatch(/913,745\.33|fourth-business-secret|sk-or-v1-my-secret|handoff|"cash"/i);
+    const privateText = await (await get(base, "/api/my-business", CAFE_OWNER)).text();
+    const owner = JSON.parse(privateText).orgActivity;
+    expect(owner).toHaveLength(30);
+    expect(owner.every((row: { businessId: string }) => row.businessId === "cheyenne-cafe")).toBe(true);
+    expect(owner[0].handoff).toHaveLength(600);
+    expect(owner[0].handoff).toContain("$913,745.33");
+    for (const secret of [ADMIN, CAFE_TICO, "fourth-business-secret", "sk-or-v1-my-secret"]) {
+      expect(publicText).not.toContain(secret);
+      expect(privateText).not.toContain(secret);
+    }
+  });
+
   it("binds tokens to MCP control and lists the town tools", async () => {
     const { kernel, base } = await start();
     expect(kernel.business("cheyenne-cafe")!.controller).toBe("mcp");

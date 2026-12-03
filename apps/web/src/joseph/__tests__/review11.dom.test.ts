@@ -144,6 +144,58 @@ async function connectOwner(biz: ReturnType<typeof mountBusiness>) {
   return biz;
 }
 
+describe("live AI organization panels", () => {
+  it("updates God View and the scoped owner team using text nodes and clears handoffs on disconnect", async () => {
+    vi.stubGlobal("Path2D", class { moveTo() {} arc() {} });
+    const kernel = new JosephTownKernel({ seed: 3 }, pack);
+    const hostile = `<img src=x onerror=alert(1)>`;
+    const previously = "Holding reserve for the freight delay.";
+    const controller = {
+      id: 1, businessId: CAFE, businessName: "Cheyenne Cafe", role: "controller", model: "openrouter/free",
+      day: 0, summary: "Reviewed invoice records", toolsCalled: ["list_bills"], latencyMs: 354,
+    };
+    let refreshed = false;
+    const inner = vi.spyOn(Element.prototype, "innerHTML", "set");
+    vi.stubGlobal("fetch", async (url: string, options: RequestInit = {}) => {
+      const path = new URL(url).pathname;
+      const updates = refreshed ? [{ ...controller, id: 2, role: "ops-lead", summary: hostile, toolsCalled: ["order_sku_stock"] }, controller] : [controller];
+      if (path === "/api/state") return json({ ...buildTownPublicState(kernel), orgActivity: updates });
+      if (path === "/api/my-business") {
+        expect(new Headers(options.headers).get("authorization")).toBe(`Bearer ${OWNER}`);
+        return json({ ...buildOwnerPortal(kernel, CAFE), orgActivity: [
+          ...updates.map((entry) => ({ ...entry, handoff: entry.role === "controller" ? previously : hostile })),
+          { ...controller, id: 3, businessId: "unique-earth", role: "general-manager", handoff: "Another business's notes." },
+        ] });
+      }
+      return json({ error: "Not found." }, 404);
+    });
+
+    const god = initGodView(town, geo, { openMyBusiness: () => undefined, placeName: (id) => id ?? "home" });
+    $("god-connect").click();
+    await until(() => $("god-org-activity").textContent?.includes("Reviewed invoice records") === true);
+    const owner = await connectOwner(mountBusiness());
+    expect($("god-org-heading").textContent).toBe("AI Org Feed");
+    expect($("bz-ai-heading").textContent).toBe("Your AI Team");
+    expect($("bz-ai-team").textContent).toContain(previously);
+    expect($("god-org-activity").textContent).not.toContain(previously);
+    expect($("bz-ai-team").textContent).not.toContain("Another business's notes.");
+
+    refreshed = true;
+    await until(() => $("bz-ai-team").textContent?.includes("Order Sku Stock") === true, 3800);
+    expect($("god-org-activity").textContent).toContain(hostile);
+    expect($("bz-ai-team").textContent).toContain(hostile);
+    expect($("bz-ai-team").textContent).toContain("Ops Lead");
+    expect($("god-org-activity").querySelector("img")).toBeNull();
+    expect($("bz-ai-team").querySelector("img")).toBeNull();
+    expect(inner).not.toHaveBeenCalled();
+    $("bz-connect").click();
+    expect($("bz-ai-panel").hidden).toBe(true);
+    expect($("bz-ai-team").textContent).toBe("");
+    god.hide();
+    owner.hide();
+  });
+});
+
 describe("S1: the owner token never follows a server change", () => {
   it("clears the token when the server origin changes, and on Disconnect", async () => {
     const srv = fakeServer(new JosephTownKernel({ seed: 3, humanOwner: true }, pack));

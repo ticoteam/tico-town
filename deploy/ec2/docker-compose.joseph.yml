@@ -85,6 +85,52 @@ services:
       - ./data/joseph/logs:/var/log/joseph
     networks: [joseph]
 
+  joseph-llm-runner:
+    <<: *town-image
+    profiles: [llm]
+    user: "10001:10001"
+    entrypoint: ["node", "/app/packages/llm-runner/dist/cli.js"]
+    command:
+      - --url
+      - http://tico-town:8787
+      - --tokens-dir
+      - /run/tico-town/split
+      - --org
+      - auto
+      - --model
+      - openrouter/free
+      - --days
+      - ${JOSEPH_LLM_DAYS:-7}
+      - --concurrency
+      - ${JOSEPH_LLM_CONCURRENCY:-3}
+      - --turn-timeout-ms
+      - ${JOSEPH_LLM_TURN_TIMEOUT_MS:-90000}
+      - --drive-clock
+      - --log-out
+      - /var/log/joseph/llm-orgs.jsonl
+      - --memory-dir
+      - /var/log/joseph/org-memory
+    env_file:
+      - path: ./.env.joseph
+        required: false
+    depends_on:
+      tico-town:
+        condition: service_healthy
+    healthcheck: { disable: true }
+    volumes:
+      - type: bind
+        source: ./data/joseph/split/tico
+        target: /run/tico-town/split/tico
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./data/joseph/split/admin.token
+        target: /run/tico-town/split/admin.token
+        read_only: true
+        bind: { create_host_path: false }
+      - ./data/joseph/logs:/var/log/joseph
+    networks: [joseph]
+
 networks:
   joseph:
     driver: bridge

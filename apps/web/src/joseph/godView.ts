@@ -3,6 +3,7 @@ import { businessInspector, citizenCard, civicCard, moverCard, replayCitizenCard
 import { byId, clock12, count, fill, h, longDate, moneyShort, pct, titleCase, weekdayShort } from "./dom.js";
 import { LiveSlot } from "./liveSession.js";
 import { createMapSurface, type MapSurface } from "./mapView.js";
+import { renderOrgFeed } from "./orgActivity.js";
 import { TownOverlay, type Hit } from "./overlay.js";
 import { ACTIVITY_COLORS, ACTIVITY_LEGEND, ATTRACTION_COLOR, CIVIC_COLOR, CREDIT_UNION_COLOR, LIGHT_COLORS, LIGHT_LABELS, TOURIST_COLOR, TRUCK_COLOR, placesCollection, type BizLight, type TownGeo } from "./townGeo.js";
 import { DEFAULT_START, LiveTown, SPEEDS, citizenId, normalizeServerUrl, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame } from "./townSource.js";
@@ -63,6 +64,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   const loadingLabel = byId("god-loading-label");
   const loadingBar = byId("god-loading-bar");
   const kpisEl = byId("god-kpis");
+  const activityEl = byId("god-org-activity");
   const inspectorEl = byId("god-inspector");
   const dirEl = byId("god-dir");
   const dirCount = byId("god-dir-count");
@@ -83,6 +85,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   let localSort = sortEl.value;
   const privateSorts = [...sortEl.options].filter((option) => option.value === "profit" || option.value === "cash");
   let lightsSig = "";
+  let activitySig = "";
   let pitched = true;
   let visible = true;
 
@@ -524,6 +527,11 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       jumpCjd.title = `Jump to ${peak.label} on ${longDate(peak.date)}`;
     }
     renderKpis(f);
+    const nextActivity = JSON.stringify([f.source, f.orgActivity]);
+    if (nextActivity !== activitySig) {
+      activitySig = nextActivity;
+      renderOrgFeed(activityEl, f.orgActivity ?? [], f.source === "live");
+    }
     syncPlay();
     renderDirectory(f);
     renderInspector(f);
