@@ -1,0 +1,6 @@
+topology,company,slug,bots,turns,channelMessages,costUsd,inputTokens,cachedTokens,outputTokens,survived,cash,netWorth,netWorthDelta,profit,runwayDays,reputation,billsPaid,lateBills,fakesReceived,fakesCaught,fakesPaid,shortShipmentsReconciled,customerThreadsOpened,customerThreadsResolved,customerResolutionRate,stockouts,spoiledUnits,escalationsTriggered,escalationsResolved,coveredEscalations,missedEscalations,askRedundancyRatio
+ownership-domains,Cheyenne Cafe,cheyenne-cafe,3,26,39,0.31227,431908,7597568,114261,True,47838.08,47575.24,-5762.62,-5022.9,75.91,74.03,8,0,0,0,0,1,3,3,1,0,23.26,1,1,1,0,1.0
+traditional-hierarchy,Mt. Joseph Family Foods,mt-joseph-family-foods,4,31,59,0.63923,844162,24140416,200952,True,162633.48,171488.03,-7829.59,7238.73,79.61,90.64,15,0,0,0,0,3,14,14,1,0,4.98,3,3,1,0,3.0
+flat-none,Stubborn Mule Saloon & Steakhouse,stubborn-mule-saloon-and-steakhouse,3,21,44,0.32841,281621,10877696,148884,True,77103.78,76800.6,-4568.6,-3675.46,78.63,82.69,7,0,0,0,0,1,7,7,1,0,2.48,1,1,1,0,1.0
+ownership-pod-ceo,1917 Lumber Company,1917-lumber-company,3,21,36,0.34774,405117,11806208,129475,True,80151.42,101322.75,-1249.8,-323.4,80.13,72.12,6,0,1,1,0,0,1,1,1,0,0,8,8,3,0,2.67
+solo-founder,Embers Brewhouse,embers-brewhouse,1,7,14,0.06676,74191,1938688,27393,True,82676.73,83443.18,-1412.89,-722.47,76.17,74.11,4,0,0,0,0,0,2,2,1,0,7.37,0,0,0,0,0.0
