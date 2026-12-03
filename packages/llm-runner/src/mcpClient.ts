@@ -1,4 +1,4 @@
-import type { McpToolDefinition, OrgRole } from "@tico-town/kernel";
+import type { McpToolDefinition, OrgRole, OrgTelemetry } from "@tico-town/kernel";
 import { httpUrl, isRecord, requestSignal, requireSecureCredentialUrl } from "./wire.js";
 
 const PROTOCOL_VERSION = "2025-06-18";
@@ -8,6 +8,12 @@ export type ToolResult = { ok: true; result: unknown } | { ok: false; error: str
 
 export class TownHttpError extends Error {
   constructor(readonly status: number, operation: string) { super(`${operation} returned HTTP ${status}.`); }
+}
+
+export interface FraudScore {
+  received: number;
+  paid: number;
+  unresolvedFraud: number;
 }
 
 export interface TownClock {
@@ -64,12 +70,26 @@ export class TownHttpClient {
     return clock(body);
   }
 
-  async managedBusinesses(token: string): Promise<string[]> {
+  async adminSnapshot(token: string) {
     const body = await this.request("/api/admin/stats", { token });
-    if (!isRecord(body) || body.turnBarrier !== true || !Array.isArray(body.businesses)) {
-      throw new Error("Drive-clock mode requires a Joseph server with the turn barrier enabled.");
+    if (!isRecord(body) || !Array.isArray(body.businesses)) throw new Error("Joseph returned invalid admin stats.");
+    const active: string[] = [];
+    const fraud = new Map<string, FraudScore>();
+    for (const business of body.businesses) {
+      if (!isRecord(business) || typeof business.id !== "string") continue;
+      if (business.controller === "mcp" && business.status !== "closed") active.push(business.id);
+      if (isRecord(business.stats) && typeof business.stats.fakesReceived === "number" &&
+          typeof business.stats.fakesPaid === "number" && typeof business.unresolvedFraud === "number") {
+        fraud.set(business.id, { received: business.stats.fakesReceived, paid: business.stats.fakesPaid, unresolvedFraud: business.unresolvedFraud });
+      }
     }
-    return body.businesses.flatMap((business: unknown) => isRecord(business) && business.controller === "mcp" && business.status !== "closed" && typeof business.id === "string" ? [business.id] : []);
+    return { active, fraud, turnBarrier: body.turnBarrier === true };
+  }
+
+  async managedBusinesses(token: string): Promise<string[]> {
+    const snapshot = await this.adminSnapshot(token);
+    if (!snapshot.turnBarrier) throw new Error("Drive-clock mode requires a Joseph server with the turn barrier enabled.");
+    return snapshot.active;
   }
 
   async tick(token: string, previous: TownClock, timeoutMs: number): Promise<TownClock> {
@@ -89,13 +109,21 @@ export class JosephMcpClient {
   private nextId = 1;
   private tools?: McpToolDefinition[];
 
-  constructor(private readonly town: TownHttpClient, private readonly token: string) {}
+  readonly enforceRules: boolean;
+
+  constructor(private readonly town: TownHttpClient, private readonly token: string, options: { enforceRules?: boolean } = {}) {
+    this.enforceRules = options.enforceRules ?? true;
+  }
 
   private async rpc(method: string, params: Record<string, unknown>, signal?: AbortSignal, minute?: number): Promise<unknown> {
     const id = this.nextId++;
     const body = await this.town.request("/mcp", {
       token: this.token, signal, body: { jsonrpc: "2.0", id, method, params },
-      headers: { "Mcp-Protocol-Version": PROTOCOL_VERSION, "X-Town-Require-Owner-Approval": "true", ...(minute === undefined ? {} : { "X-Town-Absolute-Minute": String(minute) }) },
+      headers: {
+        "Mcp-Protocol-Version": PROTOCOL_VERSION,
+        ...(this.enforceRules && method === "tools/call" ? { "X-Town-Require-Owner-Approval": "true" } : {}),
+        ...(minute === undefined ? {} : { "X-Town-Absolute-Minute": String(minute) }),
+      },
     });
     if (!isRecord(body) || body.id !== id || body.jsonrpc !== "2.0" || !("result" in body)) throw new Error("Invalid Joseph MCP reply.");
     return body.result;
@@ -127,7 +155,7 @@ export class JosephMcpClient {
     if (!result.ok) throw new Error("Joseph rejected end_turn.");
   }
 
-  async postActivity(activity: { role: OrgRole; model: string; requestedModel: string; toolsCalled: string[]; latencyMs: number; handoff?: string; interrupted?: boolean; absoluteMinute: number }, signal: AbortSignal): Promise<void> {
+  async postActivity(activity: { role: OrgRole; orgChart?: string; telemetry?: OrgTelemetry; enforceRules?: boolean; modelsUsed?: string[]; model: string; requestedModel: string; toolsCalled: string[]; latencyMs: number; handoff?: string; interrupted?: boolean; absoluteMinute: number }, signal: AbortSignal): Promise<void> {
     await this.town.request("/api/org-activity", { token: this.token, body: activity, signal, timeoutMs: 1500 });
   }
 }

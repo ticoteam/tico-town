@@ -174,6 +174,8 @@ button:focus-visible {
 .jv-ai-entry { display: grid; gap: 3px; padding: 8px 0; }
 .jv-ai-entry + .jv-ai-entry { border-top: 1px solid var(--line); }
 .jv-ai-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 8px; }
+.jv-ai-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.jv-ai-chart { padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font: 11px var(--mono); }
 .jv-ai-role { color: #67e8f9; font: 11px var(--mono); overflow-wrap: anywhere; }
 .jv-empty {
   display: flex; flex-direction: column; gap: 4px; padding: 14px; border-radius: 12px;

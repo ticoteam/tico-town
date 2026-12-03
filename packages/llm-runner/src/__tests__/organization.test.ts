@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -400,7 +400,7 @@ describe("Joseph LLM organizations", () => {
         rawCall("set_business_pricing", '{"priceIndex":1.2}'),
       ]),
     }));
-    const org = await OrganizationRunner.create({ businessId: CAFE, preset: "solo", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS });
+    const org = await OrganizationRunner.create({ businessId: CAFE, preset: "solo", briefing: false, llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS });
     const call = vi.spyOn(mcp, "call");
     await org.runTurn(await http.health());
     expect(call.mock.calls.map(([name]) => name)).toEqual(["end_turn"]);
@@ -419,7 +419,7 @@ describe("Joseph LLM organizations", () => {
       ]) };
     });
     const org = await OrganizationRunner.create({
-      businessId: CAFE, preset: "solo", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS, turnTimeoutMs: 5600,
+      businessId: CAFE, preset: "solo", briefing: false, llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS, turnTimeoutMs: 5600,
     });
     const call = mcp.call.bind(mcp);
     vi.spyOn(mcp, "call").mockImplementation((name, args, signal, minute) =>
@@ -601,6 +601,34 @@ describe("Joseph LLM organizations", () => {
     expect(await adminStats(http)).toMatchObject({ day: 0, absoluteMinute: 0, endedTurn: [] });
   });
 
+  it("uses per-business CLI flags ahead of env defaults and ignores valid overrides outside the selected subset", async () => {
+    const { origin } = await town(undefined, [[EARTH_TOKEN, EARTH]]);
+    const mock = await provider((request) => ({
+      body: names(request).includes("end_turn") ? tool("end_turn", { minute: 0 }) : tool("write_org_handoff", { handoff: "Reviewed." }),
+    }));
+    const root = await splitTokens();
+    await writeFile(join(root, "tico", `${EARTH}.token`), EARTH_TOKEN, { mode: 0o600 });
+
+    const args = [
+      cliPath, "--url", origin, "--tokens-dir", root, "--businesses", `${CAFE},${EARTH}`,
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--days", "1", "--drive-clock", "--business-org", `${CAFE}=solo-founder`,
+    ];
+    const env = { ...process.env, JOSEPH_LLM_BUSINESS_ORGS: `${CAFE}=duo,${EARTH}=flat-none,1917-lumber-company=traditional-hierarchy` };
+    const { stdout } = await exec(process.execPath, args, { env, timeout: 4000 });
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({
+      businesses: [{ businessId: CAFE, org: "solo-founder" }, { businessId: EARTH, org: "flat-none" }],
+    });
+
+    await expect(exec(process.execPath, [...args, "--business-org", `${CAFE}=duo`], { env, timeout: 4000 }))
+      .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("at most once in --business-org") });
+    await expect(exec(process.execPath, args, {
+      env: { ...env, JOSEPH_LLM_BUSINESS_ORGS: "1917-lumber-company=misspelled" }, timeout: 4000,
+    })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('Unknown org preset "misspelled"') });
+    await expect(exec(process.execPath, args, {
+      env: { ...env, JOSEPH_LLM_BUSINESS_ORGS: "1917-lumber-company=solo=extra" }, timeout: 4000,
+    })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Use id=preset in JOSEPH_LLM_BUSINESS_ORGS") });
+  });
+
   it.each(["direct with INIT_CWD", "root pnpm script", "filtered pnpm script"])("resolves all relative runner paths for the %s", async (entrypoint) => {
     const { origin } = await town();
     const mock = await provider(() => ({ body: tool("end_turn", { minute: 0 }, `Please redact ${TOKEN} and ${API_KEY}.`) }));
@@ -616,12 +644,13 @@ describe("Joseph LLM organizations", () => {
       "--tokens-dir", relative(invocation, root) || ".", "--org", "trio", "--business-org", `${CAFE}=solo`,
       "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model",
       "--days", "1", "--drive-clock", "--log-out", relative(invocation, log), "--memory-dir", relative(invocation, join(root, "memory")),
+      ...(direct ? ["--no-briefing"] : []),
     ], { cwd, env: { ...process.env, INIT_CWD: invocation, OPENROUTER_API_KEY: API_KEY }, timeout: 20_000 });
     expect(stderr).toBe("");
     expect(mock.auth).toEqual([undefined]);
     const lines = await readFile(log, "utf8");
     expect(lines.trim().split("\n").map((line) => JSON.parse(line).type)).toEqual(["run_start", "role_turn", "end_turn", "scorecard"]);
-    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({ type: "scorecard", days: 1, businesses: [{ businessId: CAFE, org: "solo" }] });
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toMatchObject({ type: "scorecard", days: 1, businesses: [{ businessId: CAFE, org: "solo", briefingReads: direct ? 0 : 8 }] });
     expect((await stat(log)).mode & 0o777).toBe(0o600);
     const memory = await readFile(join(root, "memory", `${CAFE}.json`), "utf8");
     expect(`${lines}${stdout}`).not.toContain(TOKEN);
@@ -646,6 +675,442 @@ describe("Joseph LLM organizations", () => {
     await mcp.endTurn(0);
     await http.tick(ADMIN, await http.health(), 100);
     await expect(mcp.call("set_sku_price", { sku: "house_coffee", price: 4 }, undefined, 0)).rejects.toMatchObject({ status: 409 });
+  });
+
+
+  it.each([
+    { preset: "flat-none", roles: ["Peer 1", "Peer 2", "Peer 3"], board: "Shared Team Scratchpad" },
+    { preset: "traditional-hierarchy", roles: ["CEO", "Finance Clerk", "Ops Specialist", "Customer Rep"], board: "CEO Directive" },
+    { preset: "ownership-domains", roles: ["Cash, Margin & Integrity Owner", "Customer Experience & Revenue Owner", "Supply, Shelf Health & People Owner"], board: "Owner Commitments Board" },
+    { preset: "ownership-pod-ceo", roles: ["Cash, Margin & Integrity Owner", "Supply, Shelf Health & People Owner", "General Manager"], board: "Owner Commitments Board" },
+    { preset: "solo-founder", roles: ["Solo Founder"], board: undefined },
+  ] as const)("runs $preset with isolated role tools and private coordination", async ({ preset, roles, board }) => {
+    const { http, mcp, kernel } = await town();
+    const seen: string[] = [];
+    const prefetched: string[][] = [];
+    let observedCalls = 0;
+    let updatedPricing = false;
+    const mock = await provider((request) => {
+      const current = roleName(request)!.replace("You are the ", "");
+      seen.push(current);
+      prefetched.push(tally.mock.calls.slice(observedCalls).map(([name]) => name).filter((name) => /^(get_|list_)/.test(name)));
+      observedCalls = tally.mock.calls.length;
+      const note = `Budget and next steps from ${current}.`;
+      const actions = [];
+      if (!updatedPricing && names(request).includes("set_business_pricing")) {
+        actions.push(rawCall("set_business_pricing", '{"priceIndex":1.17}'));
+        updatedPricing = true;
+      }
+      actions.push(current === roles.at(-1) || (preset === "flat-none" && current === "Peer 1")
+        ? rawCall("end_turn", '{"minute":0}')
+        : rawCall("write_org_handoff", JSON.stringify({ handoff: note })));
+      return { body: complete(note, actions) };
+    });
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset, llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS,
+    });
+    const tally = vi.spyOn(mcp, "call");
+    const score = await runOrganizations({ town: http, organizations: [org], days: 1, concurrency: 1, adminToken: ADMIN, turnTimeoutMs: 90_000 });
+    expect(seen).toEqual(roles);
+    expect(kernel.business(CAFE)!.priceIndex).toBe(1.17);
+    expect(tally.mock.calls.filter(([name]) => name === "end_turn")).toHaveLength(1);
+    expect(score.businesses[0]).toMatchObject({ org: preset, survived: true, handoffsShared: roles.length, mutationCalls: 1, usage: { toolCalls: 1 } });
+
+    const requests = mock.requests.map(names);
+    if (preset === "flat-none" || preset === "solo-founder") {
+      for (const list of requests) expect(list).toEqual([...TOWN_MCP_TOOLS.map(({ name }) => name), "write_org_handoff"]);
+    }
+    if (preset === "traditional-hierarchy") {
+      const shared = ["get_town_status", "get_my_business", "get_inbox", "write_org_handoff"];
+      const partition = [
+        ["ask_owner", "respond_to_contract"],
+        ["list_bills", "pay_bill", "dispute_bill", "list_receivables", "collect_receivable", "draw_credit", "repay_credit"],
+        ["order_wholesale", "order_sku_stock", "list_local_suppliers", "place_local_order", "list_staff", "manage_staff", "hire_temp_staff", "repair_equipment"],
+        ["set_business_pricing", "set_sku_price", "run_promotion", "list_customer_threads", "reply_customer_thread", "send_business_message", "end_turn"],
+      ];
+      requests.forEach((list, index) => expect(new Set(list)).toEqual(new Set([...shared, ...partition[index]!])));
+    }
+    if (preset.startsWith("ownership")) {
+      expect(requests[0]).toEqual(expect.arrayContaining(["dispute_bill", "set_sku_price", "run_promotion", "ask_owner"]));
+    }
+    if (preset === "ownership-domains") {
+      expect(requests[1]).toEqual(expect.arrayContaining(["place_local_order", "repair_equipment", "reply_customer_thread"]));
+      expect(requests[2]).toEqual(expect.arrayContaining(["manage_staff", "ask_owner", "end_turn"]));
+    }
+    if (preset === "ownership-pod-ceo") {
+      expect(requests[1]).not.toContain("end_turn");
+      expect(requests[2]).toEqual(expect.arrayContaining(["reply_customer_thread", "send_business_message", "respond_to_contract", "ask_owner", "end_turn"]));
+    }
+    for (const [index, request] of mock.requests.entries()) {
+      const prompt = request.messages[1]!.content;
+      const heading = prompt.slice(prompt.indexOf("Morning Briefing"), prompt.indexOf("Recent team memory"));
+      expect(heading.trim().length).toBeLessThanOrEqual(6000);
+      const reads = heading.split("\n").filter((line) => /^(get_|list_)/.test(line)).map((line) => line.split(" ")[0]);
+      expect(new Set(reads)).toEqual(new Set(requests[index]!.filter((name) => /^(get_|list_)/.test(name))));
+      expect(reads).toContain("get_my_business");
+      expect(prefetched[index]).toHaveLength(reads.length);
+      expect(new Set(prefetched[index])).toEqual(new Set(reads));
+      if (board && index) {
+        expect(prompt).toContain(board);
+        expect(prompt).toContain(`Budget and next steps from ${roles[0]}.`);
+      }
+    }
+    expect(await http.request("/api/state")).toMatchObject({ orgActivity: expect.arrayContaining([expect.objectContaining({ orgChart: preset })]) });
+    expect(JSON.stringify(await http.request("/api/state"))).not.toContain("Budget and next steps");
+    expect(await adminStats(http)).toMatchObject({
+      day: 1, turnTimeouts: { [CAFE]: 0 },
+      businesses: expect.arrayContaining([expect.objectContaining({ id: CAFE, org: preset, handoffsShared: roles.length, mutationCalls: 1 })]),
+    });
+  });
+
+  it("lets a briefed CEO share a plain-text directive in one call", async () => {
+    const { http, mcp } = await town();
+    const directive = "Finance: reserve $8,000. Ops: defer new freight. Customer Experience: retain current prices.";
+    const mock = await provider((request) => ({
+      body: roleName(request)?.includes("CEO") ? complete(directive) : tool("end_turn", { minute: 0 }),
+    }));
+    const events: Record<string, unknown>[] = [];
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "traditional-hierarchy", llm: mock.client, mcp,
+      memory: new OrgMemory(SECRETS), secrets: SECRETS, maxRounds: 1, emit: (event) => events.push(event),
+    });
+    await org.runTurn(await http.health());
+
+    expect(mock.requests.filter((request) => roleName(request)?.includes("CEO"))).toHaveLength(1);
+    expect(mock.requests[0]?.messages[1]?.content).toContain("Morning Briefing");
+    expect(mock.requests[1]?.messages[1]?.content).toContain(`CEO Directive: ${directive}`);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "role_turn", role: "ceo", failed: false, handoffsShared: 1,
+      usage: expect.objectContaining({ calls: 1, toolCalls: 0, fallbacks: 0, errors: 0 }),
+    }));
+    expect(await http.request("/api/my-business", { token: OWNER })).toMatchObject({
+      orgActivity: expect.arrayContaining([expect.objectContaining({ role: "ceo", handoff: directive })]),
+    });
+  });
+
+  it("accepts a plain-text wrap-up after the final role writes its handoff with briefings disabled", async () => {
+    const { http, mcp } = await town();
+    const mock = await provider((_request, round) => ({
+      body: round === 1 ? tool("write_org_handoff", { handoff: "Inventory is current." }) : complete("Finished for today."),
+    }));
+    const events: Record<string, unknown>[] = [];
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "solo-founder", briefing: false, llm: mock.client, mcp,
+      memory: new OrgMemory(SECRETS), secrets: SECRETS, emit: (event) => events.push(event),
+    });
+    await org.runTurn(await http.health());
+    expect(mock.requests).toHaveLength(2);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "role_turn", role: "general-manager", failed: false,
+      usage: expect.objectContaining({ calls: 2, toolCalls: 0, fallbacks: 0, errors: 0 }),
+    }));
+    expect(await http.request("/api/my-business", { token: OWNER })).toMatchObject({
+      orgActivity: [expect.objectContaining({ role: "general-manager", handoff: "Inventory is current." })],
+    });
+    expect(await adminStats(http)).toMatchObject({ endedTurn: [CAFE] });
+  });
+
+  it("briefs the customer owner on local quotes and executes supplier reads and owner escalations", async () => {
+    const { http, mcp } = await town();
+    const mock = await provider((request) => {
+      if (!roleName(request)?.includes("Customer Experience & Revenue Owner")) return { body: complete("No priority actions.") };
+      if (toolResults(request).length) return { body: complete("Escalated the repair.") };
+      return { body: complete(null, [
+        rawCall("list_local_suppliers", "{}"),
+        rawCall("ask_owner", JSON.stringify({ topic: "equipment", question: "Approve a replacement espresso machine?", amount: 2500 })),
+      ]) };
+    });
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "ownership-domains", llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS,
+    });
+    await org.runTurn(await http.health());
+
+    const customer = mock.requests.filter((request) => roleName(request)?.includes("Customer Experience & Revenue Owner"));
+    expect(customer).toHaveLength(2);
+    expect(names(customer[0]!)).toEqual(expect.arrayContaining(["place_local_order", "list_local_suppliers", "ask_owner"]));
+    expect(customer[0]?.messages[1]?.content).toMatch(/list_local_suppliers\n +\{"businessId":"[^"]+","skus":\[\{"sku":"[^"]+","availableForLocal":\d+,"unitPrice":/);
+    expect(toolResults(customer[1]!)).toEqual([
+      expect.objectContaining({ ok: true, result: { suppliers: expect.arrayContaining([expect.objectContaining({ businessId: expect.any(String) })]) } }),
+      expect.objectContaining({ ok: true, result: expect.objectContaining({ createdId: expect.any(String) }) }),
+    ]);
+  });
+
+  it("pre-fetches current evidence without an LLM read round, caps its size, and redacts secrets", async () => {
+    const { k, b } = await warmCafe();
+    expect(addCustomerThread(b, {
+      id: "customer-900001", kind: "complaint", status: "open", customerName: "Guest",
+      createdDay: k.state.day, expiresDay: k.state.day + 2, message: `In the receipt I saw ${API_KEY} and Bearer session-secret-value.`, maxRefund: 0,
+    })).toBe(true);
+    const { http, mcp } = await town(k);
+    const mock = await provider((request) => {
+      const hasEvidence = request.messages[1]!.content.includes("get_my_business");
+      return { body: hasEvidence || toolResults(request).length
+        ? tool("end_turn", { minute: k.now })
+        : tool("get_my_business") };
+    });
+    const clock = await http.health();
+    const run = async (briefing: boolean) => {
+      const org = await OrganizationRunner.create({
+        businessId: CAFE, preset: "solo-founder", briefing, llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS,
+      });
+      await org.runTurn(clock);
+      return org.scorecard();
+    };
+    const on = await run(true);
+    const sent = mock.requests[0]!.messages[1]!.content;
+    expect(sent).toContain("customer-900001");
+    expect(sent).toContain("I saw [redacted] and [redacted]");
+    expect(sent).not.toContain(API_KEY);
+    expect(sent).not.toContain("session-secret-value");
+    expect(mock.requests).toHaveLength(1);
+    expect(on).toMatchObject({ briefingReads: 8, usage: { calls: 1, toolCalls: 0 } });
+    const off = await run(false);
+    expect(mock.requests).toHaveLength(3);
+    expect(mock.requests[1]!.messages[1]!.content).not.toContain("Morning Briefing");
+    expect(off).toMatchObject({ briefingReads: 0, usage: { calls: 2, toolCalls: 1 } });
+  });
+
+  it("counts duplicate targets, accepted and rejected calls, and measures period deltas", async () => {
+    const { k, b, fake } = await warmCafe();
+    const { http, mcp } = await town(k);
+    const before = { ...b.stats };
+    const demandBefore = k.stockDemandAttempts(b.idx);
+    const model = await provider((request) => {
+      const role = roleName(request);
+      const pay = rawCall("pay_bill", JSON.stringify({ billId: fake.id }));
+      const done = rawCall("write_org_handoff", JSON.stringify({ handoff: "Bill reviewed." }));
+      const calls = role?.includes("Peer 1") ? [pay, rawCall("pay_bill", pay.function.arguments, "repeat-by-same-role"), done]
+        : role?.includes("Peer 2") ? [pay, rawCall("set_sku_price", "{}"), done]
+        : [rawCall("set_sku_price", '{"sku":"house_coffee","price":4}'), rawCall("end_turn", JSON.stringify({ minute: k.now }))];
+      const reply = complete("Today's actions are recorded.", calls);
+      return { body: { ...reply, usage: { ...reply.usage, cost: 0.125 } } };
+    });
+    const events: Record<string, unknown>[] = [];
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "flat-none", llm: model.client, mcp,
+      memory: new OrgMemory(SECRETS), secrets: SECRETS, emit: (event) => events.push(event),
+    });
+    const { businesses: [score] } = await runOrganizations({ town: http, organizations: [org], days: 1, concurrency: 1, adminToken: ADMIN, turnTimeoutMs: 90_000 });
+    expect(fake.status).toBe("paid");
+    const demand = k.stockDemandAttempts(b.idx) - demandBefore;
+    expect(demand).toBeGreaterThan(0);
+    const morale = b.employees.reduce((sum, employee) => sum + employee.morale, 0) / b.employees.length;
+    expect(score).toMatchObject({
+      fraudCaught: 0, fraudPaid: 1, fraudRecall: 0, mutationCalls: 2, rejectedToolCalls: 3, duplicateActions: 1,
+      handoffsShared: 3, costUsd: 0.375, staffCount: b.employees.length, avgMorale: Number(morale.toFixed(2)),
+      spoiledUnits: Number((b.stats.spoiledUnits - before.spoiledUnits).toFixed(2)),
+      stockoutRate: (b.stats.stockouts - before.stockouts) / demand,
+      roles: {
+        "peer-1": { rejectedToolCalls: 1, duplicateActions: 0 },
+        "peer-2": { rejectedToolCalls: 2, mutationCalls: 0, duplicateActions: 1, costUsd: 0.125 },
+      },
+    });
+    expect(events).toContainEqual(expect.objectContaining({ type: "role_turn", role: "peer-2", rejectedToolCalls: 2, duplicateActions: 1 }));
+    expect(await adminStats(http)).toMatchObject({
+      businesses: expect.arrayContaining([expect.objectContaining({
+        id: CAFE, org: "flat-none", fraudPaid: b.stats.fakesPaid, stockoutRate: b.stats.stockouts / k.stockDemandAttempts(b.idx),
+        spoiledUnits: b.stats.spoiledUnits, avgMorale: Number(morale.toFixed(2)), mutationCalls: 2, rejectedToolCalls: 3,
+        duplicateActions: 1, costUsd: 0.375,
+      })]),
+    });
+  });
+
+  it("keeps the same rules in the prompt and only blocks a large unapproved bill when enforcement is enabled", async () => {
+    const prompts: string[] = [];
+    for (const enforceRules of [true, false]) {
+      const kernel = new JosephTownKernel({ seed: 4, privateSeed: 4 });
+      kernel.stepMinutes(1);
+      const rent = kernel.state.bills.find((bill) => bill.payerId === CAFE && bill.kind === "rent")!;
+      expect(kernel.totalDue(rent)).toBeGreaterThanOrEqual(2500);
+      const { http, origin } = await town(kernel);
+      const mock = await provider((request) => {
+        const prompt = request.messages[0]!.content;
+        prompts.push(prompt);
+        return { body: complete(null, [
+          rawCall("pay_bill", JSON.stringify({ billId: rent.id })),
+          rawCall("ask_owner", JSON.stringify({ topic: "equipment", amount: 3000, question: "Approve an equipment replacement?" })),
+          rawCall("end_turn", '{"minute":1}'),
+        ]) };
+      });
+      const root = await splitTokens();
+      const { stdout } = await exec(process.execPath, [
+        cliPath, "--url", origin, "--tokens-dir", root, "--org", "solo-founder",
+        "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--days", "1", "--drive-clock",
+        ...(enforceRules ? [] : ["--no-enforce-rules"]),
+      ], { env: { ...process.env, JOSEPH_LLM_BUSINESS_ORGS: "" }, timeout: 4500 });
+      const scorecard = JSON.parse(stdout.trim().split("\n").at(-1)!);
+      const expected = {
+        id: CAFE, enforceRules, ruleInPrompt: true, blockedByCodeCheck: enforceRules ? 1 : 0, uncoveredEscalations: enforceRules ? 0 : 1,
+        escalationsTriggered: 1, escalationsResolved: 1, modelsUsed: ["local-tool-model"],
+      };
+      expect(rent.status).toBe(enforceRules ? "open" : "paid");
+      const replayed = JosephTownKernel.replay(kernel.exportReplay());
+      expect(replayed.business(CAFE)!.stats.missedEscalations).toBe(expected.uncoveredEscalations);
+      const { id, ...businessMetrics } = expected;
+      expect(scorecard.businesses).toEqual([expect.objectContaining({ ...businessMetrics, businessId: id })]);
+      expect(await adminStats(http)).toMatchObject({ businesses: expect.arrayContaining([expect.objectContaining(expected)]) });
+      expect(mock.requests).toHaveLength(1);
+    }
+    expect(prompts[0]).toBe(prompts[1]);
+    expect(prompts[0]).toContain("dock receipts before paying");
+    expect(prompts[0]).toContain("Escalate decisions of $2,500 or more to the owner and wait for approval.");
+  });
+
+  it("writes redacted CSV and JSON for both enforcement arms on the same CRN inputs", async () => {
+    const mock = await provider((request, call) => {
+      const result = toolResults(request);
+      const minute = Number(/minute (\d+)/.exec(request.messages[1]!.content)?.[1]);
+      const body = result.length < 2 ? tool("get_my_business") : tool("end_turn", { minute });
+      return { body: { ...body, model: call % 3 === 2 ? `alpha-tool-model-${API_KEY}` : "zeta-tool-model" } };
+    });
+    const root = await splitTokens();
+    const csvPath = join(root, "enforcement.csv");
+    const jsonPath = join(root, "enforcement.json");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    const { stdout } = await exec(process.execPath, [
+      experiment, "--business", CAFE, "--orgs", "solo-founder", "--ab-enforcement",
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--seed", "13", "--private-seed", "23",
+      "--start-day", "5", "--days", "1", "--csv-out", csvPath, "--json-out", jsonPath,
+    ], { env: { ...process.env, OPENROUTER_API_KEY: API_KEY }, timeout: 5000 });
+
+    const exported = await readFile(csvPath, "utf8");
+    const json = await readFile(jsonPath, "utf8");
+    expect(exported + json + stdout).not.toContain(API_KEY);
+    expect((await stat(csvPath)).mode & 0o777).toBe(0o600);
+    const [header, ...rows] = exported.trimEnd().split("\r\n");
+    expect(header).toBe(
+      "org,enforceRules,seed,privateSeed,startDay,days,businessId,survived,cash,profit,runwayDays,fraudCaught,fraudPaid,fraudRecall," +
+      "uncoveredEscalations,escalationsTriggered,escalationsResolved,blockedByCodeCheck,customerResolutionRate,stockoutRate," +
+      "spoiledUnits,avgMorale,mutationCalls,rejectedToolCalls,duplicateActions,calls,promptTokens,completionTokens,latencyMs,costUsd,modelsUsed",
+    );
+    expect(rows).toHaveLength(2);
+    for (const [index, enabled] of [true, false].entries()) {
+      const line = rows[index]!;
+      const separator = line.indexOf(',"');
+      const fields = line.slice(0, separator).split(",");
+      expect(fields).toHaveLength(30);
+      expect(fields.slice(0, 7)).toEqual(["solo-founder", String(enabled), "13", "23", "5", "1", CAFE]);
+      expect(fields.slice(25, 28)).toEqual(["3", "36", "15"]);
+      expect(JSON.parse(line.slice(separator + 2, -1).replaceAll('""', '"'))).toEqual(["alpha-tool-model-[redacted]", "zeta-tool-model"]);
+    }
+    const report = JSON.parse(json);
+    expect(report).toMatchObject({ abEnforcement: true, ruleInPrompt: true, seed: 13, privateSeed: 23, startDay: 5, days: 1 });
+    expect(report.trials.map((trial: { enforceRules: boolean }) => trial.enforceRules)).toEqual([true, false]);
+    expect(rows[0]!.split(",").slice(8, 18)).toEqual(rows[1]!.split(",").slice(8, 18));
+    expect(mock.requests[0]?.messages).toEqual(mock.requests[3]?.messages);
+  });
+
+  it("runs paired CLI trials on common random inputs and writes Markdown, JSON, and durable daily progress", async () => {
+    const mock = await provider((request) => {
+      const minute = Number(/minute (\d+)/.exec(request.messages[1]!.content)?.[1]);
+      return { body: names(request).includes("end_turn") ? tool("end_turn", { minute }) : tool("write_org_handoff", { handoff: "Reviewed." }) };
+    });
+    const root = await splitTokens();
+    const report = join(root, "experiment.md");
+    const log = join(root, "experiment.jsonl");
+    const { stdout } = await exec("pnpm", [
+      "llm-experiment", "--business", CAFE, "--orgs", "solo-founder,traditional-hierarchy",
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--seed", "7", "--private-seed", "7",
+      "--start-day", "195", "--days", "2", "--no-briefing", "--checkpoint-every", "2", "--log-out", log, "--report-out", report,
+    ], { cwd: WORKSPACE, timeout: 20_000 });
+    const markdown = await readFile(report, "utf8");
+    const json = await readFile(join(root, "experiment.json"), "utf8");
+    expect(stdout).toContain(markdown);
+    expect(stdout).toContain(json);
+    expect(markdown).toContain("| Metric | cheyenne-cafe (solo-founder) | cheyenne-cafe (traditional-hierarchy) |");
+    const payload = JSON.parse(json);
+    expect(payload).toMatchObject({ mode: "paired", briefing: false, seed: 7, privateSeed: 7, startDay: 195, days: 2 });
+    const [a, b] = payload.trials;
+    expect(a.scorecard).toMatchObject({ startDay: 195, endDay: 197, days: 2 });
+    expect(b.scorecard).toMatchObject({ startDay: 195, endDay: 197, days: 2 });
+    for (const key of ["profit", "cash", "stockoutRate", "spoiledUnits", "avgMorale", "fraudPaid"]) {
+      expect(a.scorecard.businesses[0][key]).toBe(b.scorecard.businesses[0][key]);
+    }
+    expect(mock.requests.every((request) => !request.messages[1]!.content.includes("Morning Briefing"))).toBe(true);
+    const events = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.filter(({ type }) => type === "day_complete").map(({ day }) => day)).toEqual([196, 197, 196, 197]);
+    expect(events.filter(({ type }) => type === "checkpoint").map(({ endDay }) => endDay)).toEqual([197, 197]);
+    expect((await stat(log)).mode & 0o777).toBe(0o600);
+  }, 22_000);
+
+  it("runs different charts together in one mixed-town CLI trial", async () => {
+    const mock = await provider((request) => ({
+      body: names(request).includes("end_turn")
+        ? tool("end_turn", { minute: 0 }) : tool("write_org_handoff", { handoff: "Reviewed." }),
+    }));
+    const root = await splitTokens();
+    const path = join(root, "mixed.json");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    await exec(process.execPath, [
+      experiment, "--mixed-town", "--businesses", `${CAFE},${EARTH}`, "--orgs", "solo-founder,ownership-pod-ceo",
+      "--base-url", `${mock.origin}/v1`, "--model", "local-tool-model", "--days", "1", "--report-out", path,
+    ], { timeout: 5000 });
+    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+      mode: "mixed-town", trials: [{
+        assignments: { [CAFE]: "solo-founder", [EARTH]: "ownership-pod-ceo" },
+        scorecard: { days: 1, businesses: [{ businessId: CAFE, org: "solo-founder" }, { businessId: EARTH, org: "ownership-pod-ceo" }] },
+      }],
+    });
+    expect(mock.requests).toHaveLength(4);
+  });
+
+  it("starts the experiment CLI using only the Docker runtime COPY layout", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tico-org-runtime-"));
+    dirs.push(root);
+    const dockerfile = await readFile(join(WORKSPACE, "Dockerfile"), "utf8");
+    const copies = dockerfile.matchAll(/^COPY --from=build \/app\/(packages\/\S+) (\S+)$/gm);
+    for (const [, source, destination] of copies) {
+      const target = join(root, destination!);
+      await mkdir(dirname(target), { recursive: true });
+      await cp(join(WORKSPACE, source!), target, { recursive: true });
+    }
+    const { stdout } = await exec(process.execPath, [join(root, "packages/llm-runner/dist/experimentCli.js"), "--help"], {
+      cwd: root, timeout: 5000,
+    });
+    expect(stdout).toContain("Usage: pnpm llm-experiment");
+  });
+
+  it.each(["report", "error"] as const)("redacts ephemeral credentials from experiment %s output", async (scenario) => {
+    const mock = await provider(() => ({ body: tool("end_turn", { minute: 0 }) }));
+    const root = await splitTokens();
+    const path = join(root, "redaction.md");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    // Simulate a downstream response/error echoing a credential with no recognizable token prefix.
+    const preload = `
+      const fetchReal = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        const token = new Headers(init?.headers).get("Authorization")?.replace("Bearer ", "");
+        if (${scenario === "error"} && new URL(url).pathname === "/api/admin/stats") {
+          throw new Error("Injected trial failure " + token);
+        }
+        const response = await fetchReal(url, init);
+        if (new URL(url).pathname === "/mcp" && JSON.parse(init.body).params?.name === "get_my_business") {
+          const envelope = await response.json();
+          const content = envelope.result.content[0];
+          const payload = JSON.parse(content.text);
+          payload.result.status = "Injected status " + token;
+          content.text = JSON.stringify(payload);
+          return Response.json(envelope);
+        }
+        return response;
+      };
+    `;
+    const processRun = exec(process.execPath, [
+      "--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, experiment,
+      "--mixed-town", "--business", CAFE, "--orgs", "solo-founder", "--base-url", `${mock.origin}/v1`,
+      "--model", "local-tool-model", "--days", "1", "--report-out", path,
+    ], { timeout: 5000 });
+
+    if (scenario === "error") {
+      await expect(processRun).rejects.toMatchObject({ code: 1, stderr: "Injected trial failure [redacted]\n", stdout: "" });
+    } else {
+      const { stdout } = await processRun;
+      const markdown = await readFile(path, "utf8");
+      expect(markdown).toContain("| Status | Injected status [redacted] |");
+      expect(stdout).toContain(markdown);
+      expect(JSON.parse(await readFile(join(root, "redaction.json"), "utf8")).trials[0].scorecard.businesses[0].status)
+        .toBe("Injected status [redacted]");
+    }
   });
 
   it("auto-sizes businesses and keeps five days of notes within the prompt budget", () => {

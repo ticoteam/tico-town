@@ -1,7 +1,7 @@
 /**
  * Joseph, Oregon living town over HTTP (`tico-town-market-http --town joseph-or`).
  * Usage: --town joseph-or [--port 8787] [--host 127.0.0.1] [--seed 1] [--private-seed <n>]
- *          [--baseline diligent|naive] [--mcp-businesses a,b,...] [--tokens-file tokens.json] [--tokens-out tokens.json]
+ *          [--start-day <0..1429>] [--baseline diligent|naive] [--mcp-businesses a,b,...] [--tokens-file tokens.json] [--tokens-out tokens.json]
  *          [--owner-tokens-file owners.json] [--admin-token-file <path> | --admin-token <t>] [--human-owner]
  *          [--turn-barrier] [--turn-timeout-ms 30000] [--auto-tick-ms <ms>] [--cors-origin <origin>] [--web-dir <dir>] [--tokens-dir <dir>]
  *          [--replay-in replay.json] [--replay-out replay.json] [--checkpoint-days <n>]
@@ -49,6 +49,7 @@ const { values } = parseArgs({
     "auto-tick-ms": { type: "string" },
     "cors-origin": { type: "string" },
     "web-dir": { type: "string" },
+    "start-day": { type: "string" },
     "replay-in": { type: "string" },
     "replay-out": { type: "string" },
     "checkpoint-days": { type: "string" },
@@ -89,6 +90,12 @@ function readTokenFile(path: string, flag: string): Record<string, string> {
 }
 const list = (raw: string | undefined) => raw?.split(",").map((s) => s.trim()).filter(Boolean);
 const newToken = () => randomBytes(24).toString("base64url");
+
+const startDay = values["start-day"] === undefined ? 0 : Number(values["start-day"]);
+if (values["start-day"] !== undefined && (!/^\d+$/.test(values["start-day"]) || !Number.isInteger(startDay) || startDay < 0 || startDay > 1429)) {
+  fail("--start-day must be an integer from 0 to 1429.");
+}
+if (values["start-day"] !== undefined && values["replay-in"] !== undefined) fail("--start-day cannot be combined with --replay-in.");
 
 const checkpointDays = values["checkpoint-days"] === undefined ? undefined : Number(values["checkpoint-days"]);
 if (checkpointDays !== undefined && (!Number.isSafeInteger(checkpointDays) || checkpointDays < 1 || !values["replay-out"])) {
@@ -152,10 +159,12 @@ const kernel = restored ?? new JosephTownKernel(
     privateSeed,
     baseline: values.baseline as TownBaselinePolicy,
     humanOwner: values["human-owner"],
-    controllers: Object.fromEntries([...new Set(tokens.values())].map((id) => [id, { controller: "mcp" as const }])),
+    ...(startDay === 0 ? { controllers: Object.fromEntries([...tokens.values()].map((id) => [id, { controller: "mcp" as const }])) } : {}),
   },
   pack,
 );
+
+if (startDay > 0) kernel.runDays(startDay);
 
 let server: Server;
 try {

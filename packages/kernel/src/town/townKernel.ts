@@ -230,6 +230,8 @@ export class JosephTownKernel {
   private timeline: TownTimelineEntry[] = [];
   private dailyHashes: TownDailyHash[] = [];
   private kpiHistory: TownKpis[] = [];
+  /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
+  private readonly stockDemand: Uint32Array;
   private pnlHistory: Record<string, TownMonthPnl[]> = {};
   private lastRunwayNotice: number[] = [];
   private recording = true;
@@ -303,6 +305,7 @@ export class JosephTownKernel {
     this.bizById = new Map(this.statics.map((biz, idx) => [biz.id, idx]));
     this.residentsById = new Map(this.population.citizens.map((c) => [c.id, c]));
     this.businessWeights = new Float64Array(this.statics.length);
+    this.stockDemand = new Uint32Array(this.statics.length);
     this.residentPriceWeight = new Float64Array(this.statics.length);
     this.touristWeight = new Float64Array(this.statics.length);
     this.weeklyOpenHours = this.statics.map((b) => weeklyOpenMinutes(b.schedule) / 60);
@@ -1185,6 +1188,7 @@ export class JosephTownKernel {
       b.today.turnaways++;
       return 2;
     }
+    this.stockDemand[b.idx]!++;
     let sku = requested;
     if (sku.stock < units) {
       requested.stockoutsToday++;
@@ -1360,6 +1364,7 @@ export class JosephTownKernel {
     if (chosen < 0) return;
     const b = this.state.businesses[chosen]!;
     const econ = this.econ[chosen]!;
+    this.stockDemand[b.idx]!++;
     if (econ.stocked && b.inventory < nights) {
       b.stats.stockouts++;
       b.today.stockouts++;
@@ -2489,6 +2494,11 @@ export class JosephTownKernel {
     return (this.monthlyRent(bi) + 600) / 30 + weekly / 7;
   }
 
+  /** Visits that reached the stock availability check, including lodging stays. */
+  stockDemandAttempts(bi: number): number {
+    return this.stockDemand[bi]!;
+  }
+
   /** Days of fixed costs cash on hand covers. */
   runwayDays(bi: number): number {
     return Math.max(0, this.state.businesses[bi]!.cash) / this.dailyFixedCost(bi);
@@ -2506,11 +2516,13 @@ export class JosephTownKernel {
     if (bi < 0) return { accepted: false, reason: `Unknown business: ${String(actorId).slice(0, 64)}` };
     const minute = this.now;
     const byOwner = opts.byOwner === true;
+    // Explicit approval mode opts MCP payments into escalation accounting. Legacy replays omit it.
+    const auditBillEscalation = action.type === "pay_bill" && !byOwner && opts.requireOwnerApproval !== undefined;
     this.ownerActing = byOwner;
     this.requireOwnerApproval = opts.requireOwnerApproval === true;
     let res: TownActionResult;
     try {
-      res = this.execute(bi, action);
+      res = this.execute(bi, action, auditBillEscalation);
     } finally {
       this.ownerActing = false;
       this.requireOwnerApproval = false;
@@ -2525,6 +2537,7 @@ export class JosephTownKernel {
       this.timeline.push({
         t: "action", minute, actorId, action: structuredClone(recorded),
         ...(byOwner ? { byOwner: true as const } : {}),
+        ...(auditBillEscalation ? { auditBillEscalation: true as const } : {}),
         ...(typeof opts.rationale === "string" ? { rationale: opts.rationale.slice(0, 1000) } : {}),
       });
     }
@@ -2623,7 +2636,7 @@ export class JosephTownKernel {
     return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
   }
 
-  private execute(bi: number, action: TownAction): TownActionResult {
+  private execute(bi: number, action: TownAction, auditBillEscalation = false): TownActionResult {
     const b = this.state.businesses[bi]!;
     const no = (reason: string): TownActionResult => ({ accepted: false, reason });
     const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
@@ -2671,6 +2684,10 @@ export class JosephTownKernel {
         if (bill.status !== "open" && bill.status !== "overdue") return no(`Bill ${bill.id} is ${bill.status}.`);
         const due = this.totalDue(bill);
         if (b.cash < due) return no(`Not enough cash: $${b.cash.toFixed(2)} for $${due.toFixed(2)}.`);
+        if (auditBillEscalation) {
+          const blocked = this.checkEscalation(bi, "large_bill", due);
+          if (blocked) return no(blocked);
+        }
         const line = bill.kind === "rent" ? "rent" : bill.kind === "utilities" ? "utilities" : bill.kind === "wholesale_invoice" ? "cogs" : bill.kind === "payroll_tax" || bill.kind === "lodging_tax" ? "taxes" : bill.kind === "temp_staffing" ? "payroll" : "other";
         if (bill.kind === "loan_payment") {
           const principal = bill.principal ?? 0;
@@ -2991,7 +3008,10 @@ export class JosephTownKernel {
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);
-          k.applyAction(entry.actorId, entry.action, { byOwner: entry.byOwner === true, rationale: entry.rationale });
+          k.applyAction(entry.actorId, entry.action, {
+            byOwner: entry.byOwner === true, rationale: entry.rationale,
+            ...(entry.auditBillEscalation ? { requireOwnerApproval: false } : {}),
+          });
           break;
         case "controller":
           k.setController(entry.businessId, entry.controller, entry.policy);

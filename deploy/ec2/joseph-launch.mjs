@@ -49,7 +49,7 @@ if (process.argv[2] === "init") {
     "--tokens-file", join(secrets, "tico.json"),
     "--owner-tokens-file", join(secrets, "owners.json"),
     "--admin-token-file", join(secrets, "admin.token"),
-    ...(existsSync(replay) ? ["--replay-in", replay] : []),
+    ...(existsSync(replay) ? ["--replay-in", replay] : ["--start-day", process.env.JOSEPH_START_DAY ?? "0"]),
   ], { stdio: "inherit" });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
   child.on("exit", (code) => { process.exitCode = code ?? 1; });

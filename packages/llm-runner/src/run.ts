@@ -30,6 +30,9 @@ interface RunOptions {
   turnTimeoutMs: number;
   adminToken?: string;
   clockWaitMs?: number;
+  statsToken?: string;
+  checkpointEvery?: number;
+  emit?: (event: Record<string, unknown>) => void;
 }
 
 async function waitForClock(town: TownHttpClient, previous: TownClock, timeoutMs: number): Promise<TownClock> {
@@ -52,21 +55,42 @@ export async function runOrganizations(options: RunOptions) {
   let state = await town.health();
   const firstDay = state.day;
   const endDay = firstDay + days;
-  if (adminToken && !state.finished) {
-    const active = await town.managedBusinesses(adminToken);
+  const statsToken = adminToken ?? options.statsToken;
+  const initial = statsToken ? await town.adminSnapshot(statsToken) : undefined;
+  if (adminToken && !state.finished && initial) {
+    if (!initial.turnBarrier) throw new Error("Drive-clock mode requires a Joseph server with the turn barrier enabled.");
     const selected = new Set(organizations.map(({ businessId }) => businessId));
-    const missing = active.filter((id) => !selected.has(id));
+    const missing = initial.active.filter((id) => !selected.has(id));
     if (missing.length) throw new Error(`Drive-clock mode needs all active MCP businesses. Missing: ${missing.join(", ")}.`);
   }
+  const scorecard = async () => {
+    const current = statsToken ? await town.adminSnapshot(statsToken) : undefined;
+    return {
+      ruleInPrompt: true as const, days: state.day - firstDay, startDay: firstDay, endDay: state.day, finished: state.finished,
+      businesses: await mapLimited(organizations, concurrency, (org) => {
+        const before = initial?.fraud.get(org.businessId);
+        const after = current?.fraud.get(org.businessId);
+        return org.scorecard(before && after ? { initial: before, final: after } : undefined);
+      }),
+    };
+  };
+  let nextCheckpoint = firstDay + (options.checkpointEvery ?? Infinity);
   while (!state.finished && state.day < endDay) {
     const clock = state;
     // Passive runs acknowledge each observed minute. Flow work runs at most once per sim day.
     const deadline = adminToken ? undefined : AbortSignal.timeout(turnTimeoutMs - ACK_BUDGET_MS);
     await mapLimited(organizations, concurrency, (org) => org.runTurn(clock, deadline));
     state = adminToken ? await town.tick(adminToken, clock, turnTimeoutMs) : await waitForClock(town, clock, options.clockWaitMs ?? 300_000);
+    if (state.day > clock.day) {
+      options.emit?.({ type: "day_complete", startDay: firstDay, day: state.day, days: state.day - firstDay });
+    }
+    if (state.day >= nextCheckpoint) {
+      const checkpoint = await scorecard();
+      options.emit?.({ type: "checkpoint", ...checkpoint });
+      if (state.finished || state.day >= endDay) return { type: "scorecard", ...checkpoint };
+      const interval = options.checkpointEvery!;
+      nextCheckpoint = firstDay + (Math.floor((state.day - firstDay) / interval) + 1) * interval;
+    }
   }
-  return {
-    type: "scorecard", days: state.day - firstDay, finished: state.finished,
-    businesses: await mapLimited(organizations, concurrency, (org) => org.scorecard()),
-  };
+  return { type: "scorecard", ...await scorecard() };
 }
