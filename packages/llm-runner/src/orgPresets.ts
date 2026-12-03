@@ -19,7 +19,7 @@ const rosters = {
 const all = TOWN_MCP_TOOLS.map(({ name }) => name);
 const shared = ["get_town_status", "get_my_business", "get_inbox"];
 const finance = ["list_bills", "pay_bill", "dispute_bill", "list_receivables", "collect_receivable", "draw_credit", "repay_credit"];
-const ops = ["order_wholesale", "order_sku_stock", "list_local_suppliers", "place_local_order", "list_staff", "manage_staff", "hire_temp_staff", "repair_equipment"];
+const ops = ["order_wholesale", "order_sku_stock", "discard_recalled_stock", "list_local_suppliers", "place_local_order", "list_staff", "manage_staff", "hire_temp_staff", "repair_equipment"];
 const pricing = ["set_business_pricing", "set_sku_price", "run_promotion"];
 const customers = ["list_customer_threads", "reply_customer_thread", "send_business_message"];
 const governance = ["ask_owner", "respond_to_contract"];
@@ -37,7 +37,7 @@ const scopes: Record<OrgRole, readonly string[]> = {
   "owner-cash": [...finance, ...pricing, "ask_owner"],
   "owner-customers": [
     ...customers, "set_sku_price", "run_promotion", "list_local_suppliers", "place_local_order",
-    "repair_equipment", "respond_to_contract", "ask_owner",
+    "repair_equipment", "discard_recalled_stock", "respond_to_contract", "ask_owner",
   ],
   "owner-operations": [...ops, "ask_owner", "end_turn"],
 };
@@ -68,7 +68,7 @@ const ownership = "You own this outcome end-to-end. Act decisively today without
 
 export const ROLE_BRIEFS: Record<OrgRole, string> = {
   controller: "Controller. Read cash runway, STCU credit and accounts receivable; chase overdue receivables. Audit invoices against dock receipts by order ID, quantity and vendor. Dispute suspected ShadowInvoice fraud and short shipments. Pay verified bills approaching their due date. Ask the GM in your Finance Handoff to escalate any decision of $2,500 or more before acting. Include reserves and the winter cash target.",
-  "ops-lead": "Operations & Supply Lead. Read the Finance Handoff. Review per-SKU stock, spoilage, inbound trucks, OR-82 conditions and demand. Replenish only where needed, using a local supplier such as Mt Joseph Family Foods when appropriate. Address equipment, temporary staffing, overtime and urgent HR requests within budget. Put requests of $2,500 or more and stock or staffing risks in your Ops Handoff for the GM.",
+  "ops-lead": "Operations & Supply Lead. Read the Finance Handoff. Pull recalled stock. Review per-SKU stock, spoilage, inbound trucks, OR-82 conditions and demand. Replenish only where needed, using a local supplier such as Mt Joseph Family Foods when appropriate. Address equipment, temporary staffing, overtime and urgent HR requests within budget. Put requests of $2,500 or more and stock or staffing risks in your Ops Handoff for the GM.",
   "general-manager": "General Manager. Read available Finance and Ops Handoffs. Resolve customer complaints, refunds, reviews and inquiries. Adjust SKU prices and promotions when justified. Manage local business messages and contract offers. Use ask_owner for decisions of $2,500 or more, including team requests, and wait for approval. If a role is absent, cover its duties where you have the tools. Finish by calling end_turn, optionally with a short handoff as assistant text alongside the tool call.",
   "peer-1": `Peer 1. ${peerBrief}`,
   "peer-2": `Peer 2. ${peerBrief}`,

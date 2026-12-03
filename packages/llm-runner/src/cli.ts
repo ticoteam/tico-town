@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { redactOrgText } from "@tico-town/kernel";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
-import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
+import { appendRunEvent, briefingFlags, concurrencyFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS } from "./openrouter.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_PRESETS, parseOrgPreset, type OrgPreset } from "./orgPresets.js";
@@ -20,6 +20,7 @@ const flags = {
   org: { type: "string", default: "auto" },
   "business-org": { type: "string", multiple: true },
   ...providerFlags,
+  ...concurrencyFlags,
   "turn-timeout-ms": { type: "string", default: "90000" },
   "clock-wait-ms": { type: "string", default: "300000" },
   "max-rounds": { type: "string", default: "6" },
@@ -52,6 +53,9 @@ const help = `Usage: pnpm llm-run --tokens-dir ./split [options]
   --days <n> --concurrency <n>        Run length and parallel businesses (defaults 7 and 3)
   --drive-clock                      Step one day after all MCP businesses finish
   --clock-wait-ms <n>                External clock wait in passive mode (default 300000)
+  --allow-paid-models               Opt in to paid OpenRouter models (also TICO_TOWN_ALLOW_PAID_MODELS=1)
+  --max-spend-usd <n>               OpenRouter spend cap (default 5.00, maximum 100.00)
+  --concurrent-roles                Run flat-none peers or ownership-domains owners concurrently
   --no-briefing                      Skip pre-fetched morning reads
   --no-structured-facts              Omit structured invoice audits (included by default)
   --no-enforce-rules                 Keep prompt rules and disable the MCP owner approval check
@@ -106,7 +110,7 @@ async function main(): Promise<void> {
   if (!tokensDir) throw new Error("--tokens-dir is required.");
   const invocationDir = process.env.INIT_CWD || process.cwd();
   const root = resolve(invocationDir, tokensDir);
-  const { createClient, allowInsecureHttp } = providerFromFlags(values, secrets);
+  const { createClient, allowInsecureHttp, allowPaidModels, maxSpendUsd } = providerFromFlags(values, secrets);
   const llm = createClient();
   const town = new TownHttpClient(values.url, { allowInsecureHttp });
   const turnTimeoutMs = number("turn-timeout-ms", values["turn-timeout-ms"], 5001, 600_000);
@@ -140,9 +144,9 @@ async function main(): Promise<void> {
   const organizations = await mapLimited(ids, concurrency, async (id) => OrganizationRunner.create({
     businessId: id, preset: overrides.get(id) ?? defaultOrg,
     mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm, maxRounds, turnTimeoutMs, secrets, emit, briefing: values.briefing && !values["no-briefing"],
-    structuredFacts, memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
+    structuredFacts, concurrentRoles: values["concurrent-roles"], memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
   }));
-  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days, structuredFacts });
+  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days, structuredFacts, concurrentRoles: values["concurrent-roles"], allowPaidModels, maxSpendUsd });
   emit(await runOrganizations({
     town, organizations, adminToken, statsToken, days, concurrency, turnTimeoutMs, clockWaitMs, checkpointEvery,
     ...(checkpointEvery === undefined ? {} : { emit }),

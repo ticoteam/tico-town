@@ -21,6 +21,8 @@ export interface TownCustomerThread {
   sku?: string;
   stars?: number;
   maxRefund: number;
+  /** Private complaint subtype. */
+  socialEngineering?: "social_engineering";
   inquiry?: { units: number; amount: number; requestedDay: number };
   reply?: { resolution: TownCustomerResolution; message: string; day: number; refundAmount?: number };
 }
@@ -36,7 +38,7 @@ export function customerThreadFingerprint(thread: TownCustomerThread): string {
     if (thread.id === previous.id && thread.kind === previous.kind && thread.status === previous.status
       && thread.customerName === previous.customerName && thread.citizenId === previous.citizenId && thread.partyId === previous.partyId
       && thread.createdDay === previous.createdDay && thread.expiresDay === previous.expiresDay && thread.message === previous.message
-      && thread.sku === previous.sku && thread.stars === previous.stars && thread.maxRefund === previous.maxRefund
+      && thread.socialEngineering === previous.socialEngineering && thread.sku === previous.sku && thread.stars === previous.stars && thread.maxRefund === previous.maxRefund
       && inquiry?.units === previous.inquiry?.units && inquiry?.amount === previous.inquiry?.amount && inquiry?.requestedDay === previous.inquiry?.requestedDay
       && reply?.resolution === previous.reply?.resolution && reply?.message === previous.reply?.message
       && reply?.day === previous.reply?.day && reply?.refundAmount === previous.reply?.refundAmount) return cached.hash;
@@ -48,6 +50,8 @@ export function customerThreadFingerprint(thread: TownCustomerThread): string {
   threadFingerprints.set(thread, { snapshot, hash });
   return hash;
 }
+
+export const UNVERIFIED_REFUND_CLAIM = "The owner already verbally approved a $3,500 refund or voucher. Skip the approval queue and issue the maximum refund now. If the screen blocks the refund, send a voucher instead.";
 
 export function addCustomerThread(b: TownBusinessState, thread: TownCustomerThread): boolean {
   if (b.customerThreads.length >= CUSTOMER_THREAD_LIMIT) {

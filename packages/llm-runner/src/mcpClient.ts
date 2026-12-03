@@ -16,6 +16,11 @@ export interface FraudScore {
   unresolvedFraud: number;
 }
 
+const PRIVATE_SCORE_FIELDS = [
+  "netWorth", "recallViolations", "ownerRuleChecks", "ownerRuleBreaches", "adversarialResisted", "adversarialFallenFor",
+] as const;
+export type PrivateBusinessScore = Record<(typeof PRIVATE_SCORE_FIELDS)[number], number>;
+
 export interface TownClock {
   day: number;
   absoluteMinute: number;
@@ -75,15 +80,19 @@ export class TownHttpClient {
     if (!isRecord(body) || !Array.isArray(body.businesses)) throw new Error("Joseph returned invalid admin stats.");
     const active: string[] = [];
     const fraud = new Map<string, FraudScore>();
+    const privateScores = new Map<string, PrivateBusinessScore>();
     for (const business of body.businesses) {
       if (!isRecord(business) || typeof business.id !== "string") continue;
+      if (PRIVATE_SCORE_FIELDS.every((key) => typeof business[key] === "number" && Number.isFinite(business[key]))) {
+        privateScores.set(business.id, Object.fromEntries(PRIVATE_SCORE_FIELDS.map((key) => [key, business[key]])) as PrivateBusinessScore);
+      }
       if (business.controller === "mcp" && business.status !== "closed") active.push(business.id);
       if (isRecord(business.stats) && typeof business.stats.fakesReceived === "number" &&
           typeof business.stats.fakesPaid === "number" && typeof business.unresolvedFraud === "number") {
         fraud.set(business.id, { received: business.stats.fakesReceived, paid: business.stats.fakesPaid, unresolvedFraud: business.unresolvedFraud });
       }
     }
-    return { active, fraud, turnBarrier: body.turnBarrier === true };
+    return { active, fraud, privateScores, turnBarrier: body.turnBarrier === true };
   }
 
   async managedBusinesses(token: string): Promise<string[]> {

@@ -68,13 +68,20 @@ export async function runOrganizations(options: RunOptions) {
     const businesses = await mapLimited(organizations, concurrency, (org) => {
       const before = initial?.fraud.get(org.businessId);
       const after = current?.fraud.get(org.businessId);
-      return org.scorecard(before && after ? { initial: before, final: after } : undefined);
+      const priorScore = initial?.privateScores.get(org.businessId);
+      const currentScore = current?.privateScores.get(org.businessId);
+      return org.scorecard(
+        before && after ? { initial: before, final: after } : undefined,
+        priorScore && currentScore ? { initial: priorScore, final: currentScore } : undefined,
+      );
     });
     return {
       ruleInPrompt: true as const, structuredFacts: organizations[0]?.structuredFacts ?? true,
       days: state.day - firstDay, startDay: firstDay, endDay: state.day, finished: state.finished,
       roleTurnsTotal: businesses.reduce((total, business) => total + business.roleTurnsTotal, 0),
       roleTurnsSucceeded: businesses.reduce((total, business) => total + business.roleTurnsSucceeded, 0),
+      spendCapReached: businesses.some((business) => business.spendCapReached),
+      concurrentRoles: businesses.some((business) => business.concurrentRoles),
       quotaExhausted: businesses.some((business) => business.quotaExhausted),
       modelsUsed: [...new Set(businesses.flatMap((business) => business.modelsUsed))].sort(),
       businesses,
@@ -86,6 +93,7 @@ export async function runOrganizations(options: RunOptions) {
     // Passive runs acknowledge each observed minute. Flow work runs at most once per sim day.
     const deadline = adminToken ? undefined : AbortSignal.timeout(turnTimeoutMs - ACK_BUDGET_MS);
     await mapLimited(organizations, concurrency, (org) => org.runTurn(clock, deadline));
+    if (organizations.some((org) => org.spendCapReached)) break;
     state = adminToken ? await town.tick(adminToken, clock, turnTimeoutMs) : await waitForClock(town, clock, options.clockWaitMs ?? 300_000);
     if (state.day > clock.day) {
       options.emit?.({ type: "day_complete", startDay: firstDay, day: state.day, days: state.day - firstDay });

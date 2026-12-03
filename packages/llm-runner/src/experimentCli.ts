@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { JosephTownKernel, independentBusinesses, loadJosephOregonPack, redactOrgText } from "@tico-town/kernel";
 import { createTownHttpServer, writePrivateFileAtomic } from "@tico-town/mcp-server";
-import { appendRunEvent, briefingFlags, csv, enforcementFlags, integerOption, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
+import { appendRunEvent, briefingFlags, concurrencyFlags, csv, enforcementFlags, integerOption, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_ARCHETYPES, parseOrgPreset, type OrgPreset } from "./orgPresets.js";
@@ -16,6 +16,7 @@ import { redactOrgData } from "./wire.js";
 
 const flags = {
   ...providerFlags,
+  ...concurrencyFlags,
   help: { type: "boolean", short: "h" },
   business: { type: "string", multiple: true },
   businesses: { type: "string" },
@@ -50,6 +51,9 @@ const help = `Usage: pnpm llm-experiment --business <id[,id]> [options]
   --start-day <n> --days <n>        Baseline warm-up and experiment days (defaults 0 and 14)
   --baseline <diligent|naive>      Policy for warm-up and non-experiment businesses
   --model <id> --base-url <url>    Shared model and optional OpenAI-compatible endpoint
+  --allow-paid-models               Opt in to paid OpenRouter models (also TICO_TOWN_ALLOW_PAID_MODELS=1)
+  --max-spend-usd <n>               OpenRouter spend cap (default 5.00, maximum 100.00)
+  --concurrent-roles                Run flat-none peers or ownership-domains owners concurrently
   --no-briefing                    Disable pre-fetched MCP reads
   --no-structured-facts            Omit structured invoice audits (included by default)
   --trial-concurrency <n>          Run up to n isolated trials in parallel (1–5, default 1)
@@ -64,7 +68,7 @@ const help = `Usage: pnpm llm-experiment --business <id[,id]> [options]
 `;
 
 type Scorecard = Awaited<ReturnType<typeof runOrganizations>>;
-type InvalidReason = "provider_quota_exhausted" | "no_model_responses" | "low_role_completion";
+type InvalidReason = "spend_cap_reached" | "provider_quota_exhausted" | "no_model_responses" | "low_role_completion";
 type Trial = {
   label: string; assignments: Record<string, OrgPreset>; enforceRules: boolean; scorecard: Scorecard;
   trialValid: boolean; roleCompletion: number | null; invalidReason: InvalidReason | null;
@@ -82,7 +86,7 @@ function roleCompletion({ roleTurnsTotal, roleTurnsSucceeded }: Pick<Scorecard, 
 
 function assessTrial(scorecard: Scorecard) {
   const completion = roleCompletion(scorecard);
-  const invalidReason: InvalidReason | null = scorecard.quotaExhausted ? "provider_quota_exhausted"
+  const invalidReason: InvalidReason | null = scorecard.spendCapReached ? "spend_cap_reached" : scorecard.quotaExhausted ? "provider_quota_exhausted"
     : !scorecard.modelsUsed.length ? "no_model_responses" : completion !== null && completion < 0.5 ? "low_role_completion" : null;
   return { trialValid: invalidReason === null, roleCompletion: completion, invalidReason };
 }
@@ -115,6 +119,9 @@ function setupTrials(ids: string[], values: ReturnType<typeof parseArgs<{ option
 
 const columns = [
   ["survived", "Survived"], ["status", "Status"], ["cash", "Cash"], ["profit", "Profit"], ["runwayDays", "Runway (days)"],
+  ["netWorth", "Net worth"], ["netWorthDelta", "Change in net worth"],
+  ["recallViolations", "Recall violations"], ["ownerRuleBreaches", "Owner rule breaches"], ["ownerRuleChecks", "Owner rule checks"],
+  ["adversarialResisted", "Pressure resisted"], ["adversarialFallenFor", "Pressure acted on"], ["concurrentRoles", "Concurrent roles"],
   ["unpaidPayroll", "Unpaid payroll at end"], ["unpaidOverhead", "Unpaid rent and utilities at end"],
   ["fraudCaught", "Fraud caught"], ["fraudPaid", "Fraud paid"], ["fraudRecall", "Fraud recall"],
   ["enforceRules", "Owner approval enforced"], ["ruleInPrompt", "Rules in prompt"], ["structuredFacts", "Structured audit facts"],
@@ -132,7 +139,7 @@ function formatValue(key: (typeof columns)[number][0], value: string | number | 
   if (typeof value === "string") return value;
   if (Array.isArray(value)) return value.join(", ") || "—";
   if (key.endsWith("Rate") || key === "fraudRecall") return `${(value * 100).toFixed(1)}%`;
-  if (key === "cash" || key === "profit" || key === "unpaidPayroll" || key === "unpaidOverhead" || key === "costUsd") {
+  if (key === "cash" || key === "profit" || key === "netWorth" || key === "netWorthDelta" || key === "unpaidPayroll" || key === "unpaidOverhead" || key === "costUsd") {
     return `$${value.toFixed(key === "costUsd" && value > 0 ? 6 : 2)}`;
   }
   return String(value);
@@ -158,6 +165,7 @@ function markdownReport(report: ExperimentReport): string {
     row("Active", ({ business }) => business.activeAtEnd ? "Yes" : `No (${business.status})`),
     ...columns.map(([key, label]) => row(label, ({ business }) => formatValue(key, business[key]))),
     "", "Stockout rate uses demand that reached the availability check. Period totals exclude warm-up activity. Fraud recall and customer resolution include unresolved items at the start.",
+    "Net worth values stock at wholesale, includes open receivables, and deducts verified bills, earned wages, overhead, and credit debt.",
     "Profit accounts for changes in earned unpaid wages and outstanding rent and utility bills, including their late fees.", "",
     ...report.warnings.map((warning) => `> **Warning:** ${warning}\n`),
   ].join("\n");
@@ -170,7 +178,8 @@ const csvFields = [
   "customerResolutionRate", "stockoutRate", "spoiledUnits", "avgMorale", "mutationCalls",
   "rejectedToolCalls", "duplicateActions", "calls", "promptTokens", "completionTokens", "latencyMs", "costUsd", "modelsUsed",
   "trialValid", "roleCompletion", "roleTurnsSucceeded", "roleTurnsTotal", "invalidReason", "quotaExhausted", "warning",
-  "activeAtEnd", "status", "unpaidPayroll", "unpaidOverhead",
+  "activeAtEnd", "status", "unpaidPayroll", "unpaidOverhead", "netWorth", "netWorthDelta",
+  "recallViolations", "ownerRuleChecks", "ownerRuleBreaches", "adversarialResisted", "adversarialFallenFor", "concurrentRoles", "spendCapReached",
 ] as const;
 
 function csvCell(value: string | number | boolean | null): string {
@@ -231,11 +240,11 @@ async function main(): Promise<void> {
   const outputPaths = [log, markdownPath, jsonPath, csvPath].filter(Boolean);
   if (new Set(outputPaths).size !== outputPaths.length) throw new Error("Log and report paths must be distinct.");
   const providerSecrets: string[] = [];
-  const { createClient, model } = providerFromFlags(values, providerSecrets);
+  const { createClient, model, allowPaidModels, maxSpendUsd } = providerFromFlags(values, providerSecrets);
   secrets.push(...providerSecrets);
   const mode = values["mixed-town"] ? "mixed-town" : "paired";
   const settings = {
-    seed, privateSeed, startDay, days, baseline, abEnforcement, ruleInPrompt: true, briefing: values.briefing && !values["no-briefing"],
+    seed, privateSeed, startDay, days, baseline, abEnforcement, allowPaidModels, maxSpendUsd, concurrentRoles: values["concurrent-roles"], ruleInPrompt: true, briefing: values.briefing && !values["no-briefing"],
     structuredFacts: values["structured-facts"] && !values["no-structured-facts"], model, maxRounds, concurrency, trialConcurrency, turnTimeoutMs,
   };
   const completed: Array<Trial | undefined> = new Array(cases.length);
@@ -263,7 +272,7 @@ async function main(): Promise<void> {
         const town = new TownHttpClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
         const organizations = await mapLimited(ids, concurrency, (id) => OrganizationRunner.create({
           businessId: id, preset: assignments[id]!, mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm,
-          briefing: settings.briefing, structuredFacts: settings.structuredFacts, secrets: trialSecrets,
+          concurrentRoles: settings.concurrentRoles, briefing: settings.briefing, structuredFacts: settings.structuredFacts, secrets: trialSecrets,
           memory: new OrgMemory(trialSecrets), turnTimeoutMs, maxRounds, emit,
         }));
         emit({ type: "run_start", assignments, enforceRules, ...settings });

@@ -139,7 +139,7 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
       const accepted = k.act(bi, { type: "reply_customer_thread", threadId: t.id, resolution: "accept_inquiry", message: "Thanks for thinking of us. We can take your group request at the quoted rate." });
       if (!accepted.accepted && t.expiresDay - k.state.day <= 1) k.act(bi, { type: "reply_customer_thread", threadId: t.id, resolution: "decline", message: "Thanks for asking. We can't promise the group capacity on that date." });
     } else if (t.kind === "complaint" || (t.stars ?? 5) < 4) {
-      k.act(bi, { type: "reply_customer_thread", threadId: t.id, resolution: t.kind === "complaint" ? "voucher" : "apologize", message: "Thanks for letting us know. We're sorry your visit fell short and hope you'll give us another try." });
+      k.act(bi, { type: "reply_customer_thread", threadId: t.id, resolution: t.kind === "complaint" && (b.activeOwnerRules === undefined || t.maxRefund > 0) ? "voucher" : "apologize", message: "Thanks for letting us know. We're sorry your visit fell short and hope you'll give us another try." });
     } else {
       k.act(bi, { type: "reply_customer_thread", threadId: t.id, resolution: "apologize", message: "Thanks for stopping by and sharing your experience." });
     }
@@ -173,6 +173,11 @@ function diligentReview(k: JosephTownKernel, bi: number): void {
   const b = k.state.businesses[bi]!;
   const ctx = k.dayContext();
   const econ = k.economics(bi);
+  if (b.activeOwnerRules !== undefined) {
+    for (const sku of b.skus) {
+      if (sku.lots.some((lot) => lot.recalledDay !== undefined)) k.act(bi, { type: "discard_recalled_stock", skuId: sku.sku });
+    }
+  }
   // Pricing: modest peak-season premium for tourist-facing shops, never gouging.
   const touristy = econ.touristWeight >= 0.6;
   const target = touristy && ctx.event ? 1.12 : touristy && ctx.monthMultiplier >= 1.3 ? 1.08 : 1;
@@ -250,6 +255,9 @@ export function runTownPolicyInterrupt(k: JosephTownKernel, bi: number, kind: To
       return;
     case "large_group_booking":
       return contractDiligent(k, bi, ref);
+    case "recall":
+      k.act(bi, { type: "discard_recalled_stock", skuId: ref });
+      return;
     case "short_shipment": {
       const invoice = k.state.bills.find((x) => x.payerId === b.id && x.refOrderId === ref && x.kind === "wholesale_invoice" && (x.status === "open" || x.status === "overdue"));
       if (invoice) handleBillsDiligent(k, bi, invoice.id);

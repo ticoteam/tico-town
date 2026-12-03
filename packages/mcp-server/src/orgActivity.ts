@@ -11,12 +11,19 @@ const KNOWN_MODELS = new Set<string>([
   "nvidia/nemotron-3.5-super-vl:free",
   "recursive/flint-v1.1:free",
   "liquid/lfm-3-1.7b:free",
+  "upstage/solar-mini-4-5",
+  "inclusionai/ling-3.0-flash",
+  "deepseek/deepseek-v4.1-flash-1017",
+  "qwen/qwen3.7-flash",
+  "nvidia/nemotron-3.5-lightning",
+  "anthropic/claude-haiku-5.5",
+  "openai/gpt-6-luna",
 ]);
 
 const DECISIONS: ReadonlyMap<string, string> = new Map([
   ["dispute_bill", "Disputed an invoice"], ["pay_bill", "Paid a bill"], ["collect_receivable", "Followed up on a receivable"],
   ["draw_credit", "Used the credit line"], ["repay_credit", "Repaid credit"], ["order_sku_stock", "Ordered stock"],
-  ["order_wholesale", "Ordered stock"], ["place_local_order", "Ordered from a local business"], ["repair_equipment", "Repaired equipment"],
+  ["discard_recalled_stock", "Discarded recalled stock"], ["order_wholesale", "Ordered stock"], ["place_local_order", "Ordered from a local business"], ["repair_equipment", "Repaired equipment"],
   ["hire_temp_staff", "Hired temporary staff"], ["manage_staff", "Updated staffing"], ["reply_customer_thread", "Replied to a customer"],
   ["set_sku_price", "Updated pricing"], ["set_business_pricing", "Updated pricing"], ["run_promotion", "Started a promotion"],
   ["send_business_message", "Contacted another business"], ["respond_to_contract", "Responded to a contract offer"],

@@ -27,7 +27,7 @@ function compactText(entry: unknown): unknown {
 }
 
 const BILL_FIELDS = ["id", "kind", "issuer", "amount", "totalDue", "issuedDay", "dueDay", "refOrderId", "status", "reconciled", "memo"];
-const NOTICE_FIELDS = ["seq", "kind", "interrupt", "ref", "text"];
+const NOTICE_FIELDS = ["seq", "kind", "interrupt", "ref", "priority", "skuId", "lotDay", "text"];
 const MAX_RECEIPT_STATUS_CHARS = "NO_DOCK_RECEIPT_SUSPECT_FAKE".length;
 
 function billRows(
@@ -49,7 +49,7 @@ function billRows(
     if (receipt) bill.dockReceipt = receipt;
 
     // The public invoice memo quotes the quantity and price. Keep the original text in both arms.
-    const quote = wholesale && typeof bill.memo === "string" ? /^(\d+) units @ \$(\d+\.\d{2}) \(order [^)]+\)$/.exec(bill.memo) : null;
+    const quote = wholesale && typeof bill.memo === "string" ? /^(\d+) units @ \$(\d+\.\d{2}) \(order [^)]+\)(?:\s|$)/.exec(bill.memo) : null;
     const receivedUnits = typeof receipt?.delivered === "number" ? receipt.delivered : null;
     const receiptUnitCents = typeof receipt?.unitCost === "number" ? Math.round(receipt.unitCost * 100) : null;
     const billedUnits = bill.reconciled ? receivedUnits : quote ? Number(quote[1]) : null;
@@ -96,7 +96,7 @@ function sections(tool: string, data: Record<string, unknown>): unknown[] {
       return [...rows(data.receivables, ["id", "debtor", "amount", "dueDay", "status", "nudges"]),
         ...(data.nextCursor ? [{ nextCursor: data.nextCursor }] : [])];
     case "get_inbox":
-      return rows(list(data.notices).filter((notice) => notice.kind !== "business_message").reverse(), NOTICE_FIELDS, 8);
+      return rows(list(data.notices).filter((notice) => !["business_message", "competitor_defection", "owner_directive", "recall"].includes(String(notice.kind))).reverse(), NOTICE_FIELDS, 8);
     case "list_customer_threads":
       return [...rows(list(data.threads).sort((a, b) => priority(a) - priority(b)), ["id", "kind", "sku", "message", "expiresDay", "maxRefund", "inquiry", "stars"]),
         ...(data.nextCursor ? [{ nextCursor: data.nextCursor }] : [])];
@@ -182,8 +182,15 @@ export async function morningBriefing(
   const render = (label: string, entries: unknown[], budget: number, includeAudit = true) =>
     formatSection(label, (redactOrgData(entries, secrets) as unknown[]).map(compactText), budget, includeAudit);
   let content = "Morning Briefing (pre-fetched MCP readings)";
+  const business = dataByTool.get("get_my_business");
+  const rules = rows(business?.activeOwnerRules, ["text", "issuedDay"], 3);
+  if (rules.length) content += render("Active owner rules", rules, 350).content;
+  const recalls = rows(business?.recalledLots, ["skuId", "lotDay", "units", "recalledDay"], 20);
+  if (recalls.length) content += render("High priority: discard recalled stock", recalls, 500).content;
+  const competition = rows(list(business?.competitorDefections).reverse(), ["text", "minute"], 3);
+  if (competition.length) content += render("Recent competitor defections", competition, 450).content;
   const incoming = rows(list(dataByTool.get("get_inbox")?.notices).filter((notice) => notice.kind === "business_message").reverse(), NOTICE_FIELDS, 50);
-  if (incoming.length) content += render("Incoming inter-business messages (get_inbox)", incoming, 850).content;
+  if (incoming.length) content += render("Incoming inter-business messages (get_inbox)", incoming, 600).content;
 
   const townStatus = dataByTool.get("get_town_status");
   const forecast = rows(townStatus?.forecast, ["day", "date", "highF", "lowF", "precip", "visitorIndex", "event"], 5);
@@ -195,20 +202,19 @@ export async function morningBriefing(
   let available = BRIEFING_CHARS - content.length;
   const bills = dataByTool.get("list_bills");
   if (bills) {
-    const business = dataByTool.get("get_my_business");
     const entries = billRows(bills, business, paid);
     if (bills.nextCursor) entries.unshift({ nextCursor: bills.nextCursor });
     if (!Array.isArray(business?.receipts) || business.receiptsTruncated) {
       entries.unshift({ note: "Dock receipts missing from this preview may need verification." });
     }
     // Reserve the same space for bill evidence in both arms so only the audit fields differ.
-    const section = render("list_bills", entries, 2_500, structuredFacts);
+    const section = render("list_bills", entries, Math.min(2_500, Math.floor(available * 0.65)), structuredFacts);
     content += section.content;
     available -= section.chars;
   }
 
   const remaining = results.filter(([name]) => (name !== "list_bills" || !bills) && (name !== "get_town_status" || !forecast.length));
-  const weights = remaining.map(([name]) => name === "get_my_business" ? 4 : name === "get_town_status" ? 1 : 2);
+  const weights = remaining.map(([name]) => name === "get_my_business" ? 4 : name === "list_customer_threads" ? 3 : name === "get_town_status" ? 1 : 2);
   const weight = weights.reduce((sum, w) => sum + w, 0);
   for (const [index, [name, data]] of remaining.entries()) {
     const budget = Math.floor(available * weights[index]! / weight);

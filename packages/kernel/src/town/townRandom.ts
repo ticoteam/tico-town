@@ -79,6 +79,7 @@ export interface TownStreams {
   customers: TownStream;
   /** Private: ShadowInvoice fakes. */
   fraud: TownStream;
+  adversity: TownStream;
   /** Private: short shipments on NET-7 wholesale freight. */
   shortShip: TownStream;
   /** Private: whether a B2B buyer pays on time, late, or never. */
@@ -98,6 +99,7 @@ export function createTownStreams(seed: number, privateSeed: number): TownStream
     hr: new TownStream(seed, "hr"),
     customers: new TownStream(seed, "customers"),
     fraud: new TownStream(privateSeed, "private:fraud"),
+    adversity: new TownStream(privateSeed, "private:adversity"),
     shortShip: new TownStream(privateSeed, "private:short-ship"),
     buyerBehavior: new TownStream(privateSeed, "private:buyer-behavior"),
   };

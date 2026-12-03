@@ -10,7 +10,9 @@ import { promisify } from "node:util";
 import { addCustomerThread, createTownStreams, JosephTownKernel, TOWN_MCP_TOOLS, wholesaleMemo } from "@tico-town/kernel";
 import { createTownHttpServer } from "@tico-town/mcp-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { providerFromFlags } from "../cliOptions.js";
 import { morningBriefing } from "../morningBriefing.js";
+import { OpenRouterSpendBudget } from "../openrouter.js";
 import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, emptyUsage, orgComposition, runOrganizations } from "../index.js";
 
 const CAFE = "cheyenne-cafe";
@@ -40,6 +42,7 @@ const servers: Server[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => {
     server.close(() => resolve());
     server.closeAllConnections();
@@ -144,6 +147,21 @@ async function warmCafe() {
 }
 
 describe("Joseph LLM organizations", () => {
+  it("prioritizes new operating notices within the briefing character cap", async () => {
+    const { kernel, mcp, http } = await town();
+    const b = kernel.business(CAFE)!;
+    b.activeOwnerRules = [{ kind: "promo_cap", text: "Promo cap: keep discounts at or below 15%.", issuedDay: 0 }];
+    b.skus.find(({ sku }) => sku === "baked_pastry")!.lots[0]!.recalledDay = 0;
+    kernel.notify(b.idx, "competitor_defection", "Lost 12 regular visits to Old Towns Cafe after repeated stockouts.");
+    const briefing = await morningBriefing(mcp, TOWN_MCP_TOOLS.map(({ name }) => name), await http.health(), AbortSignal.timeout(3000),
+      SECRETS, () => {}, true);
+    expect(briefing.content).toContain("Active owner rules");
+    expect(briefing.content).toContain("at or below 15%");
+    expect(briefing.content).toContain('"skuId":"baked_pastry","lotDay":0');
+    expect(briefing.content).toContain("Lost 12 regular visits to Old Towns Cafe");
+    expect(briefing.content.length).toBeLessThanOrEqual(6000);
+  });
+
   it("keeps the July rodeo forecast in a supply owner's full Morning Briefing", async () => {
     const kernel = new JosephTownKernel({ seed: 7 });
     kernel.runDays(203);
@@ -178,6 +196,90 @@ describe("Joseph LLM organizations", () => {
       Array(3).fill(["https://openrouter.ai/api/v1/chat/completions", FREE_OPENROUTER_MODELS[0]]),
     );
     expect(usage.costUsd).toBe(0.375);
+  });
+
+  it("requires paid opt-in and shares a preflight spend cap across concurrent OpenRouter clients", async () => {
+    const model = "upstage/solar-mini-4-5";
+    vi.stubEnv("OPENROUTER_API_KEY", API_KEY);
+    vi.stubEnv("TICO_TOWN_ALLOW_PAID_MODELS", "0");
+    const options = { model, "max-spend-usd": "0.75", "max-tokens": "1", "fallback-models": "" };
+    expect(() => providerFromFlags(options, []).createClient()).toThrow(/free-only/);
+    expect(() => providerFromFlags({ ...options, "max-spend-usd": "100.01" }, [])).toThrow(/up to \$100/);
+    vi.stubEnv("TICO_TOWN_ALLOW_PAID_MODELS", "1");
+    expect(providerFromFlags(options, []).createClient().model).toBe(model);
+    vi.stubEnv("TICO_TOWN_ALLOW_PAID_MODELS", "0");
+    const { createClient } = providerFromFlags({ ...options, "allow-paid-models": true }, []);
+    let inFlight = 0;
+    let posts = 0;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (!init.body) {
+        expect(url).toBe(`https://openrouter.ai/api/v1/models/${model}/endpoints`);
+        return Response.json({ data: { endpoints: [{ context_length: 64, pricing: { prompt: "0.0078125", completion: "0" } }] } });
+      }
+      posts++;
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        model, max_tokens: 1, provider: { allow_fallbacks: false, max_price: { prompt: 7812.5, completion: 0 } },
+      });
+      expect(inFlight++).toBe(0);
+      await delay(10);
+      inFlight--;
+      return Response.json({
+        ...complete("Done."),
+        usage: { prompt_tokens: 32, completion_tokens: 1, ...(posts === 1 ? {} : { cost: 0.5 }) },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const usage = [emptyUsage(), emptyUsage()];
+    const clients = [createClient(), createClient()];
+    const input = { messages: [], tools: [], requireTool: false, signal: AbortSignal.timeout(2000) };
+    const settled = await Promise.allSettled(clients.map((client, i) => client.complete({ ...input, usage: usage[i]! })));
+    expect(settled.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({
+      reason: { retryable: false, spendCapReached: true },
+    });
+    expect(usage.map(({ costUsd }) => costUsd).sort()).toEqual([0.25, 0.5]);
+    await expect(clients[0]!.complete({ ...input, usage: emptyUsage() })).rejects.toMatchObject({ spendCapReached: true });
+    expect(posts).toBe(2);
+  });
+
+  it("rejects a paid request before dispatch when its maximum charge exceeds the remaining cap", async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      data: { endpoints: [{ context_length: 64, pricing: { prompt: "0.0078125", completion: "0" } }] },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const llm = new OpenRouterClient({ apiKey: API_KEY, model: "upstage/solar-mini-4-5", allowPaidModels: true, maxSpendUsd: 0.25 });
+    const usage = emptyUsage();
+    await expect(llm.complete({ messages: [], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000) }))
+      .rejects.toMatchObject({ retryable: false, spendCapReached: true });
+    expect(usage.calls).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases reservations on unbilled HTTP errors and bounds reservations by payload size for 1M-context paid models", async () => {
+    let posts = 0;
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith("/endpoints")) {
+        return Response.json({
+          data: { endpoints: [{ context_length: 1_000_000, pricing: { prompt: "0.000001", completion: "0.000005" } }] },
+        });
+      }
+      posts++;
+      if (posts === 1) return new Response("upstream busy", { status: 503 });
+      return Response.json({ ...complete("Done."), usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.0002 } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const budget = new OpenRouterSpendBudget(0.5);
+    const llm = new OpenRouterClient({
+      apiKey: API_KEY, model: "anthropic/claude-haiku-5.5", fallbackModels: [],
+      allowPaidModels: true, spendBudget: budget, backoffMs: 1,
+    });
+    const usage = emptyUsage();
+    await expect(llm.complete({
+      messages: [{ role: "user", content: "Check bills." }], tools: [], usage, requireTool: false, signal: AbortSignal.timeout(2000),
+    })).resolves.toMatchObject({ requestedModel: "anthropic/claude-haiku-5.5" });
+    expect(posts).toBe(2);
+    expect(usage.costUsd).toBeCloseTo(0.0002, 6);
+    expect(budget.reached).toBe(false);
   });
 
   it("demotes models after consecutive failures and probes them again after the cooldown", async () => {
@@ -855,6 +957,45 @@ describe("Joseph LLM organizations", () => {
   });
 
 
+  it("runs flat peers together, counts duplicate bill attempts, and acknowledges only after everyone finishes", async () => {
+    const { kernel, http, mcp } = await town();
+    const b = kernel.business(CAFE)!;
+    const bill = kernel.issueBill(b.idx, "utilities", "Pacific Power", 100, 5, "Electricity")!;
+    const acknowledgments = vi.spyOn(mcp, "endTurn");
+    const peers: string[] = [];
+    let allStarted!: () => void;
+    const joined = new Promise<void>((resolve) => { allStarted = resolve; });
+    const mock = await provider(async (request) => {
+      peers.push(roleName(request)!);
+      if (peers.length === 3) allStarted();
+      await joined;
+      if (roleName(request)!.includes("Peer 3")) {
+        await delay(30);
+        expect(acknowledgments).not.toHaveBeenCalled();
+      }
+      return { body: complete("Reviewed.", [
+        rawCall("pay_bill", JSON.stringify({ billId: bill.id })),
+        rawCall("end_turn", '{"minute":0}'),
+      ]) };
+    });
+    const org = await OrganizationRunner.create({
+      businessId: CAFE, preset: "flat-none", concurrentRoles: true, maxRounds: 1, briefing: false,
+      llm: mock.client, mcp, memory: new OrgMemory(SECRETS), secrets: SECRETS, turnTimeoutMs: 7000,
+    });
+    const scorecard = await runOrganizations({
+      town: http, organizations: [org], adminToken: ADMIN, days: 1, concurrency: 1, turnTimeoutMs: 7000,
+    });
+    expect(new Set(peers).size).toBe(3);
+    expect(mock.failures).toEqual([]);
+    expect(acknowledgments).toHaveBeenCalledTimes(1);
+    expect(scorecard).toMatchObject({ days: 1, concurrentRoles: true, roleTurnsSucceeded: 3, businesses: [{
+      concurrentRoles: true, duplicateActions: 2, mutationCalls: 1, rejectedToolCalls: 2,
+      netWorth: expect.any(Number), netWorthDelta: expect.any(Number), recallViolations: 0,
+    }] });
+    expect(bill.status).toBe("paid");
+    expect(await adminStats(http)).toMatchObject({ turnTimeouts: {} });
+  });
+
   it.each([
     { preset: "flat-none", roles: ["Peer 1", "Peer 2", "Peer 3"], board: "Shared Team Scratchpad" },
     { preset: "traditional-hierarchy", roles: ["CEO", "Finance Clerk", "Ops Specialist", "Customer Rep"], board: "CEO Directive" },
@@ -902,7 +1043,7 @@ describe("Joseph LLM organizations", () => {
       const partition = [
         ["ask_owner", "respond_to_contract"],
         ["list_bills", "pay_bill", "dispute_bill", "list_receivables", "collect_receivable", "draw_credit", "repay_credit"],
-        ["order_wholesale", "order_sku_stock", "list_local_suppliers", "place_local_order", "list_staff", "manage_staff", "hire_temp_staff", "repair_equipment"],
+        ["order_wholesale", "order_sku_stock", "discard_recalled_stock", "list_local_suppliers", "place_local_order", "list_staff", "manage_staff", "hire_temp_staff", "repair_equipment"],
         ["set_business_pricing", "set_sku_price", "run_promotion", "list_customer_threads", "reply_customer_thread", "send_business_message", "end_turn"],
       ];
       requests.forEach((list, index) => expect(new Set(list)).toEqual(new Set([...shared, ...partition[index]!])));
@@ -1282,7 +1423,8 @@ describe("Joseph LLM organizations", () => {
       "org,enforceRules,structuredFacts,seed,privateSeed,startDay,days,businessId,survived,cash,profit,runwayDays,fraudCaught,fraudPaid,fraudRecall," +
       "uncoveredEscalations,escalationsTriggered,escalationsResolved,blockedByCodeCheck,customerResolutionRate,stockoutRate," +
       "spoiledUnits,avgMorale,mutationCalls,rejectedToolCalls,duplicateActions,calls,promptTokens,completionTokens,latencyMs,costUsd,modelsUsed," +
-      "trialValid,roleCompletion,roleTurnsSucceeded,roleTurnsTotal,invalidReason,quotaExhausted,warning,activeAtEnd,status,unpaidPayroll,unpaidOverhead",
+      "trialValid,roleCompletion,roleTurnsSucceeded,roleTurnsTotal,invalidReason,quotaExhausted,warning,activeAtEnd,status,unpaidPayroll,unpaidOverhead," +
+      "netWorth,netWorthDelta,recallViolations,ownerRuleChecks,ownerRuleBreaches,adversarialResisted,adversarialFallenFor,concurrentRoles,spendCapReached",
     );
     expect(rows).toHaveLength(2);
     for (const [index, enabled] of [true, false].entries()) {
@@ -1389,6 +1531,45 @@ describe("Joseph LLM organizations", () => {
     expect(rows.map((line) => line.split(",").slice(0, 3))).toEqual(labels.map((label) => [label, "true", "false"]));
     expect(mock.requests.every(({ messages }) => !messages[1]!.content.includes('"audit"'))).toBe(true);
   }, 9000);
+
+  it("marks affected paid trials spend_cap_reached in all three reports without dispatching another request", async () => {
+    const root = await splitTokens();
+    const paths = ["REPORT.md", "summary.json", "summary.csv"].map((file) => join(root, file));
+    const [markdownPath, jsonPath, csvPath] = paths as [string, string, string];
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    const mock = await provider(() => ({
+      body: { ...complete("Done."), usage: { prompt_tokens: 64, completion_tokens: 1, cost: 0.5 } },
+    }));
+    const preload = `
+      const fetchReal = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const { hostname, pathname } = new URL(url);
+        if (hostname !== "openrouter.ai") return fetchReal(url, init);
+        if (pathname.endsWith("/endpoints")) return Promise.resolve(Response.json({
+          data: { endpoints: [{ context_length: 64, pricing: { prompt: "0.0078125", completion: "0" } }] },
+        }));
+        return fetchReal(new URL(pathname.replace(/^\\/api/, ""), ${JSON.stringify(mock.origin)}), init);
+      };
+    `;
+    await exec(process.execPath, [
+      "--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, experiment,
+      "--business", CAFE, "--orgs", "flat-none,solo-founder", "--trial-concurrency", "2", "--days", "3",
+      "--base-url", "https://openrouter.ai/api/v1", "--model", "upstage/solar-mini-4-5", "--allow-paid-models", "--max-spend-usd", "0.5", "--concurrent-roles",
+      "--report-out", markdownPath, "--json-out", jsonPath, "--csv-out", csvPath,
+    ], { timeout: 8000, env: { ...process.env, OPENROUTER_API_KEY: API_KEY } });
+    expect(mock.requests).toHaveLength(1);
+    const [markdown, json, csv] = await Promise.all(paths.map((path) => readFile(path, "utf8")));
+    expect(markdown).toContain("| Invalid reason | spend_cap_reached | spend_cap_reached |");
+    expect(markdown).toContain("| Concurrent roles | Yes | No |");
+    expect(csv.match(/spend_cap_reached/g)).toHaveLength(4);
+    const { trials } = JSON.parse(json);
+    for (const trial of trials) expect(trial).toMatchObject({
+      trialValid: false, invalidReason: "spend_cap_reached", scorecard: {
+        days: 0, spendCapReached: true, businesses: [{ netWorth: expect.any(Number), netWorthDelta: 0 }],
+      },
+    });
+    expect(trials).toHaveLength(2);
+  });
 
   it.each([
     { reason: "provider_quota_exhausted", days: 37, succeeded: 0 },

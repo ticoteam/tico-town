@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS, OPENROUTER_URL, OpenRouterClient, isOpenRouterUrl } from "./openrouter.js";
+import { DEFAULT_MAX_SPEND_USD, DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS, OPENROUTER_URL, OpenRouterClient, OpenRouterSpendBudget, isOpenRouterUrl } from "./openrouter.js";
 import { httpUrl, redactOrgData } from "./wire.js";
 
 export const csv = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
@@ -27,8 +27,14 @@ export const enforcementFlags = {
   "no-enforce-rules": { type: "boolean", default: false },
 } as const;
 
+export const concurrencyFlags = {
+  "concurrent-roles": { type: "boolean", default: false },
+} as const;
+
 export const providerFlags = {
   model: { type: "string" },
+  "allow-paid-models": { type: "boolean", default: false },
+  "max-spend-usd": { type: "string", default: String(DEFAULT_MAX_SPEND_USD) },
   "base-url": { type: "string", default: process.env.LLM_BASE_URL },
   "fallback-models": { type: "string" },
   "api-key-env": { type: "string" },
@@ -50,13 +56,21 @@ export function providerFromFlags(values: ProviderValues, secrets: string[]) {
   for (const secret of new Set([apiKey, process.env.OPENROUTER_API_KEY?.trim()])) if (secret) secrets.push(secret);
   const allowInsecureHttp = values["allow-insecure-http"] || process.env.TICO_TOWN_ALLOW_INSECURE_HTTP === "1";
   const model = values.model ?? FREE_OPENROUTER_MODELS[0];
+  const allowPaidModels = values["allow-paid-models"] === true || process.env.TICO_TOWN_ALLOW_PAID_MODELS === "1";
+  const amount = values["max-spend-usd"] ?? String(DEFAULT_MAX_SPEND_USD);
+  const maxSpendUsd = Number(amount);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(amount) || !(maxSpendUsd >= 1e-12 && maxSpendUsd <= 100)) {
+    throw new Error("--max-spend-usd must be a positive dollar amount up to $100.");
+  }
+  const spendBudget = allowPaidModels && isOpenRouterUrl(providerUrl) ? new OpenRouterSpendBudget(maxSpendUsd) : undefined;
   const options = {
+    allowPaidModels, spendBudget,
     apiKey, allowInsecureHttp, baseUrl: values["base-url"], model, referer: values.referer,
     fallbackModels: values["fallback-models"] === undefined ? undefined : csv(values["fallback-models"]),
     maxTokens: integerOption("max-tokens", values["max-tokens"] ?? "1800", 1, 8192),
     timeoutMs: integerOption("request-timeout-ms", values["request-timeout-ms"] ?? String(DEFAULT_REQUEST_TIMEOUT_MS), 1, 120_000),
   };
-  return { createClient: () => new OpenRouterClient(options), model, allowInsecureHttp };
+  return { createClient: () => new OpenRouterClient(options), model, allowInsecureHttp, allowPaidModels, maxSpendUsd };
 }
 
 export function appendRunEvent(path: string, event: Record<string, unknown>, secrets: readonly string[], durable: boolean): void {
