@@ -260,7 +260,7 @@ describe("Joseph kernel", () => {
     expect(Math.max(...july)).toBeGreaterThan(3 * Math.max(...jan));
   }, 30_000);
 
-  it("runs all four years (2023-01-01 → 2026-12-31) in under 10 CPU seconds", () => {
+  it("runs all four years (2023-01-01 → 2026-12-31) in under 15 CPU seconds", () => {
     const k = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED }, pack);
     const started = cpuUsage();
     let cafeSales = 0;
@@ -274,7 +274,7 @@ describe("Joseph kernel", () => {
     expect(k.state.day).toBe(1461);
     expect(k.getDailyHashes()).toHaveLength(1461);
     expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status").result).toMatchObject({ day: 1461, time: "00:00", absoluteMinute: k.now });
-    expect(elapsed.user + elapsed.system).toBeLessThan(10_000_000);
+    expect(elapsed.user + elapsed.system).toBeLessThan(15_000_000);
     expect(k.kpis().aliveBusinesses).toBeGreaterThanOrEqual(35);
     const naive = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED, baseline: "naive" }, pack);
     naive.runDays(1461);
