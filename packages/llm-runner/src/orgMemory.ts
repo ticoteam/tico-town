@@ -44,6 +44,13 @@ export class OrgMemory {
     this.days.set(day, notes);
   }
 
+  clearRoles(roles: readonly OrgRole[]): void {
+    for (const [day, notes] of this.days) {
+      for (const role of roles) delete notes[role];
+      if (!Object.keys(notes).length) this.days.delete(day);
+    }
+  }
+
   prompt(day: number): string {
     this.trim(day);
     return [...this.days].sort(([a], [b]) => b - a).map(([when, notes]) =>

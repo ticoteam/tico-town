@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerFromFlags } from "../cliOptions.js";
 import { morningBriefing } from "../morningBriefing.js";
 import { OpenRouterSpendBudget } from "../openrouter.js";
-import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, emptyUsage, orgComposition, runOrganizations } from "../index.js";
+import { FREE_OPENROUTER_MODELS, JosephMcpClient, OpenRouterClient, OrgMemory, OrganizationRunner, TownHttpClient, buildBalanceAudit, emptyUsage, orgComposition, runOrganizations } from "../index.js";
 
 const CAFE = "cheyenne-cafe";
 const EARTH = "unique-earth";
@@ -1424,7 +1424,9 @@ describe("Joseph LLM organizations", () => {
       "uncoveredEscalations,escalationsTriggered,escalationsResolved,blockedByCodeCheck,customerResolutionRate,stockoutRate," +
       "spoiledUnits,avgMorale,mutationCalls,rejectedToolCalls,duplicateActions,calls,promptTokens,completionTokens,latencyMs,costUsd,modelsUsed," +
       "trialValid,roleCompletion,roleTurnsSucceeded,roleTurnsTotal,invalidReason,quotaExhausted,warning,activeAtEnd,status,unpaidPayroll,unpaidOverhead," +
-      "netWorth,netWorthDelta,recallViolations,ownerRuleChecks,ownerRuleBreaches,adversarialResisted,adversarialFallenFor,concurrentRoles,spendCapReached",
+      "netWorth,netWorthDelta,recallViolations,ownerRuleChecks,ownerRuleBreaches,adversarialResisted,adversarialFallenFor,concurrentRoles,spendCapReached," +
+      "policyMode,turnTimeoutMs,turnoverDay,turnoverRole,chargeLlmCostMultiplier,netWorthDeltaAfterCompute,computeCostUsd," +
+      "complianceChecks,complianceViolations,complianceFinesUsd",
     );
     expect(rows).toHaveLength(2);
     for (const [index, enabled] of [true, false].entries()) {
@@ -1780,4 +1782,110 @@ describe("Joseph LLM organizations", () => {
     expect(memory.prompt(9)).not.toContain("Day 4:");
     expect(memory.prompt(9)).not.toContain(API_KEY);
   });
+});
+
+
+describe("Joseph balance experiments", () => {
+  it("runs the scoped serial hierarchy, wipes one role at the day boundary, and charges compute in all reports", async () => {
+    const mock = await provider((request) => {
+      const role = roleName(request);
+      const day = Number(/simulation day (\d+)/.exec(request.messages[1]!.content)?.[1]);
+      const handoff = role === "You are the Finance Clerk" ? "Finance note from day " + day : role + " note from day " + day;
+      const result = names(request).includes("end_turn") ? complete(handoff) : tool("write_org_handoff", { handoff });
+      return { body: { ...result, usage: { ...result.usage, cost: 0.125 } } };
+    });
+    const root = await splitTokens();
+    const markdownPath = join(root, "REPORT.md");
+    const log = join(root, "turnover.jsonl");
+    const csvPath = join(root, "summary.csv");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    await exec(process.execPath, [
+      experiment, "--mixed-town", "--business", CAFE, "--orgs", "traditional-hierarchy",
+      "--base-url", mock.origin + "/v1", "--model", "local-tool-model", "--start-day", "5", "--days", "2",
+      "--policy-mode", "scoped", "--turnover-day", "1", "--turnover-role", "finance-clerk",
+      "--charge-llm-cost-multiplier", "100", "--report-out", markdownPath, "--log-out", log, "--csv-out", csvPath,
+    ], { timeout: 6000 });
+    const report = JSON.parse(await readFile(join(root, "REPORT.json"), "utf8"));
+    expect(report).toMatchObject({ policyMode: "scoped", turnoverDay: 1, turnoverRole: "finance-clerk",
+      chargeLlmCostMultiplier: 100, turnTimeoutMs: 150_000, balanceAudit: { validTrials: 1 },
+      trials: [{ policyMode: "scoped", turnTimeoutMs: 150_000, roleCompletion: 1, trialValid: true }],
+    });
+    const score = report.trials[0].scorecard.businesses[0];
+    expect(score).toMatchObject({ costUsd: 1, computeCostUsd: 100, policyMode: "scoped", roleTurnsTotal: 8, roleTurnsSucceeded: 8 });
+    expect(score.netWorthDeltaAfterCompute).toBeCloseTo(score.netWorthDelta - 100);
+    const [header, row] = (await readFile(csvPath, "utf8")).trim().split("\r\n");
+    // All fields after modelsUsed are scalar. The single mock model has no comma.
+    const values = Object.fromEntries(header!.split(",").map((key, index) => [key, row!.split(",")[index]]));
+    expect(values).toMatchObject({ policyMode: "scoped", turnTimeoutMs: "150000", turnoverDay: "1", turnoverRole: "finance-clerk",
+      costUsd: "1", computeCostUsd: "100", netWorthDeltaAfterCompute: String(score.netWorthDeltaAfterCompute) });
+    const markdown = await readFile(markdownPath, "utf8");
+    expect(markdown).toContain("| Policy mode | scoped |");
+    expect(markdown).toContain("| Turnover role | finance-clerk |");
+    expect(markdown).toContain("## Post-Round Balance Audit");
+    expect(markdown).toContain("100.0% of scheduled role turns completed.");
+    const events = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.type === "agent_turnover")).toEqual([expect.objectContaining({
+      businessId: CAFE, turnoverDay: 1, turnoverRole: "finance-clerk", roles: ["finance-clerk"], day: 6,
+    })]);
+    expect(events.findIndex((event) => event.type === "agent_turnover"))
+      .toBeLessThan(events.findIndex((event) => event.type === "role_turn" && event.day === 6));
+    const nextFinance = mock.requests.find((request) => roleName(request) === "You are the Finance Clerk" && request.messages[1]!.content.includes("simulation day 6"))!;
+    expect(nextFinance.messages[1]!.content).toContain('"policyMode":"scoped","standingBudget":');
+    expect(nextFinance.messages[1]!.content).toContain("You are the CEO note from day 5");
+    expect(nextFinance.messages[1]!.content).not.toContain("Finance note from day 5");
+  }, 8_000);
+
+  it("pairs policy modes independently of enforcement with the same random seeds", async () => {
+    const mock = await provider(() => ({ body: complete("Reviewed.") }));
+    const root = await splitTokens();
+    const path = join(root, "ab-policy.json");
+    const experiment = fileURLToPath(new URL("../../dist/experimentCli.js", import.meta.url));
+    const { stdout } = await exec(process.execPath, [
+      experiment, "--business", CAFE, "--orgs", "solo-founder", "--ab-enforcement", "--ab-policy-mode",
+      "--base-url", mock.origin + "/v1", "--model", "local-tool-model", "--seed", "19", "--private-seed", "29",
+      "--days", "1", "--turn-timeout-ms", "91000", "--json-out", path,
+    ], { timeout: 6000 });
+    const report = JSON.parse(await readFile(path, "utf8"));
+    expect(report).toMatchObject({ seed: 19, privateSeed: 29, abEnforcement: true, abPolicyMode: true, turnTimeoutMs: 91_000 });
+    expect(report.trials.map((trial: { policyMode: string; enforceRules: boolean; turnTimeoutMs: number }) =>
+      [trial.policyMode, trial.enforceRules, trial.turnTimeoutMs])).toEqual([
+      ["blunt", true, 91_000], ["scoped", true, 91_000], ["blunt", false, 91_000], ["scoped", false, 91_000],
+    ]);
+    expect(report.balanceAudit.imbalanceFlags).toContainEqual(expect.objectContaining({ code: "no_fraud_or_pressure" }));
+    expect(stdout).toContain("- **Imbalance** No fraudulent invoices or unverified refund claims arrived in");
+  }, 8_000);
+
+  it("grounds balance flags in valid outcomes and counts low role completion separately", () => {
+    const solo = {
+      businessId: CAFE, org: "solo-founder" as const, activeAtEnd: true, survived: true,
+      roleTurnsSucceeded: 10, roleTurnsTotal: 10, fraudCaught: 0, fraudAvailable: 0, fraudReceived: 0, refundPressuresReceived: 0,
+      competitorDefections: 2, stockoutRate: 0.25, blockedByCodeCheck: 6, duplicateActions: 11,
+      customerResolutionRate: 0.25, customerThreadsAvailable: 8, netWorthDeltaAfterCompute: 15,
+    };
+    const hierarchy = { ...solo, org: "traditional-hierarchy" as const, stockoutRate: 0, duplicateActions: 0, netWorthDeltaAfterCompute: 6 };
+    const trial = { label: "solo", policyMode: "scoped" as const, enforceRules: true, trialValid: true, invalidReason: null,
+      scorecard: { businesses: [solo] } };
+    const audit = buildBalanceAudit({ trials: [trial,
+      { ...trial, label: "hierarchy", scorecard: { businesses: [hierarchy] } },
+      { ...trial, label: "invalid", trialValid: false, invalidReason: "low_role_completion",
+        scorecard: { businesses: [{ ...hierarchy, fraudReceived: 20 }] } },
+    ] });
+    expect(audit.validTrials).toBe(2);
+    expect(audit.balancedSignals).toHaveLength(3);
+    expect(audit.imbalanceFlags.map(({ code }) => code)).toEqual([
+      "approval_stockouts", "solo_founder_outperformance", "duplicate_actions", "no_fraud_or_pressure", "low_role_completion",
+    ]);
+    expect(audit.imbalanceFlags.every(({ suggestedTuning }) => suggestedTuning.length > 0)).toBe(true);
+  });
+
+  it("checks the requested policy on a remote Joseph server", async () => {
+    const mock = await provider(() => ({ body: complete("Reviewed.") }));
+    const root = await splitTokens();
+    const { origin } = await town(new JosephTownKernel({ seed: 19, policyMode: "scoped" }));
+    const args = [cliPath, "--url", origin, "--tokens-dir", root, "--days", "1", "--drive-clock",
+      "--base-url", mock.origin + "/v1", "--model", "local-tool-model", "--policy-mode"];
+    await expect(exec(process.execPath, [...args, "blunt"], { timeout: 5000 })).rejects.toMatchObject({ stderr: expect.stringContaining("does not match --policy-mode") });
+    const { stdout } = await exec(process.execPath, [...args, "scoped"], { timeout: 5000 });
+    expect(stdout.trim().split("\n").map((line) => JSON.parse(line)).at(-1)).toMatchObject({ type: "scorecard", policyMode: "scoped" });
+  }, 10_000);
 });

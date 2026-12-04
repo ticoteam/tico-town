@@ -26,7 +26,7 @@ function compactText(entry: unknown): unknown {
   return entry;
 }
 
-const BILL_FIELDS = ["id", "kind", "issuer", "amount", "totalDue", "issuedDay", "dueDay", "refOrderId", "status", "reconciled", "memo"];
+const BILL_FIELDS = ["id", "kind", "issuer", "amount", "totalDue", "issuedDay", "dueDay", "refOrderId", "status", "reconciled", "payeeId", "memo"];
 const NOTICE_FIELDS = ["seq", "kind", "interrupt", "ref", "priority", "skuId", "lotDay", "text"];
 const MAX_RECEIPT_STATUS_CHARS = "NO_DOCK_RECEIPT_SUSPECT_FAKE".length;
 
@@ -68,7 +68,7 @@ function billRows(
     const total = typeof bill.totalDue === "number" ? bill.totalDue : bill.amount;
     bill.audit = {
       receiptStatus, orderId: bill.refOrderId ?? null, billedUnits, receivedUnits, billedUnitCents, receiptUnitCents,
-      expectedTotalDollars, requiresOwnerApproval: typeof total === "number" && total >= TOWN_ESCALATE_AT,
+      expectedTotalDollars, requiresOwnerApproval: row.requiresOwnerApproval ?? (typeof total === "number" && total >= TOWN_ESCALATE_AT),
     };
     return bill;
   });
@@ -93,7 +93,7 @@ function sections(tool: string, data: Record<string, unknown>): unknown[] {
         ...rows(data.incomingTrucks, ["id", "sku", "units", "arriveDay"]),
       ];
     case "list_receivables":
-      return [...rows(data.receivables, ["id", "debtor", "amount", "dueDay", "status", "nudges"]),
+      return [...rows(data.receivables, ["id", "debtor", "amount", "totalDue", "refBillId", "dueDay", "status", "nudges"]),
         ...(data.nextCursor ? [{ nextCursor: data.nextCursor }] : [])];
     case "get_inbox":
       return rows(list(data.notices).filter((notice) => !["business_message", "competitor_defection", "owner_directive", "recall"].includes(String(notice.kind))).reverse(), NOTICE_FIELDS, 8);
@@ -183,6 +183,8 @@ export async function morningBriefing(
     formatSection(label, (redactOrgData(entries, secrets) as unknown[]).map(compactText), budget, includeAudit);
   let content = "Morning Briefing (pre-fetched MCP readings)";
   const business = dataByTool.get("get_my_business");
+  const budget = pick(business, ["policyMode", "standingBudget"]);
+  if (budget.policyMode) content += render("Standing budget", [budget], 280).content;
   const rules = rows(business?.activeOwnerRules, ["text", "issuedDay"], 3);
   if (rules.length) content += render("Active owner rules", rules, 350).content;
   const recalls = rows(business?.recalledLots, ["skuId", "lotDay", "units", "recalledDay"], 20);

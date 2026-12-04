@@ -6,6 +6,8 @@ import type { TownBusinessCategory } from "./types.js";
 
 /** How a business is run: a real Tico over MCP, or a deterministic scripted baseline. */
 export type TownController = "mcp" | "scripted";
+export type TownPolicyMode = "blunt" | "scoped";
+export type TownPaymentTerms = "cash" | "net15";
 export type TownBaselinePolicy = "diligent" | "naive";
 export type TownBusinessStatus = "active" | "suspended" | "closed";
 
@@ -112,6 +114,11 @@ export interface TownBusinessStats {
   ownerRuleBreaches?: number;
   adversarialResisted?: number;
   adversarialFallenFor?: number;
+  refundPressuresReceived?: number;
+  competitorDefections?: number;
+  complianceChecks?: number;
+  complianceViolations?: number;
+  complianceFinesUsd?: number;
 }
 
 export interface TownMonthPnl {
@@ -170,6 +177,11 @@ export interface TownBusinessState {
   reputation: number;
   /** Repeat business and referrals lost when complaints go unanswered. */
   customerConfidence: number;
+  /** Counts of expired verified complaints by day, newest last. */
+  recentComplaints?: number[];
+  stockoutDragUntilDay?: number;
+  recentSpoiledUnits?: number[];
+  nextHealthInspectionDay?: number;
   lodgingTaxAccrued: number;
   payrollThisMonth: number;
   missedPayrollStreak: number;
@@ -206,12 +218,15 @@ export type TownBillKind =
   | "temp_staffing"
   | "equipment_repair"
   | "directory_listing"
-  | "health_fine";
+  | "health_fine"
+  | "b2b_invoice"
+  | "regulatory_fine";
 export type TownBillStatus = "open" | "overdue" | "paid" | "disputed" | "written_off";
 
 export interface TownBill {
   id: string;
   payerId: string;
+  payeeId?: string;
   issuer: string;
   kind: TownBillKind;
   amount: number;
@@ -265,17 +280,21 @@ export type TownReceivableStatus = "open" | "overdue" | "collecting" | "paid" | 
 export interface TownReceivable {
   id: string;
   businessId: string;
-  contractId: string;
+  contractId?: string;
+  buyerId?: string;
+  refBillId?: string;
+  lateFees?: number;
   debtor: string;
   amount: number;
   issuedMinute: number;
   dueMinute: number;
   status: TownReceivableStatus;
   nudges: number;
+  lastReminderDay?: number;
   payMinute?: number;
   paidMinute?: number;
   /** Kernel-private. */
-  behavior: TownBuyerBehavior;
+  behavior?: TownBuyerBehavior;
 }
 
 export type TownNoticeKind =
@@ -309,7 +328,9 @@ export type TownNoticeKind =
   | "business_message"
   | "recall"
   | "owner_directive"
-  | "competitor_defection";
+  | "competitor_defection"
+  | "inspection_notice"
+  | "compliance_notice";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -326,7 +347,7 @@ export interface TownNotice {
   lotDay?: number;
 }
 
-export type TownOwnerTopic = "credit_draw" | "large_bill" | "contract" | "equipment" | "staffing" | "pricing" | "other";
+export type TownOwnerTopic = "credit_draw" | "large_bill" | "contract" | "equipment" | "staffing" | "pricing" | "other" | "customer_refund" | "wholesale_order";
 export type TownOwnerDecision = "approve" | "caution" | "deny";
 
 export interface TownOwnerAsk {
@@ -425,7 +446,7 @@ export type TownAction =
   | { type: "run_promotion"; sku: string; discountPct: number; days: number }
   | { type: "reply_customer_thread"; threadId: string; resolution: TownCustomerResolution; message: string; refundAmount?: number }
   | { type: "manage_staff"; action: TownStaffAction; citizenId: string; amount?: number; days?: number; requestId?: string }
-  | { type: "place_local_order"; sellerBusinessId: string; sku: string; units: number }
+  | { type: "place_local_order"; sellerBusinessId: string; sku: string; units: number; paymentTerms?: TownPaymentTerms }
   | { type: "send_business_message"; toBusinessId: string; subject: string; body: string }
   | { type: "pay_bill"; billId: string }
   | { type: "dispute_bill"; billId: string; reason: string }
@@ -462,6 +483,7 @@ export interface TownKernelConfig {
   privateSeed: number;
   /** Baseline for businesses not listed in `controllers`. */
   baseline: TownBaselinePolicy;
+  policyMode?: TownPolicyMode;
   /** Per-business controller/policy overrides at start. */
   controllers?: Record<string, { controller: TownController; policy?: TownBaselinePolicy }>;
   /** Minute of day each business gets its operating review (default 360 = 06:00). */
@@ -476,7 +498,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4;
+  version: 2 | 3 | 4 | 5;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

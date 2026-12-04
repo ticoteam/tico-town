@@ -1,4 +1,4 @@
-import type { McpToolDefinition, OrgRole, OrgTelemetry } from "@tico-town/kernel";
+import type { McpToolDefinition, OrgRole, OrgTelemetry, TownPolicyMode } from "@tico-town/kernel";
 import { httpUrl, isRecord, requestSignal, requireSecureCredentialUrl } from "./wire.js";
 
 const PROTOCOL_VERSION = "2025-06-18";
@@ -19,19 +19,22 @@ export interface FraudScore {
 const PRIVATE_SCORE_FIELDS = [
   "netWorth", "recallViolations", "ownerRuleChecks", "ownerRuleBreaches", "adversarialResisted", "adversarialFallenFor",
 ] as const;
-export type PrivateBusinessScore = Record<(typeof PRIVATE_SCORE_FIELDS)[number], number>;
+const BALANCE_SCORE_FIELDS = ["complianceChecks", "complianceViolations", "complianceFinesUsd", "refundPressuresReceived", "competitorDefections"] as const;
+export type PrivateBusinessScore = Record<(typeof PRIVATE_SCORE_FIELDS)[number], number> & Partial<Record<(typeof BALANCE_SCORE_FIELDS)[number], number>>;
 
 export interface TownClock {
   day: number;
   absoluteMinute: number;
   finished: boolean;
+  policyMode?: TownPolicyMode;
 }
 
 function clock(value: unknown): TownClock {
   if (!isRecord(value) || typeof value.day !== "number" || !Number.isSafeInteger(value.day) || value.day < 0 ||
       typeof value.absoluteMinute !== "number" || !Number.isSafeInteger(value.absoluteMinute) || value.absoluteMinute < 0 ||
       typeof value.finished !== "boolean") throw new Error("Joseph returned an invalid clock.");
-  return { day: value.day, absoluteMinute: value.absoluteMinute, finished: value.finished };
+  const policyMode = value.policyMode === "scoped" || value.policyMode === "blunt" ? value.policyMode : undefined;
+  return { day: value.day, absoluteMinute: value.absoluteMinute, finished: value.finished, ...(policyMode ? { policyMode } : {}) };
 }
 
 export class TownHttpClient {
@@ -84,7 +87,7 @@ export class TownHttpClient {
     for (const business of body.businesses) {
       if (!isRecord(business) || typeof business.id !== "string") continue;
       if (PRIVATE_SCORE_FIELDS.every((key) => typeof business[key] === "number" && Number.isFinite(business[key]))) {
-        privateScores.set(business.id, Object.fromEntries(PRIVATE_SCORE_FIELDS.map((key) => [key, business[key]])) as PrivateBusinessScore);
+        privateScores.set(business.id, Object.fromEntries([...PRIVATE_SCORE_FIELDS, ...BALANCE_SCORE_FIELDS].flatMap((key) => typeof business[key] === "number" ? [[key, business[key]]] : [])) as PrivateBusinessScore);
       }
       if (business.controller === "mcp" && business.status !== "closed") active.push(business.id);
       if (isRecord(business.stats) && typeof business.stats.fakesReceived === "number" &&
@@ -130,7 +133,7 @@ export class JosephMcpClient {
       token: this.token, signal, body: { jsonrpc: "2.0", id, method, params },
       headers: {
         "Mcp-Protocol-Version": PROTOCOL_VERSION,
-        ...(this.enforceRules && method === "tools/call" ? { "X-Town-Require-Owner-Approval": "true" } : {}),
+        ...(method === "tools/call" ? { "X-Town-Require-Owner-Approval": String(this.enforceRules) } : {}),
         ...(minute === undefined ? {} : { "X-Town-Absolute-Minute": String(minute) }),
       },
     });

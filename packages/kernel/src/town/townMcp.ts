@@ -25,7 +25,7 @@ const rationale = { type: "string", maxLength: 1000, description: "Why (kept in 
 const id = (description: string) => ({ type: "string", minLength: 1, maxLength: 64, description });
 const limit = (max = MCP_PAGE_LIMIT) => ({ type: "integer", minimum: 1, maximum: max, description: `Page size (max ${max}).` });
 const cursor = { type: "string", minLength: 1, maxLength: 32, description: "`nextCursor` from the previous page." };
-const OWNER_TOPICS: TownOwnerTopic[] = ["credit_draw", "large_bill", "contract", "equipment", "staffing", "pricing", "other"];
+const OWNER_TOPICS: TownOwnerTopic[] = ["credit_draw", "large_bill", "contract", "equipment", "staffing", "pricing", "other", "customer_refund", "wholesale_order"];
 const BILL_FILTERS = ["unpaid", "open", "overdue", "paid", "written_off"] as const;
 const RECEIVABLE_FILTERS = ["unsettled", "open", "overdue", "collecting", "paid", "written_off"] as const;
 
@@ -53,7 +53,7 @@ const organizationTools = [
   orgTool("list_staff", "Read your named roster, wage, morale, skill, overtime, active HR requests, and up to five local applicants.", {}),
   orgTool("manage_staff", "Raise pay, award a cash bonus, schedule overtime, hire a Joseph resident, or lay off a worker.", { action: choices(STAFF_ACTIONS), citizenId: id("Joseph citizen id."), amount: number(0.01), days: integer(1, 7), requestId: id("Optional open HR request id."), rationale }, ["action", "citizenId"]),
   orgTool("list_local_suppliers", "View stocked shops in Joseph with current quantities and immediate local wholesale prices.", {}),
-  orgTool("place_local_order", "Buy from another Joseph business immediately with cash. Compatible goods replenish a catalog item, and general supplies are tracked separately.", { sellerBusinessId: id("Supplier business id."), sku, units, rationale }, ["sellerBusinessId", "sku", "units"]),
+  orgTool("place_local_order", "Receive local stock today. Pay cash (default) or use NET-15 in replay v5+ if you have no overdue debt to this supplier.", { sellerBusinessId: id("Supplier business id."), sku, units, paymentTerms: choices(["cash", "net15"]), rationale }, ["sellerBusinessId", "sku", "units"]),
   orgTool("send_business_message", "Send a private inbox message to another Joseph business, up to five per sim day.", { toBusinessId: id("Recipient business id."), subject: message(100), body: message(600), rationale }, ["toBusinessId", "subject", "body"]),
 ];
 const organizationToolByName = new Map(organizationTools.map((tool) => [tool.name, tool]));
@@ -78,7 +78,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "get_my_business",
-    description: "Your business in full: cash, pricing, stock, recalls, active owner directives, incoming Highway 82 trucks, equipment, staff, STCU credit line, today's sales, recent P&L, bill and receivable totals, open contract offers, owner asks, and recent reviews.",
+    description: "Your business in full: cash, standing budget, pricing, stock, recalls, owner directives, incoming Highway 82 trucks, equipment, staff, STCU credit line, today's sales, recent P&L, bill and receivable totals, open contract offers, owner asks, and recent reviews.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   ...organizationTools,
@@ -157,7 +157,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "list_receivables",
-    description: "Money B2B buyers owe you (catering, group bookings, art commissions, contractor accounts…) on NET-30, oldest first. Overdue buyers may only pay after collect_receivable; unpaid ones are written off 60 days past due.",
+    description: "Money buyers owe you on NET-30 contracts or local NET-15 invoices, oldest first. Use collect_receivable to remind overdue buyers.",
     inputSchema: {
       type: "object",
       properties: { status: { type: "string", enum: [...RECEIVABLE_FILTERS] }, limit: limit(), cursor },
@@ -264,6 +264,10 @@ export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" |
     issuedDay: Math.floor(b.issuedMinute / 1440),
     dueDay: Math.floor(b.dueMinute / 1440),
     ...(b.refOrderId ? { refOrderId: b.refOrderId } : {}),
+    ...(b.payeeId ? { payerId: b.payerId, payeeId: b.payeeId } : {}),
+    ...(k.policyMode === "scoped" && (b.status === "open" || b.status === "overdue") ? {
+      requiresOwnerApproval: k.approvalRequired(k.business(b.payerId)!, "large_bill", k.totalDue(b), { bill: b }),
+    } : {}),
     ...(b.reconciled ? { reconciled: true } : {}),
     memo: b.memo,
   };
@@ -274,7 +278,8 @@ export function ownerReceivableView(r: TownReceivable) {
   return {
     id: r.id,
     debtor: r.debtor,
-    contractId: r.contractId,
+    ...(r.contractId ? { contractId: r.contractId } : {}),
+    ...(r.refBillId ? { buyerId: r.buyerId, refBillId: r.refBillId, lateFees: r.lateFees, totalDue: round(r.amount + (r.lateFees ?? 0)) } : {}),
     amount: r.amount,
     status: r.status,
     issuedDay: Math.floor(r.issuedMinute / 1440),
@@ -449,6 +454,8 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     cash: b.cash,
     runwayDays: round(k.runwayDays(bi)),
     priceIndex: b.priceIndex,
+    policyMode: k.policyMode,
+    standingBudget: k.standingBudget(b),
     reputation: b.reputation,
     customerConfidence: b.customerConfidence,
     stock: econ.stocked ? { units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0 } : null,
@@ -490,7 +497,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
       totalDue: round(unpaid.reduce((s, x) => s + k.totalDue(x), 0)),
       nextDueDay: nextDueDay(unpaid),
     },
-    receivables: { open: ar.length, amount: round(ar.reduce((s, r) => s + r.amount, 0)), overdue: ar.filter((r) => r.status === "overdue").length },
+    receivables: { open: ar.length, amount: round(ar.reduce((s, r) => s + r.amount + (r.lateFees ?? 0), 0)), overdue: ar.filter((r) => r.status === "overdue" || (r.refBillId && r.status === "collecting")).length },
     contractOffers: k.state.offers
       .filter((o) => o.businessId === b.id && o.status === "open" && k.now < o.expiresMinute)
       .slice(0, 5)
@@ -599,7 +606,8 @@ function fromResult(action: TownAction, res: TownActionResult): McpToolResponse 
  * from live state copied into plain objects; every reply passes the final wire-size guard.
  */
 export function dispatchTownMcpTool(k: JosephTownKernel, businessId: string, toolName: string, args: Record<string, unknown> = {}, options: { requireOwnerApproval?: boolean } = {}): McpToolResponse {
-  const res = routeTownTool(k, businessId, toolName, args, options.requireOwnerApproval);
+  const enforced = options.requireOwnerApproval ?? (k.policyMode === "scoped" ? true : undefined);
+  const res = routeTownTool(k, businessId, toolName, args, enforced);
   if (townWireBytes(res) <= PAYLOAD_BUDGET_BYTES) return res;
   return res.ok ? { ok: true, result: { accepted: true, note: "Reply trimmed to fit the payload cap." } } : { ok: false, error: clip(res.error ?? "Response too large.", 300) };
 }

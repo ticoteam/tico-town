@@ -1,3 +1,4 @@
+import { ORG_ROLES, type OrgRole, type TownPolicyMode } from "@tico-town/kernel";
 import { appendFileSync } from "node:fs";
 import { DEFAULT_MAX_SPEND_USD, DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS, OPENROUTER_URL, OpenRouterClient, OpenRouterSpendBudget, isOpenRouterUrl } from "./openrouter.js";
 import { httpUrl, redactOrgData } from "./wire.js";
@@ -10,6 +11,29 @@ export function integerOption(flag: string, value: string, min: number, max: num
     throw new Error(`--${flag} must be an integer from ${min} to ${max}.`);
   }
   return n;
+}
+
+export const balanceFlags = {
+  "policy-mode": { type: "string" },
+  "turnover-day": { type: "string" },
+  "turnover-role": { type: "string" },
+  "charge-llm-cost-multiplier": { type: "string", default: "1" },
+} as const;
+
+export function balanceOptions(values: Partial<Record<keyof typeof balanceFlags, string>>, days: number) {
+  const policyMode: TownPolicyMode | undefined = values["policy-mode"] as TownPolicyMode | undefined;
+  if (policyMode !== undefined && policyMode !== "blunt" && policyMode !== "scoped") throw new Error("--policy-mode must be blunt or scoped.");
+  const day = values["turnover-day"];
+  const role = values["turnover-role"] ?? "all";
+  if (day === undefined && values["turnover-role"] !== undefined) throw new Error("--turnover-role requires --turnover-day.");
+  if (role !== "all" && !ORG_ROLES.some((known) => known === role)) throw new Error("--turnover-role must name an organization role or all.");
+  const turnover = day === undefined ? undefined : { day: integerOption("turnover-day", day, 1, days - 1), role: role as OrgRole | "all" };
+  const raw = values["charge-llm-cost-multiplier"] ?? "1";
+  const chargeLlmCostMultiplier = Number(raw);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw) || !Number.isFinite(chargeLlmCostMultiplier) || chargeLlmCostMultiplier > Number.MAX_SAFE_INTEGER) {
+    throw new Error("--charge-llm-cost-multiplier must be a nonnegative finite multiplier.");
+  }
+  return { policyMode, turnover, chargeLlmCostMultiplier };
 }
 
 export const briefingFlags = {

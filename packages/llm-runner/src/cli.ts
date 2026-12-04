@@ -2,9 +2,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { redactOrgText } from "@tico-town/kernel";
+import { JOSEPH_FOUR_YEAR_DAYS, redactOrgText } from "@tico-town/kernel";
 import { JosephMcpClient, TownHttpClient } from "./mcpClient.js";
-import { appendRunEvent, briefingFlags, concurrencyFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
+import { appendRunEvent, balanceFlags, balanceOptions, briefingFlags, concurrencyFlags, csv, enforcementFlags, integerOption as number, providerFlags, providerFromFlags, structuredFactsFlags } from "./cliOptions.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, FREE_OPENROUTER_MODELS } from "./openrouter.js";
 import { OrgMemory } from "./orgMemory.js";
 import { ORG_PRESETS, parseOrgPreset, type OrgPreset } from "./orgPresets.js";
@@ -27,6 +27,7 @@ const flags = {
   ...briefingFlags,
   ...structuredFactsFlags,
   ...enforcementFlags,
+  ...balanceFlags,
   "checkpoint-every": { type: "string" },
   days: { type: "string", default: "7" },
   concurrency: { type: "string", default: "3" },
@@ -59,6 +60,10 @@ const help = `Usage: pnpm llm-run --tokens-dir ./split [options]
   --no-briefing                      Skip pre-fetched morning reads
   --no-structured-facts              Omit structured invoice audits (included by default)
   --no-enforce-rules                 Keep prompt rules and disable the MCP owner approval check
+  --policy-mode <blunt|scoped>       Require the remote server to use this standing budget policy
+  --turnover-day <n>                 Replace roles at this day offset from run start
+  --turnover-role <role|all>         Roles to replace (default all)
+  --charge-llm-cost-multiplier <n>   Scale compute costs in net worth reporting (default 1)
   --checkpoint-every <days>         Write daily progress and periodic scorecards
   --log-out <path>                   Append private JSONL run events and the final scorecard
   --memory-dir <path>                Save rolling business memory between processes
@@ -116,7 +121,8 @@ async function main(): Promise<void> {
   const turnTimeoutMs = number("turn-timeout-ms", values["turn-timeout-ms"], 5001, 600_000);
   const maxRounds = number("max-rounds", values["max-rounds"], 1, 12);
   const concurrency = number("concurrency", values.concurrency, 1, 39);
-  const days = number("days", values.days, 1, 1430);
+  const days = number("days", values.days, 1, JOSEPH_FOUR_YEAR_DAYS);
+  const { policyMode, turnover, chargeLlmCostMultiplier } = balanceOptions(values, days);
   const clockWaitMs = number("clock-wait-ms", values["clock-wait-ms"], 500, 600_000);
   const defaultOrg = parseOrgPreset(values.org);
   const ticoDir = join(root, "tico");
@@ -133,7 +139,7 @@ async function main(): Promise<void> {
   if (new Set(tokens).size !== tokens.length || (statsToken && tokens.includes(statsToken))) throw new Error("Use a distinct token for every business and for the clock.");
   const log = values["log-out"] && resolve(invocationDir, values["log-out"]);
   const checkpointEvery = values["checkpoint-every"] === undefined
-    ? undefined : number("checkpoint-every", values["checkpoint-every"], 1, 1430);
+    ? undefined : number("checkpoint-every", values["checkpoint-every"], 1, JOSEPH_FOUR_YEAR_DAYS);
   const memoryDir = values["memory-dir"] && resolve(invocationDir, values["memory-dir"]);
   const emit = (event: Record<string, unknown>) => {
     if (log) appendRunEvent(log, event, secrets, checkpointEvery !== undefined);
@@ -144,11 +150,11 @@ async function main(): Promise<void> {
   const organizations = await mapLimited(ids, concurrency, async (id) => OrganizationRunner.create({
     businessId: id, preset: overrides.get(id) ?? defaultOrg,
     mcp: new JosephMcpClient(town, tokens[ids.indexOf(id)]!, { enforceRules }), llm, maxRounds, turnTimeoutMs, secrets, emit, briefing: values.briefing && !values["no-briefing"],
-    structuredFacts, concurrentRoles: values["concurrent-roles"], memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
+    structuredFacts, chargeLlmCostMultiplier, concurrentRoles: values["concurrent-roles"], memory: await OrgMemory.open(id, secrets, memoryDir || undefined),
   }));
-  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days, structuredFacts, concurrentRoles: values["concurrent-roles"], allowPaidModels, maxSpendUsd });
+  emit({ type: "run_start", organizations: organizations.map(({ businessId, composition, enforceRules }) => ({ businessId, composition, enforceRules })), days, policyMode: organizations[0]?.policyMode, turnoverDay: turnover?.day ?? null, turnoverRole: turnover?.role ?? null, chargeLlmCostMultiplier, structuredFacts, concurrentRoles: values["concurrent-roles"], allowPaidModels, maxSpendUsd });
   emit(await runOrganizations({
-    town, organizations, adminToken, statsToken, days, concurrency, turnTimeoutMs, clockWaitMs, checkpointEvery,
+    town, organizations, adminToken, statsToken, days, concurrency, turnTimeoutMs, clockWaitMs, checkpointEvery, policyMode, turnover,
     ...(checkpointEvery === undefined ? {} : { emit }),
   }));
 }
