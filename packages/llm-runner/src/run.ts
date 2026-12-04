@@ -1,3 +1,4 @@
+import type { OrgRole, TownPolicyMode } from "@tico-town/kernel";
 import { setTimeout as delay } from "node:timers/promises";
 import { TownHttpClient, type TownClock } from "./mcpClient.js";
 import { ACK_BUDGET_MS, type OrganizationRunner } from "./orgRuntime.js";
@@ -32,6 +33,8 @@ interface RunOptions {
   clockWaitMs?: number;
   statsToken?: string;
   checkpointEvery?: number;
+  policyMode?: TownPolicyMode;
+  turnover?: { day: number; role: OrgRole | "all" };
   emit?: (event: Record<string, unknown>) => void;
 }
 
@@ -53,7 +56,16 @@ async function waitForClock(town: TownHttpClient, previous: TownClock, timeoutMs
 export async function runOrganizations(options: RunOptions) {
   const { town, organizations, adminToken, days, concurrency, turnTimeoutMs } = options;
   let state = await town.health();
+  const policyMode = state.policyMode ?? "blunt";
+  if (options.policyMode && options.policyMode !== policyMode) {
+    throw new Error("The Joseph server policy mode does not match --policy-mode. Start the server with the requested policy mode.");
+  }
   const firstDay = state.day;
+  const turnover = options.turnover;
+  let turnoverApplied = false;
+  if (turnover && (!Number.isInteger(turnover.day) || turnover.day < 1 || turnover.day >= days)) {
+    throw new Error("--turnover-day must be between 1 and days minus one.");
+  }
   const endDay = firstDay + days;
   const statsToken = adminToken ?? options.statsToken;
   const initial = statsToken ? await town.adminSnapshot(statsToken) : undefined;
@@ -76,6 +88,7 @@ export async function runOrganizations(options: RunOptions) {
       );
     });
     return {
+      policyMode, turnoverDay: turnover?.day ?? null, turnoverRole: turnover?.role ?? null,
       ruleInPrompt: true as const, structuredFacts: organizations[0]?.structuredFacts ?? true,
       days: state.day - firstDay, startDay: firstDay, endDay: state.day, finished: state.finished,
       roleTurnsTotal: businesses.reduce((total, business) => total + business.roleTurnsTotal, 0),
@@ -90,6 +103,10 @@ export async function runOrganizations(options: RunOptions) {
   let nextCheckpoint = firstDay + (options.checkpointEvery ?? Infinity);
   while (!state.finished && state.day < endDay) {
     const clock = state;
+    if (turnover && !turnoverApplied && clock.day >= firstDay + turnover.day) {
+      await mapLimited(organizations, concurrency, (org) => org.applyTurnover(clock, turnover.day, turnover.role));
+      turnoverApplied = true;
+    }
     // Passive runs acknowledge each observed minute. Flow work runs at most once per sim day.
     const deadline = adminToken ? undefined : AbortSignal.timeout(turnTimeoutMs - ACK_BUDGET_MS);
     await mapLimited(organizations, concurrency, (org) => org.runTurn(clock, deadline));

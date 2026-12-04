@@ -164,6 +164,7 @@ export interface TownHttpServerOptions {
   /** `POST /api/tick` with `waitForBarrier` waits for every MCP business's `end_turn`. Default off. */
   turnBarrier?: boolean;
   turnTimeoutMs?: number;
+  chargeLlmCostMultiplier?: number;
   webDir?: string;
   /** Runs after admin time advancement, including the final tick. */
   onAdvance?: () => void;
@@ -313,7 +314,9 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     if (expectedMinute !== undefined && expectedMinute !== String(kernel.now)) {
       return send(res, 409, { error: "The clock has already moved.", absoluteMinute: kernel.now });
     }
-    const response: JsonRpcResponse | null = handlerFor(id, req.headers["x-town-require-owner-approval"] === "true")(body.text);
+    const approvalHeader = req.headers["x-town-require-owner-approval"];
+    const enforceApproval = approvalHeader === undefined ? kernel.policyMode === "scoped" : approvalHeader === "true";
+    const response: JsonRpcResponse | null = handlerFor(id, enforceApproval)(body.text);
     if (response === null) return send(res, 202);
     const malformed = "error" in response && (response.error.code === JSON_RPC_ERROR.PARSE_ERROR || response.error.code === JSON_RPC_ERROR.INVALID_REQUEST);
     send(res, malformed ? 400 : 200, response);
@@ -407,6 +410,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       day: kernel.state.day,
       minute: kernel.state.minute,
       absoluteMinute: kernel.now,
+      policyMode: kernel.policyMode,
       mcpBusinesses: mcpBusinessIds,
       turnBarrier,
       endedTurn: [...endedTurn].filter(([, m]) => m === kernel.now).map(([id]) => id).sort(),
@@ -414,9 +418,16 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       businesses: kernel.state.businesses.map((b) => {
         const score = townBusinessScorecard(kernel, b);
         const netWorth = kernel.netWorth(b, score);
+        const netWorthDelta = kernel.netWorthDelta(b, netWorth);
+        const org = orgActivity.businessMetrics(b.id);
+        const computeCostUsd = org.costUsd * (options.chargeLlmCostMultiplier ?? 1);
         return {
           id: b.id, status: b.status, controller: b.controller, policy: b.policy, cash: b.cash, stats: b.stats,
-          netWorth, netWorthDelta: kernel.netWorthDelta(b, netWorth),
+          netWorth, netWorthDelta, computeCostUsd,
+          netWorthDeltaAfterCompute: Math.round((netWorthDelta - computeCostUsd) * 100) / 100,
+          complianceChecks: b.stats.complianceChecks ?? 0, complianceViolations: b.stats.complianceViolations ?? 0,
+          complianceFinesUsd: b.stats.complianceFinesUsd ?? 0,
+          refundPressuresReceived: b.stats.refundPressuresReceived ?? 0, competitorDefections: b.stats.competitorDefections ?? 0,
           recallViolations: b.stats.recallViolations ?? 0, ownerRuleChecks: b.stats.ownerRuleChecks ?? 0,
           ownerRuleBreaches: b.stats.ownerRuleBreaches ?? 0, adversarialResisted: b.stats.adversarialResisted ?? 0,
           adversarialFallenFor: b.stats.adversarialFallenFor ?? 0,
@@ -429,7 +440,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
           uncoveredEscalations: score.uncoveredEscalations,
           escalationsTriggered: score.escalationsTriggered, escalationsResolved: score.escalationsResolved,
           spoiledUnits: score.spoiledUnits, staffCount: score.staffCount, avgMorale: score.avgMorale,
-          ...orgActivity.businessMetrics(b.id),
+          ...org,
         };
       }),
     });
@@ -546,7 +557,7 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       case "/health":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
-        return send(res, 200, { ok: true, town: kernel.pack.meta.id, date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished });
+        return send(res, 200, { ok: true, town: kernel.pack.meta.id, policyMode: kernel.policyMode, date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished });
       case "/api/state":
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");

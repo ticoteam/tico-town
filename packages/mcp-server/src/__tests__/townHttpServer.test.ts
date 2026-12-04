@@ -547,10 +547,10 @@ it("exports isolated 0600 files, checkpoints, resumes, and saves the completed r
     const owner = readFileSync(files[2]!, "utf8").trim();
     expect(await (await get(child.base, "/health")).json()).toMatchObject({ absoluteMinute: 1440 });
     expect((await (await get(child.base, "/api/my-business", owner)).json()).priceIndex).toBe(1.15);
-    const finish = await post(child.base, "/api/tick", readFileSync(adminPath, "utf8").trim(), { days: 1430 });
+    const finish = await post(child.base, "/api/tick", readFileSync(adminPath, "utf8").trim(), { days: 1461 });
     expect(await finish.json()).toMatchObject({ finished: true });
     const final = JSON.parse(readFileSync(replay, "utf8"));
-    expect(final.finalDay).toBe(1430);
+    expect(final.finalDay).toBe(1461);
     expect(final.timeline.slice(0, before.timeline.length)).toEqual(before.timeline);
   } finally {
     if (child) await child.stop();

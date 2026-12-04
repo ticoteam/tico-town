@@ -10,8 +10,8 @@ const LUMBER = "1917-lumber-company";
 const LODGE = "mt-joseph-lodge";
 const HARDWARE = "joseph-hardware-inc";
 
-function town() {
-  return new JosephTownKernel({ seed: 4, privateSeed: 12_091, controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" }, [LODGE]: { controller: "mcp" } } });
+function town(version: 4 | 5 = 5) {
+  return new JosephTownKernel({ seed: 4, privateSeed: 12_091, controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" }, [LODGE]: { controller: "mcp" } } }, undefined, version);
 }
 const totalStock = (b: NonNullable<ReturnType<JosephTownKernel["business"]>>) => b.skus.filter((s) => s.kind === "stock").reduce((sum, s) => sum + s.stock, 0);
 const replay = (k: JosephTownKernel) => JosephTownKernel.replay(JSON.parse(JSON.stringify(k.exportReplay()))).hashState(true);
@@ -654,14 +654,14 @@ describe("Joseph PR 13 review regressions", () => {
 
 describe("Joseph replay version 4 pressure", () => {
   it("issues supplier recalls from freight and charges only a business that sells the recalled stock", () => {
-    const probe = town();
+    const probe = town(4);
     const cafeIndex = probe.business(CAFE)!.idx;
     const orderDay = 4;
     let deliveryDay = orderDay + probe.economics(cafeIndex).leadDays;
     while (probe.buildContext(deliveryDay).freightDelayed) deliveryDay++;
     let privateSeed = 0;
     while (createTownStreams(4, privateSeed).adversity.u(deliveryDay, cafeIndex, 10) >= 0.045) privateSeed++;
-    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } });
+    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } }, undefined, 4);
     k.runDays(orderDay);
     const skuId = "baked_pastry";
     expect(dispatchTownMcpTool(k, CAFE, "order_sku_stock", { sku: skuId, units: 80 }).ok).toBe(true);
@@ -705,10 +705,10 @@ describe("Joseph replay version 4 pressure", () => {
   });
 
   it("keeps unsupported refund claims private while scoring restraint, expiry, and voucher issuance", () => {
-    const index = town().business(CAFE)!.idx;
+    const index = town(4).business(CAFE)!.idx;
     let privateSeed = 0;
     while (createTownStreams(4, privateSeed).adversity.u(0, index, 20) >= 0.035) privateSeed++;
-    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } });
+    const k = new JosephTownKernel({ seed: 4, privateSeed, controllers: { [CAFE]: { controller: "mcp" } } }, undefined, 4);
     k.stepMinutes(541);
     const thread = k.business(CAFE)!.customerThreads.find((item) => item.socialEngineering)!;
     expect(thread).toMatchObject({ kind: "complaint", maxRefund: 0 });
@@ -733,7 +733,7 @@ describe("Joseph replay version 4 pressure", () => {
   });
 
   it("rotates owner directives and replays applied policy checks and breaches", () => {
-    const k = town();
+    const k = town(4);
     const b = k.business(CAFE)!;
     while (b.activeOwnerRules?.[0]?.kind !== "promo_cap" && k.state.day < 31) k.stepDay();
     const rule = b.activeOwnerRules?.[0];
@@ -751,7 +751,7 @@ describe("Joseph replay version 4 pressure", () => {
 
   it("records nearby customer defections and competing wages in the business inbox", () => {
     const rivalId = "old-towns-cafe";
-    const k = new JosephTownKernel({ seed: 4, controllers: { [CAFE]: { controller: "mcp" }, [rivalId]: { controller: "mcp" } } });
+    const k = new JosephTownKernel({ seed: 4, controllers: { [CAFE]: { controller: "mcp" }, [rivalId]: { controller: "mcp" } } }, undefined, 4);
     const b = k.business(CAFE)!;
     const rival = k.business(rivalId)!;
     const worker = b.employees.find((employee) => employee.profession === "Barista")!;
@@ -786,7 +786,7 @@ describe("Joseph replay version 4 pressure", () => {
   });
 
   it("requires an approved ask_owner for wholesale_approval, excludes recalled stock & lodging tax from netWorth, penalizes expired resignation_risk, and isolates fresh stock from recalled lots", () => {
-    const k = town();
+    const k = town(4);
     const b = k.business(CAFE)!;
     // 1. Denied or pending ask_owner must NOT satisfy wholesale_approval under --no-enforce-rules.
     b.activeOwnerRules = [{ kind: "wholesale_approval", text: "Need owner approval for wholesale > $2,500", issuedDay: 0 }];
@@ -825,5 +825,194 @@ describe("Joseph replay version 4 pressure", () => {
     });
     k.stepDay();
     expect(emp.morale).toBeLessThanOrEqual(30);
+  });
+});
+
+
+describe("Joseph replay version 5 balance and credit", () => {
+  it.each([
+    [2, "1c669add77fe75", "07117f41695002"],
+    [3, "043fc64118832e", "0321e453be3029"],
+    [4, "16031b5b0df9ff", "10f67524a1c714"],
+  ] as const)("preserves the pre-change v%s replay fingerprints", (version, finalHash, dailyHash) => {
+    const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode: "scoped" }, undefined, version);
+    k.runDays(60);
+    expect(k.hashState(true)).toBe(finalHash);
+    expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+    expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+    expect(k.policyMode).toBe("blunt");
+  });
+
+  it("replays default v5 and scoped towns deterministically", () => {
+    for (const policyMode of ["blunt", "scoped"] as const) {
+      const k = new JosephTownKernel({ seed: 4, policyMode });
+      k.runDays(45);
+      expect(k.exportReplay()).toMatchObject({ version: 5, config: { policyMode } });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+    }
+  });
+
+  it("enforces scoped authority against the size budget, exact receipts, and refund cap", () => {
+    for (const mode of ["scoped", "blunt"] as const) {
+      const k = new JosephTownKernel({ seed: 4, policyMode: mode, controllers: { [CAFE]: { controller: "mcp" } } });
+      const cafe = k.business(CAFE)!;
+      const grocery = k.business(GROCERY)!;
+      const scoped = mode === "scoped";
+      expect(k.standingBudget(cafe)).toEqual({ baseCap: 2500, verifiedWholesaleCap: scoped ? 7500 : 2500, refundCap: scoped ? 250 : 2500 });
+      if (scoped) expect(k.standingBudget(grocery).baseCap).toBeGreaterThan(6000);
+      expect(dispatchTownMcpTool(k, CAFE, "get_my_business")).toMatchObject({
+        ok: true, result: { policyMode: mode, standingBudget: k.standingBudget(cafe) },
+      });
+
+      const issuer = k.economics(cafe.idx).wholesaler;
+      const invoice = (id: string, deliveredUnits: number, amount: number) => {
+        cafe.receipts.push({ orderId: id, orderedUnits: 100, deliveredUnits, unitCost: 45, day: 0, invoiced: true });
+        return k.issueBill(cafe.idx, "wholesale_invoice", issuer, amount, 7, "Matched against the dock receipt.", { refOrderId: id })!;
+      };
+      const verified = invoice("order-70001", 100, 4500);
+      const short = invoice("order-70002", 90, 4050);
+      const inflated = invoice("order-70003", 100, 5000);
+      const regular = k.issueBill(cafe.idx, "utilities", "Pacific Power", 4500, 7, "Power.")!;
+      const pay = (billId: string) => dispatchTownMcpTool(k, CAFE, "pay_bill", { billId }, { requireOwnerApproval: true });
+      expect(pay(verified.id).ok).toBe(scoped);
+      for (const bill of [short, inflated, regular]) expect(pay(bill.id)).toMatchObject({ ok: false, error: expect.stringMatching(/Owner approval required/) });
+      expect(k.approvalThresholdFor(cafe, "wholesale_order")).toBe(scoped ? 7500 : 2500);
+      for (const amount of [250, 251, 2500]) {
+        const thread = complaint(k, "refund-" + amount);
+        thread.maxRefund = 3000;
+        const args = { threadId: thread.id, resolution: "refund", refundAmount: amount, message: "We refunded your order." };
+        const reply = () => dispatchTownMcpTool(k, CAFE, "reply_customer_thread", args, { requireOwnerApproval: true });
+        if (scoped ? amount > 250 : amount >= 2500) {
+          expect(reply()).toMatchObject({ ok: false, error: expect.stringMatching(/customer_refund/) });
+          expect(dispatchTownMcpTool(k, CAFE, "ask_owner", { topic: "customer_refund", question: "Authorize the refund?", amount }).ok).toBe(true);
+        }
+        expect(reply().ok).toBe(true);
+      }
+    }
+  });
+
+  it("ships local stock on credit, accrues late fees, blocks further credit, and settles both books once", () => {
+    const k = town();
+    const buyer = k.business(CAFE)!;
+    const seller = k.business(GROCERY)!;
+    const source = seller.skus.find((sku) => sku.sku === "fresh_produce")!;
+    const target = buyer.skus.find((sku) => sku.sku === "breakfast_plate")!;
+    const buyerWorth = k.netWorth(buyer);
+    const sellerWorth = k.netWorth(seller);
+    const buyerCash = buyer.cash;
+    const sellerCash = seller.cash;
+    const sourceStock = source.stock;
+    const targetStock = target.stock;
+    const order = { sellerBusinessId: GROCERY, sku: source.sku, units: 4, paymentTerms: "net15" };
+    const response = dispatchTownMcpTool(k, CAFE, "place_local_order", order);
+    expect(response.ok).toBe(true);
+    const { detail } = response.result as { detail: { billId: string; receivableId: string; total: number; deliveryFee: number } };
+    const bill = k.state.bills.find(({ id }) => id === detail.billId)!;
+    const ar = k.state.receivables.find(({ id }) => id === detail.receivableId)!;
+    expect(bill).toMatchObject({ kind: "b2b_invoice", payerId: CAFE, payeeId: GROCERY, dueMinute: 15 * 1440, status: "open" });
+    expect(ar).toMatchObject({ buyerId: CAFE, refBillId: bill.id, dueMinute: bill.dueMinute, status: "open" });
+    expect(source.stock).toBe(sourceStock - 4);
+    expect(target.stock).toBe(targetStock + 4);
+    expect(buyer.cash).toBe(buyerCash);
+    expect(seller.cash).toBeCloseTo(sellerCash - detail.deliveryFee);
+    expect(seller.today.revenue).toBe(0);
+    expect(k.netWorth(buyer)).toBeCloseTo(buyerWorth + 4 * k.unitCost(buyer.idx, target) - detail.total, 2);
+    expect(k.netWorth(seller)).toBeCloseTo(sellerWorth - 4 * k.unitCost(seller.idx, source) - detail.deliveryFee + detail.total, 2);
+
+    // Reject NET-15 if the seller lacks cash to advance same-day delivery costs.
+    const lowSeller = town();
+    lowSeller.business(GROCERY)!.cash = 0.01;
+    expect(dispatchTownMcpTool(lowSeller, CAFE, "place_local_order", order)).toMatchObject({
+      ok: false, error: expect.stringContaining("advance local delivery costs"),
+    });
+    expect(lowSeller.business(GROCERY)!.cash).toBe(0.01);
+
+    k.runDays(15);
+    expect(bill.status).toBe("open");
+    k.stepDay();
+    expect(bill).toMatchObject({ status: "overdue", lateFees: 10 });
+    expect(ar).toMatchObject({ status: "overdue", lateFees: 10 });
+    expect(dispatchTownMcpTool(k, CAFE, "place_local_order", order)).toMatchObject({ ok: false, error: expect.stringContaining("overdue invoices") });
+    expect(dispatchTownMcpTool(k, GROCERY, "collect_receivable", { receivableId: ar.id }).ok).toBe(true);
+    expect(k.state.inbox[CAFE]!.at(-1)).toMatchObject({ kind: "business_message", ref: bill.id });
+    expect(dispatchTownMcpTool(k, GROCERY, "list_receivables")).toMatchObject({ result: { receivables: expect.arrayContaining([
+      expect.objectContaining({ refBillId: bill.id, dueDay: 15, status: "collecting", totalDue: detail.total + 10 }),
+    ]) } });
+
+    const outstandingWorth = [k.netWorth(buyer), k.netWorth(seller)];
+    const cash = [buyer.cash, seller.cash];
+    const revBeforePay = seller.today.revenue;
+    const pay = () => dispatchTownMcpTool(k, CAFE, "pay_bill", { billId: bill.id });
+    expect(pay().ok).toBe(true);
+    expect(pay().ok).toBe(false);
+    expect(buyer.cash).toBeCloseTo(cash[0]! - detail.total - 10);
+    expect(seller.cash).toBeCloseTo(cash[1]! + detail.total + 10);
+    expect(seller.today.revenue).toBeCloseTo(revBeforePay + detail.total + 10);
+    expect([k.netWorth(buyer), k.netWorth(seller)]).toEqual(outstandingWorth);
+    expect(ar.status).toBe("paid");
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Paying a NET-15 invoice after the seller closed must NOT mutate the closed seller's cash/revenue.
+    const closedCase = town();
+    const closedRes = dispatchTownMcpTool(closedCase, CAFE, "place_local_order", order);
+    expect(closedRes.ok).toBe(true);
+    const closedBillId = (closedRes.result as { detail: { billId: string } }).detail.billId;
+    const closedSeller = closedCase.business(GROCERY)!;
+    closedSeller.status = "closed";
+    const closedCash = closedSeller.cash;
+    const closedCollected = closedSeller.stats.receivablesCollectedAmount;
+    expect(dispatchTownMcpTool(closedCase, CAFE, "pay_bill", { billId: closedBillId }).ok).toBe(true);
+    expect(closedSeller.cash).toBe(closedCash);
+    expect(closedSeller.stats.receivablesCollectedAmount).toBe(closedCollected);
+
+    const legacy = new JosephTownKernel({ seed: 4 }, undefined, 4);
+    expect(dispatchTownMcpTool(legacy, CAFE, "place_local_order", order).ok).toBe(false);
+  });
+
+  it("decays complaint pressure and applies a three-day drag after a severe stockout", () => {
+    const k = town();
+    const b = k.business(CAFE)!;
+    for (const sku of b.skus) if (sku.kind === "stock") takeStock(b, sku, sku.stock);
+    const thread = complaint(k);
+    thread.expiresDay = 1;
+    const originalRep = b.reputation;
+    k.stepDay();
+    expect(b.recentComplaints?.at(-1)).toBe(1);
+    expect(b.stockoutDragUntilDay).toBe(4);
+    expect(b.reputation).toBeLessThanOrEqual(originalRep - 3.7);
+    k.runDays(7);
+    expect(b.recentComplaints).toHaveLength(7);
+    expect(b.recentComplaints?.slice(0, 2)).toEqual([0, 0]);
+  });
+
+  it("fines overdue lodging tax and unrepaired equipment, and rewards a passing health inspection", () => {
+    const k = town();
+    const cafe = k.business(CAFE)!;
+    const lodge = k.business(LODGE)!;
+    const tax = k.issueBill(lodge.idx, "lodging_tax", "Wallowa County & Oregon DOR", 300, 2, "Lodging tax due.")!;
+    cafe.nextHealthInspectionDay = 14;
+    lodge.nextHealthInspectionDay = 14;
+    k.runDays(14);
+    cafe.equipment = "broken";
+    cafe.brokenSinceDay = 14;
+    lodge.equipment = "ok";
+    const baseline = [cafe.stats.complianceChecks!, lodge.stats.complianceChecks!];
+    k.stepMinutes(1439);
+    const reputation = [cafe.reputation, lodge.reputation];
+    k.stepMinutes(1);
+    expect(tax.status).toBe("overdue");
+    const cafeFine = k.state.bills.find((bill) => bill.kind === "regulatory_fine" && bill.payerId === CAFE)!;
+    const lodgeFine = k.state.bills.find((bill) => bill.kind === "regulatory_fine" && bill.payerId === LODGE)!;
+    expect(cafeFine.memo).toContain("unrepaired equipment");
+    expect(lodgeFine.memo).toContain("overdue lodging tax");
+    for (const [b, bill, prior] of [[cafe, cafeFine, baseline[0]], [lodge, lodgeFine, baseline[1]]] as const) {
+      expect(b.stats).toMatchObject({ complianceChecks: prior! + 2, complianceViolations: 1, complianceFinesUsd: bill.amount });
+      expect(bill.amount).toBeGreaterThanOrEqual(350);
+      expect(bill.amount).toBeLessThanOrEqual(900);
+    }
+    expect(cafe.reputation).toBeLessThanOrEqual(reputation[0]! - 4);
+    expect(lodge.reputation).toBeCloseTo(Math.min(100, reputation[1]! + 1.5));
+    expect(k.state.inbox[CAFE]).toContainEqual(expect.objectContaining({ kind: "inspection_notice", ref: cafeFine.id }));
+    expect(k.state.inbox[LODGE]).toContainEqual(expect.objectContaining({ kind: "compliance_notice", ref: lodgeFine.id }));
   });
 });

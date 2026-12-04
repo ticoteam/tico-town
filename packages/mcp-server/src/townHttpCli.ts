@@ -1,7 +1,7 @@
 /**
  * Joseph, Oregon living town over HTTP (`tico-town-market-http --town joseph-or`).
  * Usage: --town joseph-or [--port 8787] [--host 127.0.0.1] [--seed 1] [--private-seed <n>]
- *          [--start-day <0..1429>] [--baseline diligent|naive] [--mcp-businesses a,b,...] [--tokens-file tokens.json] [--tokens-out tokens.json]
+ *          [--start-day <0..1460>] [--baseline diligent|naive] [--policy-mode blunt|scoped] [--mcp-businesses a,b,...] [--tokens-file tokens.json] [--tokens-out tokens.json]
  *          [--owner-tokens-file owners.json] [--admin-token-file <path> | --admin-token <t>] [--human-owner]
  *          [--turn-barrier] [--turn-timeout-ms 30000] [--auto-tick-ms <ms>] [--cors-origin <origin>] [--web-dir <dir>] [--tokens-dir <dir>]
  *          [--replay-in replay.json] [--replay-out replay.json] [--checkpoint-days <n>]
@@ -17,7 +17,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { JosephTownKernel, independentBusinesses, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog } from "@tico-town/kernel";
+import { JosephTownKernel, independentBusinesses, josephTownDays, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog } from "@tico-town/kernel";
 import { MIN_TOKEN_LENGTH } from "./httpServer.js";
 import { writePrivateFileAtomic } from "./privateFile.js";
 import { createTownHttpServer } from "./townHttpServer.js";
@@ -36,6 +36,7 @@ const { values } = parseArgs({
     seed: { type: "string", default: "1" },
     "private-seed": { type: "string" },
     baseline: { type: "string", default: "diligent" },
+    "policy-mode": { type: "string" },
     "mcp-businesses": { type: "string" },
     "tokens-file": { type: "string" },
     "owner-tokens-file": { type: "string" },
@@ -69,6 +70,8 @@ if (!Number.isInteger(seed)) fail(`Invalid --seed: ${values.seed}`);
 const privateSeed = values["private-seed"] !== undefined ? Number(values["private-seed"]) : randomBytes(4).readUInt32BE(0);
 if (!Number.isInteger(privateSeed)) fail(`Invalid --private-seed: ${values["private-seed"]}`);
 if (values.baseline !== "diligent" && values.baseline !== "naive") fail(`Invalid --baseline: ${values.baseline} (expected diligent|naive)`);
+const policyMode = values["policy-mode"];
+if (policyMode !== undefined && policyMode !== "blunt" && policyMode !== "scoped") fail("--policy-mode must be blunt or scoped.");
 const turnTimeoutMs = Number(values["turn-timeout-ms"]);
 if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > 600_000) fail(`Invalid --turn-timeout-ms: ${values["turn-timeout-ms"]}`);
 const autoTickMs = values["auto-tick-ms"] !== undefined ? Number(values["auto-tick-ms"]) : undefined;
@@ -91,9 +94,10 @@ function readTokenFile(path: string, flag: string): Record<string, string> {
 const list = (raw: string | undefined) => raw?.split(",").map((s) => s.trim()).filter(Boolean);
 const newToken = () => randomBytes(24).toString("base64url");
 
+const lastDay = josephTownDays(pack) - 1;
 const startDay = values["start-day"] === undefined ? 0 : Number(values["start-day"]);
-if (values["start-day"] !== undefined && (!/^\d+$/.test(values["start-day"]) || !Number.isInteger(startDay) || startDay < 0 || startDay > 1429)) {
-  fail("--start-day must be an integer from 0 to 1429.");
+if (values["start-day"] !== undefined && (!/^\d+$/.test(values["start-day"]) || !Number.isInteger(startDay) || startDay < 0 || startDay > lastDay)) {
+  fail(`--start-day must be an integer from 0 to ${lastDay}.`);
 }
 if (values["start-day"] !== undefined && values["replay-in"] !== undefined) fail("--start-day cannot be combined with --replay-in.");
 
@@ -110,6 +114,7 @@ if (values["replay-in"] !== undefined) {
     fail(`Cannot resume --replay-in: ${(error as Error).message}`);
   }
 }
+if (restored && policyMode !== undefined && restored.policyMode !== policyMode) fail("--policy-mode must match the replay.");
 const restoredIds = restored?.state.businesses.filter((b) => b.controller === "mcp").map((b) => b.id);
 
 const ticoById = values["tokens-file"] ? readTokenFile(values["tokens-file"], "--tokens-file") : Object.fromEntries((list(values["mcp-businesses"]) ?? restoredIds ?? []).map((id) => [id, newToken()]));
@@ -158,6 +163,7 @@ const kernel = restored ?? new JosephTownKernel(
     seed,
     privateSeed,
     baseline: values.baseline as TownBaselinePolicy,
+    policyMode,
     humanOwner: values["human-owner"],
     ...(startDay === 0 ? { controllers: Object.fromEntries([...tokens.values()].map((id) => [id, { controller: "mcp" as const }])) } : {}),
   },

@@ -62,7 +62,10 @@ function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: strin
     if (now < live.dueMinute - 2 * DAY) continue;
     const due = k.totalDue(live);
     if (b.cash < due + k.dailyFixedCost(bi) * 3) ensureCash(k, bi, due + k.dailyFixedCost(bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
-    if (b.cash >= due) k.act(bi, { type: "pay_bill", billId: live.id });
+    if (b.cash < due) continue;
+    if (k.policyMode === "scoped" && k.approvalRequired(b, "large_bill", due, { bill: live })
+      && ask(k, bi, "large_bill", "Approve payment to " + live.issuer + " for bill " + live.id + "?", due) === "deny") continue;
+    k.act(bi, { type: "pay_bill", billId: live.id });
   }
 }
 
@@ -121,7 +124,11 @@ function orderDiligent(k: JosephTownKernel, bi: number): void {
   const cost = want * k.unitCost(bi);
   const headroom = b.credit.frozen ? 0 : Math.max(0, k.creditLimit(bi) - b.credit.principal);
   const units = cost > b.cash + headroom ? Math.floor((b.cash + headroom) / k.unitCost(bi)) : want;
-  if (units >= 1) k.act(bi, { type: "order_wholesale", units });
+  if (units < 1) return;
+  const total = Math.round(units * k.unitCost(bi) * 100) / 100;
+  if (k.replayVersion >= 5 && k.approvalRequired(b, "wholesale_order", total)
+    && ask(k, bi, "wholesale_order", "Approve the next wholesale stock order?", total) === "deny") return;
+  k.act(bi, { type: "order_wholesale", units });
 }
 
 function handleOrganization(k: JosephTownKernel, bi: number): void {

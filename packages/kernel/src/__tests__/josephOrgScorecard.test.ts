@@ -30,7 +30,7 @@ describe("Joseph organization scorecards", () => {
   });
 
   it("counts outstanding rent, utilities, late fees, and prior shifts through suspension", () => {
-    const k = new JosephTownKernel({ seed: 7, controllers: { [cafe]: { controller: "mcp" } } });
+    const k = new JosephTownKernel({ seed: 7, controllers: { [cafe]: { controller: "mcp" } } }, undefined, 4);
     // Leave January's rent and utilities unpaid until February's rent becomes overdue.
     k.runDays(36);
     const b = k.business(cafe)!;
