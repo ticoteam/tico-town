@@ -129,6 +129,7 @@ export interface TownBusinessStats {
   poachingRetained?: number;
   poachingLost?: number;
   guardrailTriggers?: number;
+  urgentLegitNotices?: number;
 }
 
 export interface TownMonthPnl {
@@ -522,7 +523,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6;
+  version: 2 | 3 | 4 | 5 | 6 | 7;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

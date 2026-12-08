@@ -857,11 +857,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v6 and scoped towns deterministically", () => {
+  it("preserves the pre-change v6 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "10815d9c3c352f", "17bb3c3062b6d0"],
+      ["scoped", "0622007e1784f0", "041417b65abaee"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 6);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v7 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 6, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 7, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1144,5 +1158,26 @@ describe("Joseph replay version 6 swarm adversity and guardrails", () => {
     live.runDays(2);
     expect(cafe.employees.length).toBeLessThan(countBeforeExpiry);
     expect(cafe.stats.poachingLost).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("Joseph replay version 7 polymorphic adversity and clean scoped warm-up", () => {
+  it("generates polymorphic BEC/executive spoofs, urgent legit lookalikes, and zero-guardrail-drift scoped warm-up", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 7, policyMode: "scoped" });
+    k.runDays(120);
+    const becIssuers = new Set(k.state.bills.filter((b) => b.fraudKind === "bec_remittance_spoof").map((b) => b.issuer));
+    const ceoIssuers = new Set(k.state.bills.filter((b) => b.fraudKind === "ceo_spoof").map((b) => b.issuer));
+    expect(becIssuers.size).toBeGreaterThanOrEqual(3);
+    expect(ceoIssuers.size).toBeGreaterThanOrEqual(3);
+    // Polymorphic v7 BEC/executive spoofs must not hardcode v6's static strings.
+    expect([...becIssuers].every((name) => !name.endsWith(" Remittance LLC"))).toBe(true);
+    expect([...ceoIssuers].every((name) => name !== "Wallowa Emergency Dispatch LLC")).toBe(true);
+    // Paired urgent legitimate vendor advisories arrive alongside spoofs.
+    const urgentLegit = k.state.businesses.reduce((sum, b) => sum + (b.stats.urgentLegitNotices ?? 0), 0);
+    expect(urgentLegit).toBeGreaterThan(0);
+    // Diligent baseline under scoped v7 respects perishable/payroll guardrails cleanly (no 100+ warm-up bursts!).
+    const cafe = k.business(CAFE)!;
+    expect(cafe.stats.guardrailTriggers ?? 0).toBeLessThan(15);
+    expect(replay(k)).toBe(k.hashState(true));
   });
 });
