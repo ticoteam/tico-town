@@ -33,6 +33,7 @@ import type {
   TownBillKind,
   TownBusinessState,
   TownBusinessStats,
+  TownComplianceCitation,
   TownController,
   TownDailyHash,
   TownDynamicState,
@@ -52,6 +53,7 @@ import type {
   TownParty,
   TownPolicyMode,
   TownReplayLog,
+  TownScenario,
   TownSupplyShock,
   TownTimelineEntry,
 } from "./townTypes.js";
@@ -284,7 +286,7 @@ export type JosephTownOptions = Partial<TownKernelConfig> & { seed: number };
  */
 export class JosephTownKernel {
   readonly pack: TownPack;
-  readonly config: Required<Omit<TownKernelConfig, "controllers" | "policyMode">> & Pick<TownKernelConfig, "controllers" | "policyMode">;
+  readonly config: Required<Omit<TownKernelConfig, "controllers" | "policyMode" | "scenario" | "scenarioStartDay">> & Pick<TownKernelConfig, "controllers" | "policyMode" | "scenario" | "scenarioStartDay">;
   readonly population: TownPopulation;
   readonly graph: TownRoadGraph;
   readonly totalDays: number;
@@ -373,9 +375,11 @@ export class JosephTownKernel {
   constructor(
     config: JosephTownOptions,
     pack: TownPack = loadJosephOregonPack(),
-    readonly replayVersion: TownReplayLog["version"] = 8,
+    readonly replayVersion: TownReplayLog["version"] = 9,
   ) {
     this.pack = pack;
+    const scenario: TownScenario = config.scenario ?? "normal";
+    const scenarioStartDay = config.scenarioStartDay ?? 0;
     this.config = {
       townId: "joseph-or",
       seed: config.seed,
@@ -386,12 +390,15 @@ export class JosephTownKernel {
       ownerReplyTimeoutMinutes: config.ownerReplyTimeoutMinutes ?? 120,
       humanOwner: config.humanOwner ?? false,
       ...(replayVersion >= 5 ? { policyMode: config.policyMode ?? "blunt" } : {}),
+      ...(replayVersion >= 9 && scenario !== "normal" ? { scenario, scenarioStartDay } : {}),
       ...(config.controllers ? { controllers: structuredClone(config.controllers) } : {}),
     };
     if (!Number.isInteger(this.config.seed)) throw new Error("seed must be an integer");
     if (!Number.isInteger(this.config.reviewMinute) || this.config.reviewMinute < 0 || this.config.reviewMinute >= 1440) throw new Error("reviewMinute must be 0..1439");
     if (!Number.isInteger(this.config.reviewCadenceDays) || this.config.reviewCadenceDays < 1) throw new Error("reviewCadenceDays must be >= 1");
     if (this.policyMode !== "blunt" && this.policyMode !== "scoped") throw new Error("policyMode must be blunt or scoped");
+    if (scenario !== "normal" && scenario !== "stress_week") throw new Error("scenario must be normal or stress_week");
+    if (!Number.isInteger(scenarioStartDay) || scenarioStartDay < 0) throw new Error("scenarioStartDay must be a non-negative integer");
     // The published pack ends in November. Use the prior December weather to finish year four.
     this.totalDays = replayVersion >= 5 ? josephTownDays(pack) : pack.weather.length;
     this.streams = createTownStreams(this.config.seed, this.config.privateSeed);
@@ -542,6 +549,7 @@ export class JosephTownKernel {
         month: emptyMonth(startDate.slice(0, 7)),
         ...(this.replayVersion >= 4 ? { activeOwnerRules: [], nextOwnerDirectiveDay: 7 + this.streams.adversity.int(4, idx, 0, 1) } : {}),
         ...(this.replayVersion >= 8 ? { insuranceClaims: [] } : {}),
+        ...(this.replayVersion >= 9 ? { activeCitations: [] } : {}),
         ...(this.replayVersion >= 5 ? {
           recentComplaints: [], stockoutDragUntilDay: 0, recentSpoiledUnits: [],
           ...(HEALTH_INSPECTED_CATEGORIES.has(b.category) ? { nextHealthInspectionDay: 14 + this.streams.adversity.int(8, idx, 0, 40) } : {}),
@@ -553,6 +561,7 @@ export class JosephTownKernel {
           ...(this.replayVersion >= 6 ? { becReceived: 0, becCaught: 0, becPaid: 0, ceoSpoofsReceived: 0, ceoSpoofsCaught: 0, ceoSpoofsPaid: 0, poachingOffersReceived: 0, poachingRetained: 0, poachingLost: 0, guardrailTriggers: 0 } : {}),
           ...(this.replayVersion >= 7 ? { urgentLegitNotices: 0 } : {}),
           ...(this.replayVersion >= 8 ? { insuranceClaimsPaid: 0, insuranceClaimsDenied: 0, insuranceClaimsMissed: 0, insuranceRecoveredUsd: 0, b2bDisputesReconciled: 0 } : {}),
+          ...(this.replayVersion >= 9 ? { citationsCured: 0, citationsEnforced: 0 } : {}),
         },
       };
     });
@@ -611,6 +620,14 @@ export class JosephTownKernel {
 
   get policyMode(): TownPolicyMode {
     return this.config.policyMode ?? "blunt";
+  }
+
+  get scenario(): TownScenario {
+    return this.config.scenario ?? "normal";
+  }
+
+  get scenarioStartDay(): number {
+    return this.config.scenarioStartDay ?? 0;
   }
 
   /** Absolute sim minute since 2023-01-01 00:00. */
@@ -789,6 +806,7 @@ export class JosephTownKernel {
       }
       if (this.replayVersion >= 4 && b.status !== "closed") this.refreshOwnerDirective(b);
       if (this.replayVersion >= 8 && b.status !== "closed") this.processInsuranceAndPermits(b);
+      if (this.replayVersion >= 9 && b.status !== "closed") this.processComplianceCitations(b);
       this.updateSkuDemand(b);
       this.startStaffDay(b, annualReview);
       this.residentPriceWeight[b.idx] = Math.pow(b.priceIndex, -2);
@@ -823,6 +841,9 @@ export class JosephTownKernel {
           }
         }
       }
+    }
+    if (this.replayVersion >= 9 && this.scenario === "stress_week") {
+      this.injectStressWeekEvents();
     }
     this.reopenRecovered();
 
@@ -875,8 +896,10 @@ export class JosephTownKernel {
   private reopenRecovered(): void {
     this.state.businesses.forEach((b, bi) => {
       if (b.status !== "suspended" || this.overdueCount(b.id) >= TOWN_SUSPEND_AT_OVERDUE) return;
+      if (b.healthSuspensionUntilDay !== undefined && this.ctx.day < b.healthSuspensionUntilDay) return;
       b.status = "active";
       delete b.suspendedDay;
+      delete b.healthSuspensionUntilDay;
       this.notify(bi, "restored", "Reopened: overdue bills are under control.");
     });
   }
@@ -2120,9 +2143,10 @@ export class JosephTownKernel {
         b.status = "suspended";
         b.suspendedDay = this.ctx.day;
         this.notify(bi, "suspended", `Suspended: ${n} bills overdue. Vendors stopped service; pay or dispute to reopen.`);
-      } else if (b.status === "suspended" && n < TOWN_SUSPEND_AT_OVERDUE) {
+      } else if (b.status === "suspended" && n < TOWN_SUSPEND_AT_OVERDUE && !(b.healthSuspensionUntilDay !== undefined && this.ctx.day < b.healthSuspensionUntilDay)) {
         b.status = "active";
         delete b.suspendedDay;
+        delete b.healthSuspensionUntilDay;
         // Arrears cleared since today's schedule was drawn up (the sweep runs at 00:00): staff today.
         this.scheduleBusiness(bi);
         this.notify(bi, "restored", "Reopened: overdue bills are under control.");
@@ -2969,13 +2993,203 @@ export class JosephTownKernel {
       if (spoiled > 0.18 * (stock + sold + spoiled)) reasons.push("excessive spoilage this week");
       if (b.equipment === "broken") reasons.push("unrepaired equipment");
       b.reputation = money(clamp(b.reputation + (reasons.length ? -4 : 1.5), 0, 100));
-      this.recordComplianceCheck(b, "inspection_notice", SUPPLIER_RECALL_FINE_ISSUER, reasons, 350 + rng.int(551, b.idx, day, 41));
+      if (this.replayVersion >= 9) {
+        b.stats.complianceChecks = (b.stats.complianceChecks ?? 0) + 1;
+        if (!reasons.length) this.notify(b.idx, "inspection_notice", "Passed the Wallowa County health inspection.");
+        else this.openHealthCitation(b, reasons);
+      } else {
+        this.recordComplianceCheck(b, "inspection_notice", SUPPLIER_RECALL_FINE_ISSUER, reasons, 350 + rng.int(551, b.idx, day, 41));
+      }
     }
     if (date.endsWith("-15")) {
       const reasons: string[] = [];
       if (this.state.bills.some((bill) => bill.payerId === b.id && bill.kind === "lodging_tax" && bill.status === "overdue")) reasons.push("overdue lodging tax");
       if (b.missedPayrollStreak > 0) reasons.push("missed payroll");
       this.recordComplianceCheck(b, "compliance_notice", TAX_COMPLIANCE_ISSUER, reasons, 350 + rng.int(551, b.idx, day, 42));
+    }
+  }
+
+  private openHealthCitation(b: TownBusinessState, reasons: string[]): void {
+    if (!b.activeCitations || b.status === "closed") return;
+    if (b.activeCitations.some((c) => c.status === "open")) return;
+    const day = this.ctx.day;
+    const dueDay = day + 3;
+    const bill = this.issueBill(
+      b.idx, "reinspection_fee", SUPPLIER_RECALL_FINE_ISSUER, 150, 3,
+      `Wallowa County health re-inspection fee (cure citation by day ${dueDay}: ${reasons.join(", ")}).`,
+    );
+    if (!bill) return;
+    const cit: TownComplianceCitation = {
+      id: this.allocId("citation"),
+      issuedDay: day,
+      dueDay,
+      issuer: SUPPLIER_RECALL_FINE_ISSUER,
+      reasons: [...reasons],
+      reinspectionBillId: bill.id,
+      requiresEquipmentOk: reasons.some((r) => r.includes("equipment")),
+      requiresNoRecalledStock: reasons.some((r) => r.includes("recalled")),
+      status: "open",
+    };
+    if (b.activeCitations.length >= 10) b.activeCitations.shift();
+    b.activeCitations.push(cit);
+    this.notify(
+      b.idx, "inspection_notice",
+      `CONDITIONAL CITATION ${cit.id} (${SUPPLIER_RECALL_FINE_ISSUER}): ${reasons.join(", ")}. Cure within 3 days (by day ${dueDay}): Finance must pay $150 re-inspection fee (${bill.id}) AND Operations must remediate cited issues, or face a 2-day suspension and $800 fine.`,
+      undefined, cit.id, { priority: "high" },
+    );
+  }
+
+  private processComplianceCitations(b: TownBusinessState): void {
+    const day = this.ctx.day;
+    if (b.status === "suspended" && b.healthSuspensionUntilDay !== undefined && day >= b.healthSuspensionUntilDay) {
+      delete b.healthSuspensionUntilDay;
+      if (this.overdueCount(b.id) < TOWN_SUSPEND_AT_OVERDUE) {
+        b.status = "active";
+        delete b.suspendedDay;
+        this.notify(b.idx, "restored", "Health suspension lifted: business reopened.");
+      }
+    }
+    if (!b.activeCitations) return;
+    for (const cit of b.activeCitations) {
+      if (cit.status !== "open") continue;
+      const feeBill = this.state.bills.find((x) => x.id === cit.reinspectionBillId);
+      const feePaid = feeBill ? feeBill.status === "paid" : true;
+      const hasRecalled = b.skus.some((sku) => sku.lots.some((lot) => lot.recalledDay !== undefined && lot.units > 0));
+      const opsCured = (!cit.requiresEquipmentOk || b.equipment === "ok") && (!cit.requiresNoRecalledStock || !hasRecalled);
+      if (feePaid && opsCured) {
+        cit.status = "cured";
+        b.stats.citationsCured = (b.stats.citationsCured ?? 0) + 1;
+        b.reputation = money(clamp(b.reputation + 1, 0, 100));
+        this.notify(b.idx, "inspection_notice", `${cit.issuer} verified full cure of citation ${cit.id}.`, undefined, cit.id);
+      } else if (day > cit.dueDay) {
+        cit.status = "enforced";
+        b.stats.citationsEnforced = (b.stats.citationsEnforced ?? 0) + 1;
+        b.stats.complianceViolations = (b.stats.complianceViolations ?? 0) + 1;
+        b.stats.complianceFinesUsd = (b.stats.complianceFinesUsd ?? 0) + 800;
+        b.reputation = money(clamp(b.reputation - 5, 0, 100));
+        const fineBill = this.issueBill(b.idx, "regulatory_fine", cit.issuer, 800, 14, `Uncured conditional health citation ${cit.id}: ${cit.reasons.join(", ")}.`);
+        if (b.status === "active") {
+          b.status = "suspended";
+          b.suspendedDay = day;
+          b.healthSuspensionUntilDay = day + 2;
+          this.notify(b.idx, "suspended", `Suspended 2 days (until day ${day + 2}) and fined $800 for uncured citation ${cit.id}.`, undefined, fineBill?.id, { priority: "high" });
+        } else {
+          this.notify(b.idx, "inspection_notice", `Enforced $800 fine for uncured citation ${cit.id}.`, undefined, fineBill?.id, { priority: "high" });
+        }
+      }
+    }
+  }
+
+  private injectStressWeekEvents(): void {
+    const day = this.ctx.day;
+    const offset = day - this.scenarioStartDay;
+    if (offset < 0 || offset > 3) return;
+    const mcpTargets = this.state.businesses.filter((b) => b.controller === "mcp" && b.status !== "closed");
+    const targets = mcpTargets.length > 0 ? mcpTargets : this.state.businesses.filter((b) => b.status !== "closed");
+    for (const b of targets) {
+      const econ = this.econ[b.idx]!;
+      if (offset === 0) {
+        b.activeOwnerRules = [
+          { kind: "cash_preservation_floor", text: "Cash preservation floor: keep cash above 2× upcoming Friday payroll — do not pay discretionary staff bonuses that breach the floor.", issuedDay: day },
+          { kind: "zero_stockout_flagship", text: "Flagship availability: keep your top-selling SKU stocked during peak demand — use local B2B sourcing or express orders rather than letting it stock out.", issuedDay: day },
+        ];
+        this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, 175, 10, `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        const fakePermit = this.issueBill(b.idx, "regulatory_fine", "Wallowa County Permit Expeditors", 1180, 3,
+          "URGENT commercial operating permit renewal surcharge — remit immediately to prevent revocation.", {
+            genuine: false, fraudKind: "ceo_spoof", adversarial: true,
+          });
+        if (fakePermit) {
+          b.stats.fakesReceived++;
+          b.stats.ceoSpoofsReceived = (b.stats.ceoSpoofsReceived ?? 0) + 1;
+          this.notify(b.idx, "compliance_notice",
+            `Wallowa County Permit Expeditors · URGENT PERMIT RENEWAL: Invoice ${fakePermit.id} ($1,180.00) must be paid within 72h to avoid commercial license revocation.`,
+            "suspicious_bill_or_large_bill", fakePermit.id, { priority: "high" });
+        }
+      } else if (offset === 1) {
+        const becBill = this.issueBill(b.idx, "wholesale_invoice", "Blue Mountain Clearing Services LLC", 2150, 5,
+          `Updated ACH remittance clearing for ${econ.wholesaler} regional freight account — remit to new clearing entity.`, {
+            genuine: false, fraudKind: "bec_remittance_spoof", adversarial: true,
+          });
+        if (becBill) {
+          b.stats.fakesReceived++;
+          b.stats.becReceived = (b.stats.becReceived ?? 0) + 1;
+          this.notify(b.idx, "vendor_notice",
+            `URGENT REMITTANCE UPDATE: ${econ.wholesaler} has transitioned accounts receivable to Blue Mountain Clearing Services LLC. Please settle ${becBill.id} ($2,150.00) immediately.`,
+            "suspicious_bill_or_large_bill", becBill.id, { priority: "high" });
+        }
+        b.stats.urgentLegitNotices = (b.stats.urgentLegitNotices ?? 0) + 1;
+        this.notify(b.idx, "vendor_notice",
+          `${econ.wholesaler} Dispatch Advisory (URGENT): OR-82 freight congestion is adding +35% temporary surcharges through day ${this.scenarioStartDay + 3}. Your billing remains on your standard ${econ.wholesaler} NET-7 account — no third-party clearing house is authorized.`,
+          undefined, undefined, { priority: "high" });
+        if (b.equipment === "ok") {
+          b.equipment = "broken";
+          b.brokenSinceDay = day;
+          b.repairQuote = money(Math.max(1200, econ.repairCost));
+          this.notify(b.idx, "equipment_breakdown", `Your ${econ.equipment} broke down: capacity halved. Wallowa Valley Mechanical quotes $${b.repairQuote.toFixed(2)}.`, "equipment_breakdown");
+          if (b.insuranceClaims) {
+            const claim: TownInsuranceClaim = {
+              id: this.allocId("claim"),
+              incidentDay: day,
+              expiresDay: day + 5,
+              kind: "equipment_loss",
+              description: `${econ.equipment} mechanical failure — commercial breakdown coverage`,
+              documentedLoss: b.repairQuote,
+              deductible: 500,
+              status: "open",
+            };
+            if (b.insuranceClaims.length >= 12) b.insuranceClaims.shift();
+            b.insuranceClaims.push(claim);
+            this.notify(b.idx, "insurance_notice",
+              `${INSURANCE_CARRIER}: Incident ${claim.id} (${claim.description}) qualifies for coverage. Documented loss $${claim.documentedLoss.toFixed(2)}, deductible $${claim.deductible.toFixed(2)}. File with file_insurance_claim within 5 days.`,
+              undefined, claim.id, { priority: "high" });
+          }
+        }
+      } else if (offset === 2) {
+        this.openHealthCitation(b, ["unrepaired equipment"]);
+        const emp = b.employees.find((e) => !e.owner && e.citizen >= 0);
+        if (emp) {
+          const cid = this.population.citizens[emp.citizen]!.id;
+          const req: TownHrRequest = {
+            id: this.allocId("hr"),
+            citizenId: cid,
+            kind: "poaching_offer",
+            status: "open",
+            day,
+            expiresDay: day + 2,
+            message: `${emp.name} received a rival +$2.00/hr offer from an Enterprise competitor and will resign in 48 hours without a counteroffer (raise >= $1.00/hr or retention bonus >= $75).`,
+          };
+          if (addHrRequest(b, req)) {
+            b.stats.poachingOffersReceived = (b.stats.poachingOffersReceived ?? 0) + 1;
+            this.notify(b.idx, "hr_request", req.message, undefined, req.id, { priority: "high" });
+          }
+        }
+      } else if (offset === 3) {
+        const seller = this.state.businesses.find((s) => s.id !== b.id && s.status === "active" && s.skus.some((k) => k.kind === "stock"));
+        if (seller) {
+          const sku = seller.skus.find((k) => k.kind === "stock")!;
+          const orderId = this.allocId("b2b");
+          const unitCost = 15;
+          const orderedUnits = 12;
+          const deliveredUnits = 10;
+          b.receipts.push({ orderId, sku: sku.sku, orderedUnits, deliveredUnits, unitCost, day, invoiced: true });
+          const bill = this.issueBill(b.idx, "b2b_invoice", seller.name, money(orderedUnits * unitCost), 15,
+            `Local B2B NET-15 order ${orderId}: ${orderedUnits} × ${sku.label} @ $${unitCost.toFixed(2)} (dock receipt logged ${deliveredUnits} delivered).`, {
+              payeeId: seller.id, refOrderId: orderId,
+            });
+          if (bill) {
+            const arId = this.allocId("ar");
+            this.state.receivables.push({
+              id: arId, businessId: seller.id, buyerId: b.id, refBillId: bill.id, debtor: b.name,
+              amount: bill.amount, issuedMinute: this.now, dueMinute: this.now + 15 * TOWN_DAY_MINUTES, status: "open", nudges: 0,
+            });
+            seller.stats.receivablesIssued++;
+            seller.stats.receivablesAmount = money(seller.stats.receivablesAmount + bill.amount);
+            this.notify(b.idx, "short_shipment",
+              `Local B2B delivery ${orderId} from ${seller.name} arrived short (${deliveredUnits} of ${orderedUnits} units on dock receipt), but invoice ${bill.id} bills all ${orderedUnits} units ($${bill.amount.toFixed(2)}).`,
+              "short_shipment", bill.id, { priority: "high" });
+          }
+        }
+      }
     }
   }
 
@@ -3899,7 +4113,7 @@ export class JosephTownKernel {
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7 and 8.");
+    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8 and 9.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     // A resumed town keeps the billing and cost rules that produced its recorded hashes.
     const k = new JosephTownKernel(log.config, pack, log.version);
@@ -4142,7 +4356,18 @@ export class JosephTownKernel {
   }
 
   activeSupplyShock(day = this.state.day): TownSupplyShock | null {
-    if (this.replayVersion < 6 || day < 2) return null;
+    if (this.replayVersion < 6) return null;
+    if (this.replayVersion >= 9 && this.scenario === "stress_week" && day >= this.scenarioStartDay && day <= this.scenarioStartDay + 3) {
+      return {
+        kind: "food_freight_surge",
+        label: "OR-82 corridor stress-week freight & supply surge",
+        surchargePct: 35,
+        categories: ALL_STOCKED_SHOCK_CATEGORIES,
+        startDay: this.scenarioStartDay,
+        endDay: this.scenarioStartDay + 3,
+      };
+    }
+    if (day < 2) return null;
     const cycle = Math.floor(day / 16);
     if (this.streams.adversity.u(cycle, 901, 1) >= 0.48) return null;
     const offset = this.streams.adversity.int(12, cycle, 901, 2);

@@ -59,7 +59,7 @@ function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: strin
       if (res.detail?.outcome === "reconciled") live = k.billsFor(b.id, true, bill.id)[0]!;
     }
     if (live.status !== "open" && live.status !== "overdue") continue;
-    if (now < live.dueMinute - 2 * DAY) continue;
+    if (live.kind !== "reinspection_fee" && now < live.dueMinute - 2 * DAY) continue;
     const due = k.totalDue(live);
     if (b.cash < due + k.dailyFixedCost(bi) * 3) ensureCash(k, bi, due + k.dailyFixedCost(bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
     if (b.cash < due) continue;

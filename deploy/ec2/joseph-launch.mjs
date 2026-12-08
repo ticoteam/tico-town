@@ -49,6 +49,8 @@ if (process.argv[2] === "init") {
     "--tokens-file", join(secrets, "tico.json"),
     "--owner-tokens-file", join(secrets, "owners.json"),
     "--admin-token-file", join(secrets, "admin.token"),
+    ...(process.env.JOSEPH_SCENARIO ? ["--scenario", process.env.JOSEPH_SCENARIO] : []),
+    ...(process.env.JOSEPH_SCENARIO_START_DAY ? ["--scenario-start-day", process.env.JOSEPH_SCENARIO_START_DAY] : []),
     ...(existsSync(replay) ? ["--replay-in", replay] : ["--start-day", process.env.JOSEPH_START_DAY ?? "0"]),
   ], { stdio: "inherit" });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));

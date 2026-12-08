@@ -527,6 +527,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     customerThreads: b.customerThreads.filter((t) => t.status === "open").slice(-3).map(threadView),
     hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
     ...(k.replayVersion >= 8 ? { insuranceClaims: (b.insuranceClaims ?? []).filter((c) => c.status === "open" || c.status === "filed").slice(-5) } : {}),
+    ...(k.replayVersion >= 9 ? { activeCitations: (b.activeCitations ?? []).filter((c) => c.status === "open").slice(-5) } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
   };

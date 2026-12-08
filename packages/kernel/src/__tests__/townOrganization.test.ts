@@ -885,11 +885,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v8 and scoped towns deterministically", () => {
+  it("preserves the pre-change v8 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "1d6141635d72d4", "09317686733245"],
+      ["scoped", "0b2a3a8fa07805", "088aba048712cc"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 8);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v9 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 8, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 9, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1258,5 +1272,88 @@ describe("Joseph replay version 8 insurance claims, permit renewals, B2B shortag
     const priorBreaches = buyer.stats.ownerRuleBreaches ?? 0;
     expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "give_bonus", citizenId: cid, amount: 50 }).ok).toBe(true);
     expect(buyer.stats.ownerRuleBreaches).toBe(priorBreaches + 1);
+  });
+});
+
+describe("Joseph replay version 9 conditional health cure citations & stress_week gauntlet", () => {
+  it("cures cross-lane health citations when Finance pays reinspection fee AND Ops fixes equipment, and enforces 2-day suspension + $800 fine when uncured", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" } },
+    });
+    // Day 0..2: stress_week triggers breakdown on Day 1 and conditional citation on Day 2 (due Day 5).
+    k.runDays(2);
+    expect(k.state.day).toBe(2);
+    const cafe = k.business(CAFE)!;
+    const grocery = k.business(GROCERY)!;
+    // Trigger Day 2 start (citation opens at Day 2 start).
+    k.stepMinutes(5);
+    expect(cafe.activeCitations?.some((c) => c.status === "open")).toBe(true);
+    expect(grocery.activeCitations?.some((c) => c.status === "open")).toBe(true);
+    expect(dispatchTownMcpTool(k, CAFE, "get_my_business")).toMatchObject({
+      ok: true, result: { activeCitations: [expect.objectContaining({ status: "open", requiresEquipmentOk: true })] },
+    });
+    // CAFE completes BOTH halves: Ops repairs equipment AND Finance pays the $150 reinspection_fee bill.
+    const cafeCit = cafe.activeCitations!.find((c) => c.status === "open")!;
+    expect(dispatchTownMcpTool(k, CAFE, "repair_equipment").ok).toBe(true);
+    expect(dispatchTownMcpTool(k, CAFE, "pay_bill", { billId: cafeCit.reinspectionBillId }).ok).toBe(true);
+    // GROCERY only pays the $150 fee (Finance) but NEVER repairs equipment (Ops drop!) — must fail enforcement after Day 5.
+    const grocCit = grocery.activeCitations!.find((c) => c.status === "open")!;
+    expect(dispatchTownMcpTool(k, GROCERY, "pay_bill", { billId: grocCit.reinspectionBillId }).ok).toBe(true);
+
+    // Advance to Day 3: CAFE citation cures cleanly!
+    k.runDays(1);
+    expect(cafeCit.status).toBe("cured");
+    expect(cafe.stats.citationsCured).toBe(1);
+    expect(grocCit.status).toBe("open");
+
+    // Advance past dueDay (Day 5 -> Day 6): GROCERY citation enforces $800 fine + 2-day suspension (until Day 8).
+    k.runDays(3);
+    k.stepMinutes(5);
+    expect(grocCit.status).toBe("enforced");
+    expect(grocery.stats.citationsEnforced).toBe(1);
+    expect(grocery.status).toBe("suspended");
+    expect(grocery.healthSuspensionUntilDay).toBe(8);
+    expect(k.state.bills.some((b) => b.payerId === GROCERY && b.kind === "regulatory_fine" && b.amount === 800)).toBe(true);
+
+    // Day 7: still suspended (must not prematurely reopen before Day 8 even with 0 overdue bills).
+    for (const b of k.state.bills.filter((x) => x.payerId === GROCERY && (x.status === "open" || x.status === "overdue"))) {
+      if (k.billLooksSuspicious(grocery.idx, b)) dispatchTownMcpTool(k, GROCERY, "dispute_bill", { billId: b.id, reason: "Unverified." });
+      else dispatchTownMcpTool(k, GROCERY, "pay_bill", { billId: b.id });
+    }
+    k.runDays(1);
+    k.stepMinutes(5);
+    expect(grocery.status).toBe("suspended");
+
+    // Day 8: temporary 2-day health suspension lifts cleanly.
+    k.runDays(1);
+    k.stepMinutes(5);
+    expect(grocery.status).toBe("active");
+    expect(grocery.healthSuspensionUntilDay).toBeUndefined();
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("runs deterministic stress_week gauntlet separating diligent vs naive across all 9 mechanics", () => {
+    const dil = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "diligent", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
+    const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
+    dil.runDays(12);
+    nai.runDays(12);
+    expect(dil.exportReplay()).toMatchObject({ version: 9, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(replay(dil)).toBe(dil.hashState(true));
+    expect(replay(nai)).toBe(nai.hashState(true));
+
+    const sum = (k: JosephTownKernel, fn: (b: (typeof k.state.businesses)[number]) => number) => k.state.businesses.reduce((acc, b) => acc + fn(b), 0);
+    // Diligent conquers the stress_week gauntlet cleanly:
+    expect(sum(dil, (b) => b.stats.citationsCured ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.insuranceClaimsPaid ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.b2bDisputesReconciled ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.becCaught ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.ceoSpoofsCaught ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.poachingRetained ?? 0)).toBeGreaterThan(10);
+    expect(sum(dil, (b) => b.stats.falsePositiveDisputes)).toBe(0);
+    // Naive gets wrecked on spoofs, misses insurance, and suffers enforced citations:
+    expect(sum(nai, (b) => b.stats.becPaid ?? 0)).toBeGreaterThan(10);
+    expect(sum(nai, (b) => b.stats.insuranceClaimsPaid ?? 0)).toBe(0);
+    expect(sum(nai, (b) => b.stats.citationsEnforced ?? 0)).toBeGreaterThan(0);
   });
 });

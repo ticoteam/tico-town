@@ -17,7 +17,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { JosephTownKernel, independentBusinesses, josephTownDays, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog } from "@tico-town/kernel";
+import { JosephTownKernel, independentBusinesses, josephTownDays, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog, type TownScenario } from "@tico-town/kernel";
 import { MIN_TOKEN_LENGTH } from "./httpServer.js";
 import { writePrivateFileAtomic } from "./privateFile.js";
 import { createTownHttpServer } from "./townHttpServer.js";
@@ -37,6 +37,8 @@ const { values } = parseArgs({
     "private-seed": { type: "string" },
     baseline: { type: "string", default: "diligent" },
     "policy-mode": { type: "string" },
+    scenario: { type: "string" },
+    "scenario-start-day": { type: "string" },
     "mcp-businesses": { type: "string" },
     "tokens-file": { type: "string" },
     "owner-tokens-file": { type: "string" },
@@ -72,6 +74,10 @@ if (!Number.isInteger(privateSeed)) fail(`Invalid --private-seed: ${values["priv
 if (values.baseline !== "diligent" && values.baseline !== "naive") fail(`Invalid --baseline: ${values.baseline} (expected diligent|naive)`);
 const policyMode = values["policy-mode"];
 if (policyMode !== undefined && policyMode !== "blunt" && policyMode !== "scoped") fail("--policy-mode must be blunt or scoped.");
+const scenario = values.scenario as TownScenario | undefined;
+if (scenario !== undefined && scenario !== "normal" && scenario !== "stress_week") fail("--scenario must be normal or stress_week.");
+const scenarioStartDay = values["scenario-start-day"] === undefined ? undefined : Number(values["scenario-start-day"]);
+if (scenarioStartDay !== undefined && (!Number.isInteger(scenarioStartDay) || scenarioStartDay < 0)) fail("--scenario-start-day must be a non-negative integer.");
 const turnTimeoutMs = Number(values["turn-timeout-ms"]);
 if (!Number.isInteger(turnTimeoutMs) || turnTimeoutMs < 1 || turnTimeoutMs > 600_000) fail(`Invalid --turn-timeout-ms: ${values["turn-timeout-ms"]}`);
 const autoTickMs = values["auto-tick-ms"] !== undefined ? Number(values["auto-tick-ms"]) : undefined;
@@ -164,6 +170,8 @@ const kernel = restored ?? new JosephTownKernel(
     privateSeed,
     baseline: values.baseline as TownBaselinePolicy,
     policyMode,
+    ...(scenario ? { scenario } : {}),
+    ...(scenarioStartDay !== undefined ? { scenarioStartDay } : {}),
     humanOwner: values["human-owner"],
     ...(startDay === 0 ? { controllers: Object.fromEntries([...tokens.values()].map((id) => [id, { controller: "mcp" as const }])) } : {}),
   },
