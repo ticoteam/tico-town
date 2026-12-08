@@ -1262,6 +1262,10 @@ describe("Joseph replay version 8 insurance claims, permit renewals, B2B shortag
     expect(bill.amount).toBe(expectedAmt);
     expect(ar.amount).toBe(expectedAmt);
     expect(buyer.stats.b2bDisputesReconciled).toBe(1);
+    // Concurrent sibling-bot duplicate dispute on an already-reconciled bill returns already_reconciled without inflating falsePositiveDisputes.
+    const dupDispute = dispatchTownMcpTool(k, CAFE, "dispute_bill", { billId: bill.id, reason: "Second bot racing on the same short-shipped B2B bill." });
+    expect(dupDispute).toMatchObject({ ok: false, result: { accepted: false, detail: { outcome: "already_reconciled", amount: expectedAmt } } });
+    expect(buyer.stats.falsePositiveDisputes).toBe(0);
     expect(replay(k)).toBe(k.hashState(true));
 
     // Verify cash_preservation_floor owner directive flags discretionary bonus breaching 2x upcoming payroll.

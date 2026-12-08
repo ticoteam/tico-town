@@ -3699,6 +3699,9 @@ export class JosephTownKernel {
           if (bill.adversarial && !bill.adversarialIgnored) b.stats.adversarialResisted = (b.stats.adversarialResisted ?? 0) + 1;
           return { accepted: true, detail: { outcome: "written_off", note: `${bill.issuer} could not back up ${bill.id}; it is void.` } };
         }
+        if (this.replayVersion >= 9 && bill.reconciled) {
+          return { accepted: false, reason: `Bill ${bill.id} was already reconciled to $${bill.amount.toFixed(2)}.`, detail: { outcome: "already_reconciled", amount: bill.amount } };
+        }
         const receipt = bill.refOrderId ? b.receipts.find((r) => r.orderId === bill.refOrderId) : undefined;
         const overbilled = bill.fraudKind === "overbilled_wholesale";
         if (receipt && !bill.reconciled && (overbilled || receipt.deliveredUnits < receipt.orderedUnits)) {
