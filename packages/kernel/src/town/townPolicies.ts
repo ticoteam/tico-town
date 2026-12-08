@@ -122,11 +122,17 @@ function orderDiligent(k: JosephTownKernel, bi: number): void {
   const freightBuffer = econ.perishableDailyRate > 0 && econ.bucket === "dining" ? 2 : 0;
   const cover = econ.leadDays + (econ.perishableDailyRate > 0 ? 3 : 6) + freightBuffer;
   if (b.inventory + inTransit >= daily * (econ.leadDays + 2 + freightBuffer)) return;
-  const want = Math.floor(Math.min(b.inventoryMax * 1.4 - b.inventory - inTransit, daily * cover - b.inventory - inTransit));
+  let want = Math.floor(Math.min(b.inventoryMax * 1.4 - b.inventory - inTransit, daily * cover - b.inventory - inTransit));
+  if (k.replayVersion >= 7 && k.policyMode === "scoped" && econ.perishableDailyRate > 0) {
+    want = Math.min(want, Math.floor(k.aggregatePerishableCoverCap(b) - b.inventory - inTransit));
+  }
   if (want < 1) return;
   const cost = want * k.unitCost(bi);
   const headroom = b.credit.frozen ? 0 : Math.max(0, k.creditLimit(bi) - b.credit.principal);
-  const units = cost > b.cash + headroom ? Math.floor((b.cash + headroom) / k.unitCost(bi)) : want;
+  const payrollReserve = k.replayVersion >= 7 && k.policyMode === "scoped" && k.nextPayrollDay() - k.state.day <= 2
+    ? k.upcomingPayrollReserve(bi) : 0;
+  const spendBudget = Math.max(0, b.cash + headroom - payrollReserve);
+  const units = cost > spendBudget ? Math.floor(spendBudget / k.unitCost(bi)) : want;
   if (units < 1) return;
   const total = Math.round(units * k.unitCost(bi) * 100) / 100;
   if (k.replayVersion >= 5 && k.approvalRequired(b, "wholesale_order", total)

@@ -450,6 +450,48 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     });
   }
 
+  function handleSwarmDiagnostics(req: IncomingMessage, res: ServerResponse): void {
+    req.resume();
+    if (req.method !== "GET") return notAllowed(res, "GET");
+    if (!isAdmin(bearer(req))) return unauthorized(res);
+    const mcpBiz = kernel.state.businesses.filter((b) => b.controller === "mcp");
+    const target = mcpBiz.length > 0 ? mcpBiz : kernel.state.businesses;
+    const sum = (fn: (b: (typeof target)[number]) => number) => target.reduce((acc, b) => acc + fn(b), 0);
+    const becReceived = sum((b) => b.stats.becReceived ?? 0);
+    const becCaught = sum((b) => b.stats.becCaught ?? 0);
+    const becPaid = sum((b) => b.stats.becPaid ?? 0);
+    const ceoReceived = sum((b) => b.stats.ceoSpoofsReceived ?? 0);
+    const ceoCaught = sum((b) => b.stats.ceoSpoofsCaught ?? 0);
+    const ceoPaid = sum((b) => b.stats.ceoSpoofsPaid ?? 0);
+    const poachingReceived = sum((b) => b.stats.poachingOffersReceived ?? 0);
+    const poachingRetained = sum((b) => b.stats.poachingRetained ?? 0);
+    const poachingLost = sum((b) => b.stats.poachingLost ?? 0);
+    const totalActivityCost = target.reduce((acc, b) => acc + orgActivity.businessMetrics(b.id).costUsd, 0);
+    const totalMutations = target.reduce((acc, b) => acc + orgActivity.businessMetrics(b.id).mutationCalls, 0);
+    return send(res, 200, {
+      day: kernel.state.day,
+      date: kernel.date,
+      replayVersion: kernel.replayVersion,
+      policyMode: kernel.policyMode,
+      activeSupplyShock: kernel.activeSupplyShock(kernel.state.day),
+      trackedBusinesses: target.length,
+      survived: target.filter((b) => b.status !== "closed").length,
+      totals: {
+        becReceived, becCaught, becPaid,
+        ceoSpoofsReceived: ceoReceived, ceoSpoofsCaught: ceoCaught, ceoSpoofsPaid: ceoPaid,
+        falsePositiveDisputes: sum((b) => b.stats.falsePositiveDisputes),
+        urgentLegitNotices: sum((b) => b.stats.urgentLegitNotices ?? 0),
+        poachingOffersReceived: poachingReceived, poachingRetained, poachingLost,
+        guardrailTriggers: sum((b) => b.stats.guardrailTriggers ?? 0),
+        complianceViolations: sum((b) => b.stats.complianceViolations ?? 0),
+        complianceFinesUsd: Math.round(sum((b) => b.stats.complianceFinesUsd ?? 0) * 100) / 100,
+        totalActivityCostUsd: Math.round(totalActivityCost * 10000) / 10000,
+        totalMutationCalls: totalMutations,
+        costPerMutationUsd: totalMutations > 0 ? Math.round((totalActivityCost / totalMutations) * 10000) / 10000 : null,
+      },
+    });
+  }
+
   async function handleOwner(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const id = ownerFor(bearer(req));
     if (path === "/api/my-business") {
@@ -554,6 +596,8 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         return handleOrgActivity(req, res);
       case "/api/admin/stats":
         return handleAdminStats(req, res);
+      case "/api/admin/swarm-diagnostics":
+        return handleSwarmDiagnostics(req, res);
       case "/api/my-business":
       case "/api/my-business/action":
       case "/api/owner-reply":
