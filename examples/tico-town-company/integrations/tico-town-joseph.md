@@ -105,6 +105,7 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 | `hire_temp_staff` | `count` (integer 1–5), `days` (integer 1–30), optional `rationale` | Buy seven staff hours per person per day at minimum wage plus $3/hour, billed NET-7. |
 | `repair_equipment` | Optional `rationale` | Pay the current repair quote to restore capacity. |
 | `ask_owner` | `topic` (`credit_draw`, `large_bill`, `contract`, `equipment`, `staffing`, `pricing`, `other`), `question` (1–1,000 characters), optional `amount` ($0–$10,000,000), `urgency` (`low`, `normal`, `high`), `rationale` | Escalate a concrete decision, with the amount and your recommendation. |
+| `file_insurance_claim` | `claimId`, `claimedAmount`, `summary` (1–400 characters), optional `rationale` | File a commercial breakdown or storm-loss insurance claim for an open incident in `get_my_business` (`insuranceClaims`) up to `documentedLoss` (deductible applies; inflated claims are denied). |
 | `end_turn` | `minute` (nonnegative integer, required with the turn barrier) | Copy `absoluteMinute` from the turn's status. A stale acknowledgment fails. |
 
 ## Operating a Joseph storefront

@@ -441,6 +441,9 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       tile("Businesses", `${alive} / ${alive + k.closedBusinesses}`, `${k.closedBusinesses} closed${k.suspendedBusinesses ? ` · ${k.suspendedBusinesses} susp.` : ""}`, k.closedBusinesses > 0 ? "warn" : ""),
       tile("Jobless", pct(k.unemploymentRate), `${count(k.unemployed)} of ${count(k.laborForce)}`),
       tile("Fraud caught", f.fraudCaught === null ? "—" : count(f.fraudCaught), f.fraudCaught === null ? "private on live" : "fakes voided", f.fraudCaught ? "good" : ""),
+      ...(f.orgActivity && f.orgActivity.length > 0 ? [
+        tile("AI Swarm", `${new Set(f.orgActivity.map((e) => e.businessId)).size} orgs`, `${count(f.orgActivity.length)} live actions`, "good"),
+      ] : []),
     );
   }
 
@@ -509,6 +512,12 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     if (f.holiday) parts.push(h("span", { class: "jv-tag holiday", text: f.holiday }));
     parts.push(h("span", { class: "jv-tag wx", text: `${Math.round(wx.maxF)}°F / ${Math.round(wx.minF)}°F · ${titleCase(wx.condition)}${wx.snowCm > 0 ? ` · ${wx.snowCm} cm snow` : ""}` }));
     if (f.freightDelayed) parts.push(h("span", { class: "jv-tag warn", text: "OR-82 freight held" }));
+    if (f.activeSupplyShock) {
+      parts.push(h("span", {
+        class: "jv-tag warn",
+        text: `Supply shock: +${f.activeSupplyShock.surchargePct}% ${f.activeSupplyShock.label} (→ Day ${f.activeSupplyShock.endDay + 1})`,
+      }));
+    }
     parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));
     fill(bannerEl, ...parts);
   }

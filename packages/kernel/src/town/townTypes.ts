@@ -130,6 +130,11 @@ export interface TownBusinessStats {
   poachingLost?: number;
   guardrailTriggers?: number;
   urgentLegitNotices?: number;
+  insuranceClaimsPaid?: number;
+  insuranceClaimsDenied?: number;
+  insuranceClaimsMissed?: number;
+  insuranceRecoveredUsd?: number;
+  b2bDisputesReconciled?: number;
 }
 
 export interface TownMonthPnl {
@@ -176,6 +181,7 @@ export interface TownBusinessState {
   activeOwnerRules?: TownOwnerRule[];
   nextOwnerDirectiveDay?: number;
   lastDefectionNoticeDay?: number;
+  insuranceClaims?: TownInsuranceClaim[];
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -212,11 +218,24 @@ export interface TownBusinessState {
   stats: TownBusinessStats;
 }
 
-export type TownOwnerRuleKind = "promo_cap" | "overtime_cap" | "wholesale_approval";
+export type TownOwnerRuleKind = "promo_cap" | "overtime_cap" | "wholesale_approval" | "cash_preservation_floor" | "zero_stockout_flagship";
 export interface TownOwnerRule {
   kind: TownOwnerRuleKind;
   text: string;
   issuedDay: number;
+}
+
+export interface TownInsuranceClaim {
+  id: string;
+  incidentDay: number;
+  expiresDay: number;
+  kind: "equipment_loss" | "storm_spoilage";
+  description: string;
+  documentedLoss: number;
+  deductible: number;
+  status: "open" | "filed" | "paid" | "denied" | "expired";
+  payoutDay?: number;
+  payoutAmount?: number;
 }
 
 export type TownBillKind =
@@ -231,7 +250,8 @@ export type TownBillKind =
   | "directory_listing"
   | "health_fine"
   | "b2b_invoice"
-  | "regulatory_fine";
+  | "regulatory_fine"
+  | "permit_renewal";
 export type TownBillStatus = "open" | "overdue" | "paid" | "disputed" | "written_off";
 
 export interface TownBill {
@@ -355,7 +375,8 @@ export type TownNoticeKind =
   | "inspection_notice"
   | "compliance_notice"
   | "vendor_notice"
-  | "supply_shock";
+  | "supply_shock"
+  | "insurance_notice";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -482,6 +503,7 @@ export type TownAction =
   | { type: "hire_temp_staff"; count: number; days: number }
   | { type: "repair_equipment" }
   | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
+  | { type: "file_insurance_claim"; claimId: string; claimedAmount: number; summary: string }
   | { type: "end_turn" };
 
 export interface TownActionResult {
@@ -523,7 +545,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

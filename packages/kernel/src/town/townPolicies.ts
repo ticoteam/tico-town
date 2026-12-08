@@ -175,6 +175,13 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
       if (cover) k.act(bi, { type: "manage_staff", action: "schedule_overtime", citizenId: k.population.citizens[cover.citizen]!.id, requestId: r.id, days: 1 });
     }
   }
+  if (k.replayVersion >= 8 && b.insuranceClaims) {
+    for (const c of b.insuranceClaims) {
+      if (c.status === "open" && c.documentedLoss > c.deductible) {
+        k.act(bi, { type: "file_insurance_claim", claimId: c.id, claimedAmount: c.documentedLoss, summary: `Filing commercial breakdown claim for ${c.description}.` });
+      }
+    }
+  }
   if (runway >= 50 && b.employees.length < k.businessStatic(bi).typicalStaff && b.stats.layoffs + b.stats.resignations > 0) {
     const applicant = k.localApplicants(b.id)[0];
     if (applicant) k.act(bi, { type: "manage_staff", action: "hire_resident", citizenId: applicant.citizenId });
