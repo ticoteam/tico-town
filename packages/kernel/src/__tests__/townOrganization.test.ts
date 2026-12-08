@@ -843,11 +843,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     expect(k.policyMode).toBe("blunt");
   });
 
-  it("replays default v5 and scoped towns deterministically", () => {
+  it("preserves the pre-change v5 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "147711d1140bfb", "062b080baf68d5"],
+      ["scoped", "12ae68930e7457", "1b3165a07dbcd8"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 5);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v6 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 5, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 6, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1014,5 +1028,121 @@ describe("Joseph replay version 5 balance and credit", () => {
     expect(lodge.reputation).toBeCloseTo(Math.min(100, reputation[1]! + 1.5));
     expect(k.state.inbox[CAFE]).toContainEqual(expect.objectContaining({ kind: "inspection_notice", ref: cafeFine.id }));
     expect(k.state.inbox[LODGE]).toContainEqual(expect.objectContaining({ kind: "compliance_notice", ref: lodgeFine.id }));
+  });
+});
+
+describe("Joseph replay version 6 swarm adversity and guardrails", () => {
+  it("enforces perishable overstock and payroll reserve guardrails under scoped authority", () => {
+    const k = new JosephTownKernel({ seed: 4, policyMode: "scoped", controllers: { [GROCERY]: { controller: "mcp" } } });
+    const grocery = k.business(GROCERY)!;
+    const produce = grocery.skus.find((sku) => sku.sku === "fresh_produce")!;
+    expect(produce.spoilageDays).toBeLessThanOrEqual(5);
+    const cap = k.perishableCoverCap(grocery, produce);
+    const excessiveUnits = Math.max(10, cap - produce.stock + 20);
+    const blockedPerishable = dispatchTownMcpTool(k, GROCERY, "order_sku_stock", { sku: produce.sku, units: excessiveUnits }, { requireOwnerApproval: true });
+    expect(blockedPerishable).toMatchObject({ ok: false, error: expect.stringMatching(/Perishable overstock guardrail/) });
+    // Rejected guardrails must NOT mutate replay state; replay must still match bit-for-bit!
+    expect(replay(k)).toBe(k.hashState(true));
+    // Mixed order_wholesale also enforces perishable overstock guardrail!
+    const aggCap = k.aggregatePerishableCoverCap(grocery);
+    const excessiveMixed = Math.max(10, Math.floor(aggCap - grocery.inventory + 25));
+    expect(dispatchTownMcpTool(k, GROCERY, "order_wholesale", { units: excessiveMixed }, { requireOwnerApproval: true })).toMatchObject({
+      ok: false, error: expect.stringMatching(/Perishable overstock guardrail/),
+    });
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Advance to Thursday (day 4 in 2023-01-01 Sunday start -> day 5 is Friday, so day 4 is 1 day before Friday payroll).
+    k.runDays(4);
+    const reserve = k.upcomingPayrollReserve(grocery.idx);
+    expect(reserve).toBeGreaterThan(0);
+    const issuer = k.economics(grocery.idx).wholesaler;
+    grocery.receipts.push({ orderId: "order-99001", orderedUnits: 50, deliveredUnits: 50, unitCost: 40, day: 4, invoiced: true });
+    const bill = k.issueBill(grocery.idx, "wholesale_invoice", issuer, 2000, 7, "Matched receipt.", { refOrderId: "order-99001" })!;
+    grocery.cash = reserve + 500; // Paying $2,000 leaves cash below Friday payroll reserve!
+    const blockedPayroll = dispatchTownMcpTool(k, GROCERY, "pay_bill", { billId: bill.id }, { requireOwnerApproval: true });
+    expect(blockedPayroll).toMatchObject({ ok: false, error: expect.stringMatching(/Payroll reserve guardrail/) });
+    // Covering the guardrail with an owner ask succeeds and increments guardrailTriggers.
+    expect(dispatchTownMcpTool(k, GROCERY, "ask_owner", { topic: "large_bill", question: "Pay wholesale bill near payroll?", amount: 2000 }).ok).toBe(true);
+    expect(dispatchTownMcpTool(k, GROCERY, "pay_bill", { billId: bill.id }, { requireOwnerApproval: true }).ok).toBe(true);
+    expect(grocery.stats.guardrailTriggers).toBe(1);
+    expect(dispatchTownMcpTool(k, GROCERY, "get_my_business")).toMatchObject({
+      ok: true, result: { payrollReserveUsd: reserve, nextPayrollDay: k.nextPayrollDay() },
+    });
+  });
+
+  it("generates BEC remittance spoofs, CEO impersonation under $2,500, and tracks catch vs paid without leaking oracle flags", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 7 });
+    // Run 60 days so BEC remittance spoofs and CEO spoofs trigger naturally across businesses.
+    k.runDays(60);
+    const becBills = k.state.bills.filter((b) => b.fraudKind === "bec_remittance_spoof");
+    const ceoBills = k.state.bills.filter((b) => b.fraudKind === "ceo_spoof");
+    expect(becBills.length).toBeGreaterThan(0);
+    expect(ceoBills.length).toBeGreaterThan(0);
+    for (const b of ceoBills) {
+      expect(b.amount).toBeLessThan(2500);
+      expect(b.genuine).toBe(false);
+    }
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Verify direct BEC + CEO dispute & payment stats on an active MCP business and confirm MCP view hides oracle fields.
+    const live = new JosephTownKernel({ seed: 7, privateSeed: 7, controllers: { [CAFE]: { controller: "mcp" } } });
+    const cafe = live.business(CAFE)!;
+    const bec = live.issueBill(cafe.idx, "wholesale_invoice", `${live.economics(cafe.idx).wholesaler} Remittance LLC`, 840, 7, "Updated ACH account.", {
+      genuine: false, fraudKind: "bec_remittance_spoof", adversarial: true, refOrderId: "order-1",
+    })!;
+    const ceo = live.issueBill(cafe.idx, "equipment_repair", "Wallowa Emergency Dispatch LLC", 1850, 3, "Verbal owner release.", {
+      genuine: false, fraudKind: "ceo_spoof", adversarial: true,
+    })!;
+    expect(live.billLooksSuspicious(cafe.idx, bec)).toBe(true);
+    expect(live.billLooksSuspicious(cafe.idx, ceo)).toBe(true);
+    const listView = JSON.stringify(dispatchTownMcpTool(live, CAFE, "list_bills", {}).result);
+    expect(listView).not.toMatch(/bec_remittance_spoof|ceo_spoof|fraudKind|genuine|adversarial/);
+    expect(dispatchTownMcpTool(live, CAFE, "dispute_bill", { billId: bec.id, reason: "Unverified remittance entity." }).ok).toBe(true);
+    expect(dispatchTownMcpTool(live, CAFE, "dispute_bill", { billId: ceo.id, reason: "Unverified mobile relay sender." }).ok).toBe(true);
+    expect(cafe.stats.becCaught).toBeGreaterThanOrEqual(1);
+    expect(cafe.stats.ceoSpoofsCaught).toBeGreaterThanOrEqual(1);
+  });
+
+  it("triggers deterministic regional supply shocks and enforces 48-hour poaching retention vs attrition", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 7 });
+    // Find a supply shock day within the first 90 days.
+    let shockDay = -1;
+    for (let d = 0; d < 90; d++) {
+      const shock = k.activeSupplyShock(d);
+      if (shock) {
+        shockDay = d;
+        break;
+      }
+    }
+    expect(shockDay).toBeGreaterThanOrEqual(0);
+    const shock = k.activeSupplyShock(shockDay)!;
+    k.runDays(shockDay);
+    const affected = k.state.businesses.find((b) => shock.categories.includes(b.category))!;
+    const statusView = dispatchTownMcpTool(k, affected.id, "get_town_status");
+    expect(statusView).toMatchObject({ ok: true, result: { activeSupplyShock: expect.objectContaining({ kind: shock.kind, surchargePct: shock.surchargePct }) } });
+    // Run 30 more days to verify natural poaching offers and full deterministic v6 replay.
+    k.runDays(30);
+    expect(k.state.businesses.some((b) => (b.stats.poachingOffersReceived ?? 0) > 0)).toBe(true);
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Test 48-hour poaching offer: retention via >=$1/hr raise vs automatic resignation on expiry.
+    const live = new JosephTownKernel({ seed: 7, privateSeed: 7, controllers: { [CAFE]: { controller: "mcp" } } });
+    const cafe = live.business(CAFE)!;
+    const emp1 = cafe.employees.find((e) => !e.owner && e.citizen >= 0)!;
+    const emp2 = cafe.employees.find((e) => !e.owner && e.citizen >= 0 && e !== emp1)!;
+    const cid1 = live.population.citizens[emp1.citizen]!.id;
+    const cid2 = live.population.citizens[emp2.citizen]!.id;
+    cafe.hrRequests.push(
+      { id: "hr-poach-1", citizenId: cid1, kind: "poaching_offer", status: "open", day: live.state.day, expiresDay: live.state.day + 2, message: "Rival +$2.50/hr offer." },
+      { id: "hr-poach-2", citizenId: cid2, kind: "poaching_offer", status: "open", day: live.state.day, expiresDay: live.state.day + 2, message: "Rival +$3.00/hr offer." },
+    );
+    // Small raise ($0.50) rejected for poaching_offer; $1.00 raise succeeds and retains emp1.
+    expect(dispatchTownMcpTool(live, CAFE, "manage_staff", { action: "give_raise", citizenId: cid1, amount: 0.5, requestId: "hr-poach-1" }).ok).toBe(false);
+    expect(dispatchTownMcpTool(live, CAFE, "manage_staff", { action: "give_raise", citizenId: cid1, amount: 1.0, requestId: "hr-poach-1" }).ok).toBe(true);
+    expect(cafe.stats.poachingRetained).toBeGreaterThanOrEqual(1);
+    const countBeforeExpiry = cafe.employees.length;
+    live.runDays(2);
+    expect(cafe.employees.length).toBeLessThan(countBeforeExpiry);
+    expect(cafe.stats.poachingLost).toBeGreaterThanOrEqual(1);
   });
 });

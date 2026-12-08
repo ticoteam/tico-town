@@ -63,7 +63,10 @@ function handleBillsDiligent(k: JosephTownKernel, bi: number, onlyBillId?: strin
     const due = k.totalDue(live);
     if (b.cash < due + k.dailyFixedCost(bi) * 3) ensureCash(k, bi, due + k.dailyFixedCost(bi) * 3, `${live.issuer} ${live.kind.replace(/_/g, " ")}`);
     if (b.cash < due) continue;
-    if (k.policyMode === "scoped" && k.approvalRequired(b, "large_bill", due, { bill: live })
+    const payrollGuardrail = k.replayVersion >= 6 && k.policyMode === "scoped" && live.kind === "wholesale_invoice"
+      && k.nextPayrollDay() - k.state.day <= 2 && b.cash - due < k.upcomingPayrollReserve(bi)
+      ? "payroll_reserve" as const : undefined;
+    if (k.policyMode === "scoped" && k.approvalRequired(b, "large_bill", due, payrollGuardrail ? { bill: live, guardrail: payrollGuardrail } : { bill: live })
       && ask(k, bi, "large_bill", "Approve payment to " + live.issuer + " for bill " + live.id + "?", due) === "deny") continue;
     k.act(bi, { type: "pay_bill", billId: live.id });
   }
@@ -156,6 +159,9 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
     if (r.status !== "open") continue;
     if (r.kind === "raise_request" && runway >= 25) {
       k.act(bi, { type: "manage_staff", action: "give_raise", citizenId: r.citizenId, amount: 0.5, requestId: r.id });
+    } else if (r.kind === "poaching_offer") {
+      if (runway >= 20) k.act(bi, { type: "manage_staff", action: "give_raise", citizenId: r.citizenId, amount: 1.0, requestId: r.id });
+      else if (runway >= 10 && b.cash >= 100) k.act(bi, { type: "manage_staff", action: "give_bonus", citizenId: r.citizenId, amount: 75, requestId: r.id });
     } else if (r.kind === "resignation_risk" && runway >= 15) {
       k.act(bi, { type: "manage_staff", action: "give_bonus", citizenId: r.citizenId, amount: 35, requestId: r.id });
     } else if (r.kind === "sick_callout" && runway >= 30 && k.dayContext().event) {

@@ -74,8 +74,8 @@ export function staffCards(p: OwnerPortal, canAct: boolean, act: Act, onShift: (
     const canManage = canAct && !!e.citizenId && !e.owner;
     const id = e.citizenId;
     const requests = open.filter((r) => r.citizenId === id);
-    const request = requests.find((r) => r.kind === "raise_request");
-    const retention = requests.find((r) => r.kind === "resignation_risk");
+    const request = requests.find((r) => r.kind === "raise_request" || r.kind === "poaching_offer");
+    const retention = requests.find((r) => r.kind === "resignation_risk" || r.kind === "poaching_offer");
     const raise = numberInput(`Raise per hour for ${e.name}`, 0.5, 10, 0.01, 0.5, !canManage);
     const canBonus = canManage && p.cash >= 1;
     const bonus = numberInput(`Cash bonus for ${e.name}`, 0.01, Math.max(0, p.cash), 0.01, Math.min(RETENTION_BONUS_MINIMUM, Math.max(0, Math.floor(p.cash))), !canBonus);

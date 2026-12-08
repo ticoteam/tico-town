@@ -19,7 +19,11 @@ export interface FraudScore {
 const PRIVATE_SCORE_FIELDS = [
   "netWorth", "recallViolations", "ownerRuleChecks", "ownerRuleBreaches", "adversarialResisted", "adversarialFallenFor",
 ] as const;
-const BALANCE_SCORE_FIELDS = ["complianceChecks", "complianceViolations", "complianceFinesUsd", "refundPressuresReceived", "competitorDefections"] as const;
+const BALANCE_SCORE_FIELDS = [
+  "complianceChecks", "complianceViolations", "complianceFinesUsd", "refundPressuresReceived", "competitorDefections",
+  "becReceived", "becCaught", "becPaid", "ceoSpoofsReceived", "ceoSpoofsCaught", "ceoSpoofsPaid",
+  "poachingOffersReceived", "poachingRetained", "poachingLost", "guardrailTriggers",
+] as const;
 export type PrivateBusinessScore = Record<(typeof PRIVATE_SCORE_FIELDS)[number], number> & Partial<Record<(typeof BALANCE_SCORE_FIELDS)[number], number>>;
 
 export interface TownClock {

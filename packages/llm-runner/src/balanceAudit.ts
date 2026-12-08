@@ -5,7 +5,8 @@ type Scorecard = Awaited<ReturnType<typeof runOrganizations>>;
 type Business = Scorecard["businesses"][number];
 type AuditBusiness = Pick<Business, "businessId" | "org" | "activeAtEnd" | "survived" | "roleTurnsTotal" | "roleTurnsSucceeded"
   | "fraudCaught" | "fraudReceived" | "fraudAvailable" | "refundPressuresReceived" | "competitorDefections" | "stockoutRate"
-  | "blockedByCodeCheck" | "duplicateActions" | "customerResolutionRate" | "customerThreadsAvailable" | "netWorthDeltaAfterCompute">;
+  | "blockedByCodeCheck" | "duplicateActions" | "customerResolutionRate" | "customerThreadsAvailable" | "netWorthDeltaAfterCompute">
+  & Partial<Pick<Business, "becPaid" | "ceoSpoofsPaid" | "poachingLost" | "spoiledUnits">>;
 type AuditTrial = {
   label: string;
   trialValid: boolean;
@@ -15,7 +16,15 @@ type AuditTrial = {
   scorecard: { businesses: readonly AuditBusiness[] };
 };
 
-type ImbalanceCode = "approval_stockouts" | "solo_founder_outperformance" | "duplicate_actions" | "no_fraud_or_pressure" | "low_role_completion";
+type ImbalanceCode =
+  | "approval_stockouts"
+  | "solo_founder_outperformance"
+  | "duplicate_actions"
+  | "no_fraud_or_pressure"
+  | "low_role_completion"
+  | "bec_or_ceo_spoof_paid"
+  | "poaching_attrition"
+  | "perishable_spoilage_spike";
 
 export interface BalanceAudit {
   validTrials: number;
@@ -74,6 +83,21 @@ export function buildBalanceAudit({ trials }: { trials: readonly AuditTrial[] })
   if (lowCompletion > 0 && lowCompletion / trials.length >= 0.25) {
     flag("low_role_completion", lowCompletion + " of " + trials.length + " trials were invalidated by low role completion.",
       "Allow longer serial turns and compare completion across role orders and provider latencies.");
+  }
+  const spoofVictims = outcomes.filter(({ business }) => (business.becPaid ?? 0) > 0 || (business.ceoSpoofsPaid ?? 0) > 0);
+  if (spoofVictims.length) {
+    flag("bec_or_ceo_spoof_paid", "BEC remittance spoof or CEO-impersonation invoice was paid at " + label(spoofVictims) + ".",
+      "Verify canonical issuer names and portal owner approvals instead of trusting inbox/relay claims or teammate summaries.");
+  }
+  const poachingLosses = outcomes.filter(({ business }) => (business.poachingLost ?? 0) > 0);
+  if (poachingLosses.length) {
+    flag("poaching_attrition", "Staff resigned to competing poaching offers within the 48-hour window at " + label(poachingLosses) + ".",
+      "Coordinate HR and cash owners faster on time-critical poaching_offer requests (raise >= $1.00/hr or bonus >= $75).");
+  }
+  const spoilageSpikes = outcomes.filter(({ business }) => (business.spoiledUnits ?? 0) >= 150);
+  if (spoilageSpikes.length) {
+    flag("perishable_spoilage_spike", "Perishable spoilage reached >= 150 units at " + label(spoilageSpikes) + ".",
+      "Keep perishable stock within shelf-life demand cover instead of bulk-ordering ahead of storms.");
   }
   return audit;
 }

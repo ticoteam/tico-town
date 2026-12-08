@@ -3,13 +3,15 @@ import type { TownBusinessState, TownEmployee } from "./townTypes.js";
 
 export const HR_REQUEST_LIMIT = 15;
 export const RETENTION_BONUS_MINIMUM = 25;
+export const POACHING_BONUS_MINIMUM = 75;
+export const POACHING_RAISE_MINIMUM = 1.0;
 export const STAFF_ACTIONS = ["give_raise", "give_bonus", "schedule_overtime", "hire_resident", "layoff"] as const;
 export type TownStaffAction = (typeof STAFF_ACTIONS)[number];
 
 export interface TownHrRequest {
   id: string;
   citizenId: string;
-  kind: "raise_request" | "sick_callout" | "resignation_risk";
+  kind: "raise_request" | "sick_callout" | "resignation_risk" | "poaching_offer";
   status: "open" | "resolved" | "expired";
   day: number;
   expiresDay: number;
