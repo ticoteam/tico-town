@@ -211,6 +211,21 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "file_insurance_claim",
+    description: "File a commercial property insurance claim with Wallowa Mutual Commercial Insurance for an open incident in get_my_business (`insuranceClaims`). Claim honestly up to documentedLoss; inflated claims are denied.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        claimId: id("Open insurance claim id."),
+        claimedAmount: number(0.01),
+        summary: message(400),
+        rationale,
+      },
+      required: ["claimId", "claimedAmount", "summary"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "end_turn",
     description: "Finish your turn so the clock can move (turn-barrier servers). Pass absoluteMinute from get_town_status to avoid ending a later turn by mistake.",
     inputSchema: { type: "object", properties: { minute: { type: "integer", minimum: 0 } }, additionalProperties: false },
@@ -511,6 +526,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     reviews: b.reviews.slice(-5),
     customerThreads: b.customerThreads.filter((t) => t.status === "open").slice(-3).map(threadView),
     hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
+    ...(k.replayVersion >= 8 ? { insuranceClaims: (b.insuranceClaims ?? []).filter((c) => c.status === "open" || c.status === "filed").slice(-5) } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
   };
@@ -690,6 +706,13 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
         ...(input.amount !== undefined ? { amount: input.amount as number } : {}),
         ...(input.urgency !== undefined ? { urgency: input.urgency as "low" | "normal" | "high" } : {}),
       });
+    case "file_insurance_claim":
+      return act({
+        type: "file_insurance_claim",
+        claimId: input.claimId as string,
+        claimedAmount: input.claimedAmount as number,
+        summary: input.summary as string,
+      });
     case "end_turn":
       if (input.minute !== undefined && input.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(input.minute, 20)}.` };
       return act({ type: "end_turn" });
@@ -722,6 +745,7 @@ export function buildTownPublicState(k: JosephTownKernel) {
     event: ctx.event,
     holiday: ctx.holiday,
     freightDelayed: ctx.freightDelayed,
+    activeSupplyShock: k.replayVersion >= 6 ? k.activeSupplyShock(ctx.day) : null,
     kpis: kp,
     activeTourists: s.parties.filter((p) => p.kind === "tourist" && (p.arrivedDay < ctx.day || s.minute >= p.arriveMinute) && !(p.departMinute >= 0 && s.minute >= p.departMinute)).reduce((x, p) => x + p.size, 0),
     businesses: s.businesses.map((b, bi) => {

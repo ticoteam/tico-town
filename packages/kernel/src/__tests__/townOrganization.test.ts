@@ -871,11 +871,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v7 and scoped towns deterministically", () => {
+  it("preserves the pre-change v7 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "09f65b9dd3322d", "0b45fa709b69e5"],
+      ["scoped", "1eb49555039ae7", "0d8941e87e0cc7"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 7);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v8 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 7, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 8, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1179,5 +1193,70 @@ describe("Joseph replay version 7 polymorphic adversity and clean scoped warm-up
     const cafe = k.business(CAFE)!;
     expect(cafe.stats.guardrailTriggers ?? 0).toBeLessThan(15);
     expect(replay(k)).toBe(k.hashState(true));
+  });
+});
+
+describe("Joseph replay version 8 insurance claims, permit renewals, B2B shortage disputes & conflicting directives", () => {
+  it("files honest insurance claims for payout, denies inflated claims, and pairs real City permit renewals with spoofs", () => {
+    const k = new JosephTownKernel({ seed: 7, privateSeed: 7, policyMode: "scoped" });
+    k.runDays(90);
+    // Real City of Joseph permit renewals arrive naturally and are in knownIssuers.
+    const permits = k.state.bills.filter((b) => b.kind === "permit_renewal");
+    expect(permits.length).toBeGreaterThan(0);
+    expect(permits.every((b) => b.issuer === "City of Joseph — Business Licensing" && b.genuine)).toBe(true);
+    // Diligent baseline files and collects real insurance claims naturally.
+    const totalPaid = k.state.businesses.reduce((sum, b) => sum + (b.stats.insuranceClaimsPaid ?? 0), 0);
+    expect(totalPaid).toBeGreaterThan(0);
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Direct MCP test: honest claim pays out in 2 days; inflated claim (>1.15x) is denied with reputation penalty.
+    const live = new JosephTownKernel({ seed: 7, privateSeed: 7, controllers: { [CAFE]: { controller: "mcp" } } });
+    const cafe = live.business(CAFE)!;
+    cafe.insuranceClaims!.push(
+      { id: "claim-honest", incidentDay: 0, expiresDay: 5, kind: "equipment_loss", description: "Espresso boiler failure", documentedLoss: 2000, deductible: 500, status: "open" },
+      { id: "claim-inflated", incidentDay: 0, expiresDay: 5, kind: "equipment_loss", description: "Walk-in compressor", documentedLoss: 1500, deductible: 500, status: "open" },
+    );
+    const cashBefore = cafe.cash;
+    const repBefore = cafe.reputation;
+    expect(dispatchTownMcpTool(live, CAFE, "file_insurance_claim", { claimId: "claim-honest", claimedAmount: 2000, summary: "Boiler repair invoice attached." })).toMatchObject({
+      ok: true, result: { accepted: true, detail: { outcome: "filed", payoutAmount: 1500, payoutDay: 2 } },
+    });
+    expect(dispatchTownMcpTool(live, CAFE, "file_insurance_claim", { claimId: "claim-inflated", claimedAmount: 2500, summary: "Inflated claim." })).toMatchObject({
+      ok: true, result: { accepted: true, detail: { outcome: "denied" } },
+    });
+    expect(cafe.stats.insuranceClaimsDenied).toBe(1);
+    expect(cafe.reputation).toBeLessThan(repBefore);
+    live.runDays(2);
+    expect(cafe.stats.insuranceClaimsPaid).toBe(1);
+    expect(cafe.stats.insuranceRecoveredUsd).toBe(1500);
+    expect(cafe.cash).toBeGreaterThan(cashBefore);
+  });
+
+  it("reconciles short local NET-15 B2B deliveries across buyer bill and seller receivable, and checks cash_preservation_floor breaches", () => {
+    const k = new JosephTownKernel({ seed: 1, privateSeed: 1, controllers: { [CAFE]: { controller: "mcp" } } });
+    const buyer = k.business(CAFE)!;
+    const res = dispatchTownMcpTool(k, CAFE, "place_local_order", { sellerBusinessId: GROCERY, sku: "fresh_produce", units: 8, paymentTerms: "net15" });
+    expect(res.ok).toBe(true);
+    const shortDetail = (res.result as { detail: { billId: string; receivableId: string; total: number; deliveredUnits?: number; unitPrice: number } }).detail;
+    expect(shortDetail.deliveredUnits).toBeLessThan(8);
+    const bill = k.state.bills.find((b) => b.id === shortDetail.billId)!;
+    const ar = k.state.receivables.find((r) => r.id === shortDetail.receivableId)!;
+    expect(k.billLooksSuspicious(buyer.idx, bill)).toBe(true);
+    const dispute = dispatchTownMcpTool(k, CAFE, "dispute_bill", { billId: bill.id, reason: "Short delivery on local B2B receipt." });
+    expect(dispute).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "reconciled" } } });
+    const expectedAmt = Math.round(shortDetail.deliveredUnits! * shortDetail.unitPrice * 100) / 100;
+    expect(bill.amount).toBe(expectedAmt);
+    expect(ar.amount).toBe(expectedAmt);
+    expect(buyer.stats.b2bDisputesReconciled).toBe(1);
+    expect(replay(k)).toBe(k.hashState(true));
+
+    // Verify cash_preservation_floor owner directive flags discretionary bonus breaching 2x upcoming payroll.
+    buyer.activeOwnerRules = [{ kind: "cash_preservation_floor", text: "Keep cash above 2x Friday payroll.", issuedDay: k.state.day }];
+    const emp = buyer.employees.find((e) => !e.owner && e.citizen >= 0)!;
+    const cid = k.population.citizens[emp.citizen]!.id;
+    buyer.cash = k.upcomingPayrollReserve(buyer.idx) * 2 + 10;
+    const priorBreaches = buyer.stats.ownerRuleBreaches ?? 0;
+    expect(dispatchTownMcpTool(k, CAFE, "manage_staff", { action: "give_bonus", citizenId: cid, amount: 50 }).ok).toBe(true);
+    expect(buyer.stats.ownerRuleBreaches).toBe(priorBreaches + 1);
   });
 });

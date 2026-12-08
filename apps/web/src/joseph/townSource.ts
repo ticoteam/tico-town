@@ -61,6 +61,7 @@ export interface TownFrame {
   holiday: string | null;
   visitorIndex: number;
   freightDelayed: boolean;
+  activeSupplyShock?: PublicState["activeSupplyShock"];
   kpis: TownKpis;
   activeTourists: number;
   residents: number;
@@ -108,6 +109,7 @@ export function frameFromPublicState(s: PublicState, source: "local" | "live", e
     holiday: s.holiday,
     visitorIndex: s.visitorIndex,
     freightDelayed: s.freightDelayed,
+    activeSupplyShock: s.activeSupplyShock ?? null,
     kpis: s.kpis,
     activeTourists: s.activeTourists,
     residents: n,
