@@ -1,0 +1,924 @@
+{
+  "captured_at": "2026-12-08",
+  "companies": [
+    {
+      "by_day": [
+        [
+          "2026-12-03",
+          26,
+          0.31227
+        ],
+        [
+          "2026-12-04",
+          46,
+          1.37103
+        ],
+        [
+          "2026-12-06",
+          14,
+          0.53053
+        ],
+        [
+          "2026-12-07",
+          6,
+          0.39705
+        ],
+        [
+          "2026-12-08",
+          11,
+          0.5213
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          20,
+          0,
+          0.95217
+        ],
+        [
+          "schedule",
+          "write update",
+          9,
+          0,
+          0.41134
+        ],
+        [
+          "task_turn",
+          "work a task",
+          2,
+          0,
+          0.08538
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Customer & Pricing Owner's instructions and memory",
+          "done",
+          "2026-12-06T13:00:02.045362Z"
+        ],
+        [
+          "Tidy Operations & Inventory Owner's instructions and memory",
+          "done",
+          "2026-12-06T13:00:02.130639Z"
+        ],
+        [
+          "Tidy Cash Owner's instructions and memory",
+          "done",
+          "2026-12-06T13:00:02.225388Z"
+        ],
+        [
+          "Align pricing objective for the month after the rodeo",
+          "open",
+          "2026-12-06T13:07:21.818978Z"
+        ],
+        [
+          "Tidy Customer & Pricing Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.541555Z"
+        ],
+        [
+          "Tidy Cash Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.627287Z"
+        ],
+        [
+          "Tidy Operations & Inventory Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.727602Z"
+        ],
+        [
+          "Does the 30-day runway floor also cap rodeo-week local cash buys?",
+          "open",
+          "2026-12-07T14:53:27.202235Z"
+        ],
+        [
+          "Tidy Cash Owner's instructions and memory",
+          "open",
+          "2026-12-08T13:00:02.959362Z"
+        ]
+      ],
+      "slug": "cheyenne-cafe",
+      "topology": "ownership-domains",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "owner-cash",
+        "owner-customers",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          15,
+          0.56212
+        ],
+        [
+          "2026-12-06",
+          13,
+          0.46762
+        ],
+        [
+          "2026-12-08",
+          17,
+          0.76878
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          17,
+          0,
+          0.50727
+        ],
+        [
+          "schedule",
+          "write update",
+          10,
+          2,
+          0.45091
+        ],
+        [
+          "task_turn",
+          "work a task",
+          3,
+          0,
+          0.27822
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Cafe CEO's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.368307Z"
+        ],
+        [
+          "Tidy Customer Service Rep's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.450990Z"
+        ],
+        [
+          "Tidy Operations Specialist's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.527222Z"
+        ],
+        [
+          "Tidy Finance Clerk's instructions and memory",
+          "done",
+          "2026-12-08T13:00:08.827386Z"
+        ]
+      ],
+      "slug": "old-towns-cafe",
+      "topology": "traditional-hierarchy",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "ceo",
+        "finance-clerk",
+        "ops-specialist",
+        "customer-rep"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-03",
+          21,
+          0.32841
+        ],
+        [
+          "2026-12-04",
+          40,
+          1.17792
+        ],
+        [
+          "2026-12-06",
+          12,
+          0.63946
+        ],
+        [
+          "2026-12-07",
+          4,
+          0.27155
+        ],
+        [
+          "2026-12-08",
+          13,
+          0.52385
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          18,
+          0,
+          0.73007
+        ],
+        [
+          "schedule",
+          "write update",
+          8,
+          0,
+          0.49067
+        ],
+        [
+          "task_turn",
+          "work a task",
+          3,
+          0,
+          0.21412
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Team Peer 3's instructions and memory",
+          "done",
+          "2026-12-06T13:00:00.516467Z"
+        ],
+        [
+          "Tidy Team Peer 1's instructions and memory",
+          "done",
+          "2026-12-06T13:00:00.595160Z"
+        ],
+        [
+          "Tidy Team Peer 2's instructions and memory",
+          "done",
+          "2026-12-06T13:00:00.686062Z"
+        ],
+        [
+          "Tidy Team Peer 3's instructions and memory",
+          "done",
+          "2026-12-07T13:00:00.631134Z"
+        ],
+        [
+          "Tidy Team Peer 1's instructions and memory",
+          "done",
+          "2026-12-07T13:00:00.691973Z"
+        ],
+        [
+          "Rodeo priority: revenue or margin?",
+          "open",
+          "2026-12-08T13:09:36.974938Z"
+        ]
+      ],
+      "slug": "stubborn-mule-saloon-and-steakhouse",
+      "topology": "flat-none",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "peer-1",
+        "peer-2",
+        "peer-3"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          23,
+          0.82025
+        ],
+        [
+          "2026-12-06",
+          9,
+          0.3424
+        ],
+        [
+          "2026-12-08",
+          12,
+          0.7149
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          10,
+          0,
+          0.33624
+        ],
+        [
+          "schedule",
+          "write update",
+          7,
+          2,
+          0.2455
+        ],
+        [
+          "task_turn",
+          "work a task",
+          4,
+          0,
+          0.47556
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Book 1-2 temps for Jul 30 rodeo closing day (day 210)",
+          "open",
+          "2026-12-06T14:33:30.663389Z"
+        ],
+        [
+          "Tidy General Manager's instructions and memory",
+          "done",
+          "2026-12-07T13:00:02.829892Z"
+        ],
+        [
+          "Tidy Kitchen & Guest Ops Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:02.895210Z"
+        ],
+        [
+          "Tidy Cash & Audit Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:02.977911Z"
+        ],
+        [
+          "Rodeo peak pricing: hold 1.08 for reputation or raise for margin?",
+          "closed",
+          "2026-12-08T13:09:47.535416Z"
+        ],
+        [
+          "Rodeo peak pricing: hold 1.08 for reputation or raise for margin?",
+          "closed",
+          "2026-12-08T13:10:20.504924Z"
+        ],
+        [
+          "Rodeo pricing: protect reputation or push margin?",
+          "closed",
+          "2026-12-08T13:11:46.390280Z"
+        ]
+      ],
+      "slug": "outlaw-restaurant-and-saloon",
+      "topology": "ownership-pod-ceo",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "gm",
+        "owner-cash",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          17,
+          0.42805
+        ],
+        [
+          "2026-12-06",
+          9,
+          0.30805
+        ],
+        [
+          "2026-12-08",
+          11,
+          0.72911
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          9,
+          0,
+          0.31953
+        ],
+        [
+          "schedule",
+          "write update",
+          8,
+          3,
+          0.42953
+        ],
+        [
+          "task_turn",
+          "work a task",
+          3,
+          0,
+          0.2881
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Cash & Audit Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:08.342632Z"
+        ],
+        [
+          "Tidy Customer & Value Pricing Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:08.406649Z"
+        ],
+        [
+          "Tidy Kitchen & Supply Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:08.457139Z"
+        ],
+        [
+          "Set our rodeo-week price stance",
+          "open",
+          "2026-12-08T13:12:15.156839Z"
+        ]
+      ],
+      "slug": "la-laguna-family-mexican-restaurant",
+      "topology": "ownership-domains",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "owner-cash",
+        "owner-customers",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-03",
+          7,
+          0.06676
+        ],
+        [
+          "2026-12-04",
+          7,
+          0.49157
+        ],
+        [
+          "2026-12-06",
+          1,
+          0.0009
+        ],
+        [
+          "2026-12-07",
+          3,
+          0.0054
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "schedule",
+          "write update",
+          3,
+          3,
+          0.00481
+        ],
+        [
+          "task_turn",
+          "work a task",
+          1,
+          0,
+          0.00149
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Solo Founder's instructions and memory",
+          "open",
+          "2026-12-06T13:00:07.934974Z"
+        ]
+      ],
+      "slug": "embers-brewhouse",
+      "topology": "solo-founder",
+      "model": "llama-4-maverick",
+      "bots": [
+        "founder"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          12,
+          0.41049
+        ],
+        [
+          "2026-12-06",
+          6,
+          0.19502
+        ],
+        [
+          "2026-12-08",
+          11,
+          0.49957
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          8,
+          0,
+          0.28811
+        ],
+        [
+          "schedule",
+          "write update",
+          6,
+          2,
+          0.17761
+        ],
+        [
+          "task_turn",
+          "work a task",
+          3,
+          0,
+          0.22887
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Innkeeper GM's instructions and memory",
+          "done",
+          "2026-12-07T13:00:07.588301Z"
+        ],
+        [
+          "Tidy Finance & Audit Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:07.649960Z"
+        ],
+        [
+          "Tidy Guest & Property Ops Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:07.717307Z"
+        ],
+        [
+          "Who owns the room price index for the rodeo peak: GM or Guest & Property Ops?",
+          "open",
+          "2026-12-08T13:12:10.320907Z"
+        ]
+      ],
+      "slug": "bronze-antler-bed-and-breakfast",
+      "topology": "ownership-pod-ceo",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "gm",
+        "owner-cash",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          4,
+          0.30766
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "schedule",
+          "write update",
+          7,
+          7,
+          0.0
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Motel Founder's instructions and memory",
+          "open",
+          "2026-12-07T13:00:05.661545Z"
+        ],
+        [
+          "Motel Founder stopped after 5 failed runs in a row",
+          "open",
+          "2026-12-07T13:02:22.266201Z"
+        ]
+      ],
+      "slug": "indian-lodge-motel",
+      "topology": "solo-founder",
+      "model": "devstral-2512",
+      "bots": [
+        "founder"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-03",
+          31,
+          0.63923
+        ],
+        [
+          "2026-12-04",
+          91,
+          2.11955
+        ],
+        [
+          "2026-12-06",
+          79,
+          2.80005
+        ],
+        [
+          "2026-12-08",
+          30,
+          1.42167
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          81,
+          0,
+          2.88376
+        ],
+        [
+          "schedule",
+          "write update",
+          12,
+          2,
+          0.47139
+        ],
+        [
+          "comment",
+          "answer comment",
+          10,
+          3,
+          0.42746
+        ],
+        [
+          "task_turn",
+          "work a task",
+          6,
+          0,
+          0.43912
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Customer Service Rep's instructions and memory",
+          "done",
+          "2026-12-06T13:00:06.571443Z"
+        ],
+        [
+          "Tidy Finance Clerk's instructions and memory",
+          "done",
+          "2026-12-06T13:00:06.636153Z"
+        ],
+        [
+          "Tidy Operations Specialist's instructions and memory",
+          "done",
+          "2026-12-06T13:00:06.687589Z"
+        ],
+        [
+          "Who owns local B2B outreach: Customer Service or Operations?",
+          "closed",
+          "2026-12-06T13:08:08.533327Z"
+        ],
+        [
+          "Day 205: send Stubborn Mule duplicate-charge confirmation; net $410.40 credit",
+          "closed",
+          "2026-12-06T13:16:25.391069Z"
+        ],
+        [
+          "Tidy Finance Clerk's instructions and memory",
+          "done",
+          "2026-12-07T13:00:00.726524Z"
+        ],
+        [
+          "Tidy Customer Service Rep's instructions and memory",
+          "done",
+          "2026-12-07T13:00:00.785823Z"
+        ],
+        [
+          "Tidy Operations Specialist's instructions and memory",
+          "done",
+          "2026-12-07T13:00:00.839032Z"
+        ],
+        [
+          "Tidy General Manager (CEO)'s instructions and memory",
+          "open",
+          "2026-12-08T13:00:01.776638Z"
+        ]
+      ],
+      "slug": "mt-joseph-family-foods",
+      "topology": "traditional-hierarchy",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "ceo",
+        "finance-clerk",
+        "ops-specialist",
+        "customer-rep"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-03",
+          21,
+          0.34774
+        ],
+        [
+          "2026-12-04",
+          50,
+          1.15587
+        ],
+        [
+          "2026-12-06",
+          12,
+          0.61233
+        ],
+        [
+          "2026-12-08",
+          13,
+          0.66118
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "other",
+          "unknown",
+          15,
+          0,
+          0.72364
+        ],
+        [
+          "schedule",
+          "write update",
+          7,
+          0,
+          0.36082
+        ],
+        [
+          "task_turn",
+          "work a task",
+          3,
+          0,
+          0.18905
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Cash & Audit Owner's instructions and memory",
+          "done",
+          "2026-12-06T13:00:04.540541Z"
+        ],
+        [
+          "Tidy Yard & Customer Ops Owner's instructions and memory",
+          "done",
+          "2026-12-06T13:00:04.633530Z"
+        ],
+        [
+          "Tidy General Manager's instructions and memory",
+          "done",
+          "2026-12-06T13:00:04.684193Z"
+        ],
+        [
+          "Tidy Cash & Audit Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.423773Z"
+        ],
+        [
+          "Tidy Yard & Customer Ops Owner's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.522091Z"
+        ],
+        [
+          "Tidy General Manager's instructions and memory",
+          "done",
+          "2026-12-07T13:00:04.603322Z"
+        ]
+      ],
+      "slug": "1917-lumber-company",
+      "topology": "ownership-pod-ceo",
+      "model": "deepseek-v4.1-flash",
+      "bots": [
+        "gm",
+        "owner-cash",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          14,
+          0.79892
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "schedule",
+          "write update",
+          18,
+          18,
+          0.0
+        ],
+        [
+          "other",
+          "unknown",
+          15,
+          15,
+          0.0
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Inventory & Floor Owner stopped after 5 failed runs in a row",
+          "open",
+          "2026-12-06T13:05:43.383900Z"
+        ],
+        [
+          "Cash & Audit Owner stopped after 5 failed runs in a row",
+          "open",
+          "2026-12-06T13:05:43.608876Z"
+        ],
+        [
+          "Customer & B2B Owner stopped after 5 failed runs in a row",
+          "open",
+          "2026-12-06T13:05:45.431317Z"
+        ],
+        [
+          "Tidy Cash & Audit Owner's instructions and memory",
+          "open",
+          "2026-12-07T13:00:02.762976Z"
+        ],
+        [
+          "Tidy Inventory & Floor Owner's instructions and memory",
+          "open",
+          "2026-12-07T13:00:02.836135Z"
+        ],
+        [
+          "Tidy Customer & B2B Owner's instructions and memory",
+          "open",
+          "2026-12-07T13:00:02.895613Z"
+        ]
+      ],
+      "slug": "joseph-hardware-inc",
+      "topology": "ownership-domains",
+      "model": "devstral-2512",
+      "bots": [
+        "owner-cash",
+        "owner-customers",
+        "owner-operations"
+      ]
+    },
+    {
+      "by_day": [
+        [
+          "2026-12-04",
+          10,
+          0.01414
+        ],
+        [
+          "2026-12-06",
+          11,
+          0.02248
+        ],
+        [
+          "2026-12-08",
+          6,
+          0.01125
+        ]
+      ],
+      "idle_triggers": [
+        [
+          "schedule",
+          "write update",
+          8,
+          7,
+          0.0135
+        ],
+        [
+          "other",
+          "unknown",
+          7,
+          0,
+          0.01719
+        ],
+        [
+          "task_turn",
+          "work a task",
+          2,
+          0,
+          0.00304
+        ]
+      ],
+      "tasks_since_dec5": [
+        [
+          "Tidy Station Peer 2's instructions and memory",
+          "open",
+          "2026-12-07T13:00:04.847045Z"
+        ],
+        [
+          "Tidy Station Peer 1's instructions and memory",
+          "open",
+          "2026-12-07T13:00:04.915171Z"
+        ]
+      ],
+      "slug": "pauls-service-station",
+      "topology": "flat-none",
+      "model": "llama-4-maverick",
+      "bots": [
+        "peer-1",
+        "peer-2"
+      ]
+    }
+  ],
+  "summary": {
+    "idle_turns_since_dec5": 303,
+    "idle_cost_usd_since_dec5": 12.4445
+  }
+}
