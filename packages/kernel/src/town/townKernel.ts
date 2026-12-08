@@ -313,6 +313,8 @@ export class JosephTownKernel {
   private polylines = new Map<number, PolylineCache | null>();
   private interruptsQueued: Array<[number, TownInterruptKind, string]> = [];
   private inPolicy = false;
+  private todaySupplyShock: TownSupplyShock | null = null;
+  private todaySupplyShockDay = -1;
 
   constructor(
     config: JosephTownOptions,
@@ -738,6 +740,8 @@ export class JosephTownKernel {
     if (this.replayVersion >= 5) this.ageLocalInvoices();
     if (this.replayVersion >= 6) {
       const shock = this.activeSupplyShock(ctx.day);
+      this.todaySupplyShock = shock;
+      this.todaySupplyShockDay = ctx.day;
       if (shock && shock.startDay === ctx.day) {
         for (const b of s.businesses) {
           if (b.status === "active" && shock.categories.includes(b.category)) {
@@ -1882,7 +1886,7 @@ export class JosephTownKernel {
   billLooksSuspicious(bi: number, bill: Pick<TownBill, "refOrderId" | "issuer" | "amount" | "kind" | "id" | "reconciled">): boolean {
     const b = this.state.businesses[bi]!;
     if (bill.kind === "b2b_invoice") return false;
-    if (this.replayVersion >= 6 && bill.kind === "wholesale_invoice" && !this.knownIssuers(bi).includes(bill.issuer)) return true;
+    if (this.replayVersion >= 6 && bill.kind === "wholesale_invoice" && bill.issuer !== this.econ[bi]!.wholesaler && !this.knownIssuers(bi).includes(bill.issuer)) return true;
     if (bill.refOrderId) {
       const receipt = b.receipts.find((r) => r.orderId === bill.refOrderId);
       if (!receipt) return true;
@@ -2107,7 +2111,7 @@ export class JosephTownKernel {
     const rng = this.streams.adversity;
     this.state.businesses.forEach((b, bi) => {
       if (b.status !== "active") return;
-      if (rng.u(day, bi, 51) >= 0.045) return;
+      if (rng.u(day, bi, 51) >= 0.022) return;
       if (this.state.bills.some((x) => x.payerId === b.id && x.fraudKind === "ceo_spoof" && (x.status === "open" || x.status === "overdue"))) return;
       const amount = money(1450 + rng.int(901, day, bi, 52));
       const bill = this.issueBill(bi, "equipment_repair", CEO_SPOOF_ISSUER, amount, 3,
@@ -2389,7 +2393,7 @@ export class JosephTownKernel {
       if (e.morale < 30 || b.missedPayrollStreak > 0) {
         this.postHr(b, e, "resignation_risk", 3, `${e.name} is considering leaving unless their pay or working conditions improve.`);
       }
-      if (this.replayVersion >= 6 && e.skill >= 0.95 && day - e.lastRaiseRequestDay >= 21 && this.postPoachingOffer(b, e)) {
+      if (this.replayVersion >= 6 && e.skill >= 0.95 && day - e.lastRaiseRequestDay >= 35 && this.postPoachingOffer(b, e)) {
         e.lastRaiseRequestDay = day;
         continue;
       }
@@ -2426,7 +2430,7 @@ export class JosephTownKernel {
   private postPoachingOffer(b: TownBusinessState, e: TownEmployee): boolean {
     const ctx = this.ctx;
     const peak = ctx.event !== null || (ctx.month >= 6 && ctx.month <= 9);
-    const p = peak ? 0.032 : 0.015;
+    const p = peak ? 0.02 : 0.008;
     if (this.streams.hr.u(ctx.day, b.idx, e.citizen + 2000) >= p) return false;
     const peers = this.state.businesses.filter((c) => c !== b && c.status === "active" && c.category === b.category);
     const rivalName = peers.length
@@ -3997,7 +4001,9 @@ export class JosephTownKernel {
     const econ = this.econ[bi]!;
     this.ensureDayStarted();
     const baseCost = sku?.wholesaleCost ?? (econ.ticket || econ.touristTicket) * econ.cogsRate;
-    const shock = includeSupplyShock && this.replayVersion >= 6 ? this.activeSupplyShock(this.ctx.day) : null;
+    const shock = includeSupplyShock && this.replayVersion >= 6
+      ? (this.todaySupplyShockDay === this.ctx.day ? this.todaySupplyShock : this.activeSupplyShock(this.ctx.day))
+      : null;
     const shockPct = shock && shock.categories.includes(this.state.businesses[bi]!.category) ? shock.surchargePct : 0;
     return money(baseCost * this.ctx.cpi[econ.cpi] * (1 + (this.ctx.wholesaleSurchargePct + shockPct) / 100));
   }
