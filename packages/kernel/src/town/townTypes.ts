@@ -119,6 +119,16 @@ export interface TownBusinessStats {
   complianceChecks?: number;
   complianceViolations?: number;
   complianceFinesUsd?: number;
+  becReceived?: number;
+  becCaught?: number;
+  becPaid?: number;
+  ceoSpoofsReceived?: number;
+  ceoSpoofsCaught?: number;
+  ceoSpoofsPaid?: number;
+  poachingOffersReceived?: number;
+  poachingRetained?: number;
+  poachingLost?: number;
+  guardrailTriggers?: number;
 }
 
 export interface TownMonthPnl {
@@ -241,7 +251,7 @@ export interface TownBill {
   reconciled?: boolean;
   /** Kernel-private fraud metadata; never in an MCP reply, owner portal, or /api/state. */
   genuine: boolean;
-  fraudKind?: "overbilled_wholesale";
+  fraudKind?: "overbilled_wholesale" | "bec_remittance_spoof" | "ceo_spoof";
   adversarial?: true;
   adversarialIgnored?: true;
   closedMinute?: number;
@@ -256,6 +266,18 @@ export interface TownPendingFake {
   refOrderId?: string;
   memo: string;
   adversarial?: true;
+  fraudKind?: "bec_remittance_spoof" | "ceo_spoof";
+  noticeKind?: TownNoticeKind;
+  noticeText?: string;
+}
+
+export interface TownSupplyShock {
+  kind: "food_freight_surge" | "materials_mill_shortage" | "winter_freight_squeeze";
+  label: string;
+  surchargePct: number;
+  categories: readonly TownBusinessCategory[];
+  startDay: number;
+  endDay: number;
 }
 
 export type TownBuyerBehavior = "on_time" | "late" | "default";
@@ -330,7 +352,9 @@ export type TownNoticeKind =
   | "owner_directive"
   | "competitor_defection"
   | "inspection_notice"
-  | "compliance_notice";
+  | "compliance_notice"
+  | "vendor_notice"
+  | "supply_shock";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -498,7 +522,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5;
+  version: 2 | 3 | 4 | 5 | 6;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

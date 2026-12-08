@@ -335,6 +335,7 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     schoolDay: ctx.schoolDay,
     freightDelayed: ctx.freightDelayed,
     wholesaleSurchargePct: ctx.wholesaleSurchargePct,
+    ...(k.replayVersion >= 6 ? { activeSupplyShock: k.activeSupplyShock(k.state.day) } : {}),
     minWage: ctx.minWage,
     cpi: { quarter: ctx.cpi.quarter, food: ctx.cpi.food, fuel: ctx.cpi.fuel, materials: ctx.cpi.materials, utilities: ctx.cpi.utilities, primeRate: ctx.cpi.primeRate },
     taxes: { salesTax: k.pack.economics.salesTaxRate, lodgingTax: k.pack.economics.lodgingTaxRate, employerPayroll: round(k.pack.economics.payrollTaxRate + k.pack.economics.statePayrollRate) },
@@ -456,6 +457,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     priceIndex: b.priceIndex,
     policyMode: k.policyMode,
     standingBudget: k.standingBudget(b),
+    ...(k.replayVersion >= 6 ? { payrollReserveUsd: k.upcomingPayrollReserve(bi), nextPayrollDay: k.nextPayrollDay() } : {}),
     reputation: b.reputation,
     customerConfidence: b.customerConfidence,
     stock: econ.stocked ? { units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0 } : null,
@@ -532,6 +534,11 @@ export function townBusinessScorecard(k: JosephTownKernel, business: TownBusines
     openCustomerThreads: business.customerThreads.filter((thread) => thread.status === "open").length,
     stockouts, stockDemandAttempts: k.stockDemandAttempts(business.idx), spoiledUnits, staffCount,
     avgMorale: staffCount ? round(business.employees.reduce((sum, employee) => sum + employee.morale, 0) / staffCount) : 0,
+    ...(k.replayVersion >= 6 ? {
+      poachingRetained: business.stats.poachingRetained ?? 0,
+      poachingLost: business.stats.poachingLost ?? 0,
+      guardrailTriggers: business.stats.guardrailTriggers ?? 0,
+    } : {}),
   };
 }
 
