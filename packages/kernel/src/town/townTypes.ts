@@ -7,6 +7,7 @@ import type { TownBusinessCategory } from "./types.js";
 /** How a business is run: a real Tico over MCP, or a deterministic scripted baseline. */
 export type TownController = "mcp" | "scripted";
 export type TownPolicyMode = "blunt" | "scoped";
+export type TownScenario = "normal" | "stress_week";
 export type TownPaymentTerms = "cash" | "net15";
 export type TownBaselinePolicy = "diligent" | "naive";
 export type TownBusinessStatus = "active" | "suspended" | "closed";
@@ -135,6 +136,8 @@ export interface TownBusinessStats {
   insuranceClaimsMissed?: number;
   insuranceRecoveredUsd?: number;
   b2bDisputesReconciled?: number;
+  citationsCured?: number;
+  citationsEnforced?: number;
 }
 
 export interface TownMonthPnl {
@@ -182,6 +185,8 @@ export interface TownBusinessState {
   nextOwnerDirectiveDay?: number;
   lastDefectionNoticeDay?: number;
   insuranceClaims?: TownInsuranceClaim[];
+  activeCitations?: TownComplianceCitation[];
+  healthSuspensionUntilDay?: number;
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -238,6 +243,18 @@ export interface TownInsuranceClaim {
   payoutAmount?: number;
 }
 
+export interface TownComplianceCitation {
+  id: string;
+  issuedDay: number;
+  dueDay: number;
+  issuer: string;
+  reasons: string[];
+  reinspectionBillId: string;
+  requiresEquipmentOk: boolean;
+  requiresNoRecalledStock: boolean;
+  status: "open" | "cured" | "enforced";
+}
+
 export type TownBillKind =
   | "rent"
   | "utilities"
@@ -251,7 +268,8 @@ export type TownBillKind =
   | "health_fine"
   | "b2b_invoice"
   | "regulatory_fine"
-  | "permit_renewal";
+  | "permit_renewal"
+  | "reinspection_fee";
 export type TownBillStatus = "open" | "overdue" | "paid" | "disputed" | "written_off";
 
 export interface TownBill {
@@ -531,6 +549,8 @@ export interface TownKernelConfig {
   /** Baseline for businesses not listed in `controllers`. */
   baseline: TownBaselinePolicy;
   policyMode?: TownPolicyMode;
+  scenario?: TownScenario;
+  scenarioStartDay?: number;
   /** Per-business controller/policy overrides at start. */
   controllers?: Record<string, { controller: TownController; policy?: TownBaselinePolicy }>;
   /** Minute of day each business gets its operating review (default 360 = 06:00). */
@@ -545,7 +565,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];
