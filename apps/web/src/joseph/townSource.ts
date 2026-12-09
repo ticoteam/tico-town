@@ -16,7 +16,7 @@ import { HttpError, LiveError, normalizeServerUrl } from "./liveSession.js";
 import { bizLight, type BizLight } from "./townGeo.js";
 import { readOrgActivity } from "./orgActivity.js";
 
-export type PublicState = ReturnType<typeof buildTownPublicState> & { orgActivity?: PublicOrgActivity[] };
+export type PublicState = ReturnType<typeof buildTownPublicState> & { orgActivity?: PublicOrgActivity[]; swarmCostUsd?: number };
 export type CitizenProfile = NonNullable<ReturnType<typeof buildCitizenProfile>>;
 export type OwnerPortal = ReturnType<typeof buildOwnerPortal> & { orgActivity?: PrivateOrgActivity[] };
 
@@ -62,6 +62,8 @@ export interface TownFrame {
   visitorIndex: number;
   freightDelayed: boolean;
   activeSupplyShock?: PublicState["activeSupplyShock"];
+  openCitationsCount?: number;
+  swarmCostUsd?: number;
   kpis: TownKpis;
   activeTourists: number;
   residents: number;
@@ -110,6 +112,8 @@ export function frameFromPublicState(s: PublicState, source: "local" | "live", e
     visitorIndex: s.visitorIndex,
     freightDelayed: s.freightDelayed,
     activeSupplyShock: s.activeSupplyShock ?? null,
+    openCitationsCount: typeof s.openCitationsCount === "number" ? s.openCitationsCount : 0,
+    swarmCostUsd: typeof s.swarmCostUsd === "number" ? s.swarmCostUsd : 0,
     kpis: s.kpis,
     activeTourists: s.activeTourists,
     residents: n,

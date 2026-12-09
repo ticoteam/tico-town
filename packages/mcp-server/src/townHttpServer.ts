@@ -493,6 +493,10 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         citationsCured: sum((b) => b.stats.citationsCured ?? 0),
         citationsEnforced: sum((b) => b.stats.citationsEnforced ?? 0),
         citationsOpen: sum((b) => (b.activeCitations ?? []).filter((c) => c.status === "open").length),
+        chargebacksWon: sum((b) => b.stats.chargebacksWon ?? 0),
+        chargebacksAccepted: sum((b) => b.stats.chargebacksAccepted ?? 0),
+        chargebacksLost: sum((b) => b.stats.chargebacksLost ?? 0),
+        codOrdersPlaced: sum((b) => b.stats.codOrdersPlaced ?? 0),
         complianceViolations: sum((b) => b.stats.complianceViolations ?? 0),
         complianceFinesUsd: Math.round(sum((b) => b.stats.complianceFinesUsd ?? 0) * 100) / 100,
         totalActivityCostUsd: Math.round(totalActivityCost * 10000) / 10000,
@@ -616,10 +620,12 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
         return send(res, 200, { ok: true, town: kernel.pack.meta.id, policyMode: kernel.policyMode, date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished });
-      case "/api/state":
+      case "/api/state": {
         req.resume();
         if (req.method !== "GET") return notAllowed(res, "GET");
-        return send(res, 200, { ...buildTownPublicState(kernel), orgActivity: orgActivity.publicEntries() });
+        const swarmCostUsd = Math.round(kernel.state.businesses.reduce((acc, b) => acc + orgActivity.businessMetrics(b.id).costUsd, 0) * 10000) / 10000;
+        return send(res, 200, { ...buildTownPublicState(kernel), orgActivity: orgActivity.publicEntries(), swarmCostUsd });
+      }
       default:
         req.resume();
         return serveStatic(req, res, path);
