@@ -3153,7 +3153,8 @@ export class JosephTownKernel {
       && bill.kind === "wholesale_invoice"
       && bill.issuer === wholesaler
       && bill.genuine
-      && (bill.status === "overdue" || this.billIsPastDue(bill))
+      && (bill.status === "open" || bill.status === "overdue")
+      && this.billIsPastDue(bill)
       && this.now - bill.dueMinute >= 5 * TOWN_DAY_MINUTES
     );
   }

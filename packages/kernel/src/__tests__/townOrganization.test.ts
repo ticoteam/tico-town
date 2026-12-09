@@ -1450,6 +1450,15 @@ describe("Joseph replay version 10 card chargebacks & wholesaler COD credit hold
     k.runDays(3);
     expect(k.state.bills.some((b) => b.payerId === HARDWARE && b.refOrderId === codOrderId)).toBe(false);
     expect(billsBeforeCod).toBeGreaterThanOrEqual(1);
+
+    // Paying the overdue wholesale invoice immediately lifts the COD hold (paid historical bills must NOT re-trigger COD!).
+    for (const b of k.state.bills.filter((x) => x.payerId === HARDWARE && x.kind === "wholesale_invoice" && (x.status === "open" || x.status === "overdue"))) {
+      k.applyAction(HARDWARE, { type: "pay_bill", billId: b.id }, { byOwner: true });
+    }
+    expect(k.hasOverdueWholesalerCreditHold(hw)).toBe(false);
+    expect(dispatchTownMcpTool(k, HARDWARE, "get_my_business")).toMatchObject({
+      ok: true, result: { stock: { wholesalerCreditHold: false } },
+    });
     expect(replay(k)).toBe(k.hashState(true));
   });
 });

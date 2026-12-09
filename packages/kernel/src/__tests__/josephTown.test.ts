@@ -260,7 +260,7 @@ describe("Joseph kernel", () => {
     expect(Math.max(...july)).toBeGreaterThan(3 * Math.max(...jan));
   }, 30_000);
 
-  it("runs all four years (2023-01-01 → 2026-12-31) in under 20 CPU seconds", () => {
+  it("runs all four years (2023-01-01 → 2026-12-31) in under 20 CPU seconds", async () => {
     const k = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED }, pack);
     const started = cpuUsage();
     let cafeSales = 0;
@@ -276,9 +276,12 @@ describe("Joseph kernel", () => {
     expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status").result).toMatchObject({ day: 1461, time: "00:00", absoluteMinute: k.now });
     expect(elapsed.user + elapsed.system).toBeLessThan(20_000_000);
     expect(k.kpis().aliveBusinesses).toBeGreaterThanOrEqual(35);
+    // Yield between 4-year runs so Vitest's worker RPC heartbeat never starves on 2-vCPU CI runners.
+    await new Promise((resolve) => setImmediate(resolve));
     const naive = new JosephTownKernel({ seed: 1, privateSeed: PRIVATE_SEED, baseline: "naive" }, pack);
     naive.runDays(1461);
     expect(naive.kpis().aliveBusinesses).toBeLessThanOrEqual(k.kpis().aliveBusinesses - 10);
+    await new Promise((resolve) => setImmediate(resolve));
     expect(JosephTownKernel.replay(JSON.parse(JSON.stringify(k.exportReplay())), pack).hashState(true)).toBe(k.hashState(true));
     const cafeStockouts = k.business("cheyenne-cafe")!.stats.stockouts;
     expect(cafeStockouts / (cafeSales + cafeStockouts)).toBeLessThan(0.05);
