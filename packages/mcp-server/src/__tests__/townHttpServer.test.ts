@@ -286,7 +286,7 @@ describe("Joseph PR 12 HTTP contracts", () => {
 
   it("documents every advertised Joseph tool", () => {
     const page = readFileSync(new URL("../../../../examples/tico-town-company/integrations/tico-town-joseph.md", import.meta.url), "utf8");
-    expect(TOWN_MCP_TOOLS).toHaveLength(33);
+    expect(TOWN_MCP_TOOLS).toHaveLength(35);
     for (const tool of TOWN_MCP_TOOLS) expect(page).toContain(`| \`${tool.name}\` |`);
   });
 });
@@ -636,4 +636,20 @@ it("validates org chart and reports scoped metrics only through admin stats", as
   const feed = await (await get(base, "/api/state")).json();
   expect(feed.orgActivity[0]).toMatchObject({ orgChart: "ownership-domains", role: "owner-cash" });
   expect(feed.orgActivity[0]).not.toHaveProperty("telemetry");
+});
+
+it("supports event-driven stopOnInterrupts fast-forward ticks and admin compute-cost P&L billing", async () => {
+  const { base, kernel } = await start();
+  const cashBefore = kernel.business("cheyenne-cafe")!.cash;
+  expect((await post(base, "/api/admin/charge-compute", CAFE_TICO, { businessId: "cheyenne-cafe", amountUsd: 12.5 })).status).toBe(401);
+  const chargeRes = await post(base, "/api/admin/charge-compute", ADMIN, { businessId: "cheyenne-cafe", amountUsd: 12.5, memo: "Test LLM bill" });
+  expect(chargeRes.status).toBe(200);
+  expect(kernel.business("cheyenne-cafe")!.cash).toBeCloseTo(cashBefore - 12.5, 2);
+
+  const tickRes = await post(base, "/api/tick", ADMIN, { days: 14, stopOnInterrupts: true });
+  expect(tickRes.status).toBe(200);
+  const tickBody = await tickRes.json();
+  expect(tickBody.daysAdvanced).toBeGreaterThanOrEqual(1);
+  expect(tickBody.daysAdvanced).toBeLessThanOrEqual(14);
+  expect(Array.isArray(tickBody.wokenBusinessIds)).toBe(true);
 });

@@ -224,6 +224,19 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
       }
     }
   }
+  if (k.replayVersion >= 14 && b.leaseRenewals) {
+    for (const lr of b.leaseRenewals) {
+      if (lr.status !== "open") continue;
+      if (lr.roundsUsed === 0) {
+        const target = Math.round(lr.currentRent * 1.05 * 100) / 100;
+        if (target < lr.proposedRent) {
+          k.act(bi, { type: "negotiate_lease", leaseId: lr.id, decision: "counter", proposedRent: target });
+          continue;
+        }
+      }
+      k.act(bi, { type: "negotiate_lease", leaseId: lr.id, decision: "accept" });
+    }
+  }
   if (runway >= 50 && b.employees.length < k.businessStatic(bi).typicalStaff && b.stats.layoffs + b.stats.resignations > 0) {
     const applicant = k.localApplicants(b.id)[0];
     if (applicant) k.act(bi, { type: "manage_staff", action: "hire_resident", citizenId: applicant.citizenId });

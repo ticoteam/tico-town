@@ -353,9 +353,10 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     }
     const params = await readJson(req, res);
     if (!params) return;
-    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs", "expectedAbsoluteMinute", "requireAllTurns"].includes(k));
+    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs", "expectedAbsoluteMinute", "requireAllTurns", "stopOnInterrupts"].includes(k));
     if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
-    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs, expectedAbsoluteMinute, requireAllTurns = false } = params;
+    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs, expectedAbsoluteMinute, requireAllTurns = false, stopOnInterrupts = false } = params;
+    if (typeof stopOnInterrupts !== "boolean") return send(res, 400, { error: "stopOnInterrupts must be a boolean." });
     if (minutes !== undefined && days !== undefined) return send(res, 400, { error: "Send minutes or days, not both." });
     if (minutes !== undefined && (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_TICK_MINUTES)) {
       return send(res, 400, { error: `minutes must be an integer from 1 to ${MAX_TICK_MINUTES}.` });
@@ -389,10 +390,47 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
       return send(res, 409, { error: "The turn barrier timed out without advancing.", absoluteMinute: kernel.now, timedOut, turnTimeouts: { ...turnTimeouts } });
     }
     if (turnBarrier) endedTurn.clear();
-    if (days !== undefined) kernel.runDays(days as number);
-    else kernel.stepMinutes((minutes as number | undefined) ?? 5);
+    let daysAdvanced: number | undefined;
+    let stoppedEarly = false;
+    let wokenBusinessIds: string[] = [];
+    const wakeReasons: Record<string, string[]> = {};
+    if (days !== undefined && stopOnInterrupts) {
+      const CRISIS_KINDS = new Set(["recall", "equipment_breakdown", "lease_notice", "auction_notice", "chargeback_notice", "inspection_notice", "compliance_notice", "supply_shock", "insurance_notice"]);
+      const mcpActive = () => kernel.state.businesses.filter((b) => b.controller === "mcp" && b.status !== "closed");
+      const lastSeq = new Map<string, number>();
+      for (const b of mcpActive()) lastSeq.set(b.id, kernel.state.inbox[b.id]?.at(-1)?.seq ?? 0);
+      let advanced = 0;
+      for (let i = 0; i < (days as number) && !kernel.finished; i++) {
+        kernel.runDays(1);
+        advanced++;
+        const woken = new Set<string>();
+        for (const b of mcpActive()) {
+          const prev = lastSeq.get(b.id) ?? 0;
+          const fresh = (kernel.state.inbox[b.id] ?? []).filter((n) => n.seq > prev);
+          const hits = fresh.filter((n) => n.interrupt !== undefined || n.priority === "high" || CRISIS_KINDS.has(n.kind));
+          if (hits.length > 0) {
+            woken.add(b.id);
+            wakeReasons[b.id] = [...new Set(hits.map((n) => n.interrupt ?? n.kind))];
+          }
+        }
+        if (woken.size > 0) {
+          wokenBusinessIds = [...woken].sort();
+          stoppedEarly = advanced < (days as number);
+          break;
+        }
+      }
+      daysAdvanced = advanced;
+    } else if (days !== undefined) {
+      kernel.runDays(days as number);
+    } else {
+      kernel.stepMinutes((minutes as number | undefined) ?? 5);
+    }
     options.onAdvance?.();
-    send(res, 200, { date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished, kpis: kernel.kpis(), ...(turnBarrier ? { timedOut, turnTimeouts: { ...turnTimeouts } } : {}) });
+    send(res, 200, {
+      date: kernel.date, day: kernel.state.day, minute: kernel.state.minute, absoluteMinute: kernel.now, finished: kernel.finished, kpis: kernel.kpis(),
+      ...(turnBarrier ? { timedOut, turnTimeouts: { ...turnTimeouts } } : {}),
+      ...(stopOnInterrupts ? { daysAdvanced, stoppedEarly, wokenBusinessIds, wakeReasons } : {}),
+    });
   }
 
   function handleAdminStats(req: IncomingMessage, res: ServerResponse): void {
@@ -507,6 +545,11 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         contractsLostToOverask: sum((b) => b.stats.contractsLostToOverask ?? 0),
         supplyContractsSigned: sum((b) => b.stats.supplyContractsSigned ?? 0),
         supplyLockSavingsUsd: Math.round(sum((b) => b.stats.supplyLockSavingsUsd ?? 0) * 100) / 100,
+        standingAutoPays: sum((b) => b.stats.standingAutoPays ?? 0),
+        standingAutoOrders: sum((b) => b.stats.standingAutoOrders ?? 0),
+        leasesNegotiated: sum((b) => b.stats.leasesNegotiated ?? 0),
+        leaseAnnualSavingsUsd: Math.round(sum((b) => b.stats.leaseAnnualSavingsUsd ?? 0) * 100) / 100,
+        computeBilledUsd: Math.round(sum((b) => b.stats.computeBilledUsd ?? 0) * 100) / 100,
         complianceViolations: sum((b) => b.stats.complianceViolations ?? 0),
         complianceFinesUsd: Math.round(sum((b) => b.stats.complianceFinesUsd ?? 0) * 100) / 100,
         totalActivityCostUsd: Math.round(totalActivityCost * 10000) / 10000,
@@ -622,6 +665,21 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         return handleAdminStats(req, res);
       case "/api/admin/swarm-diagnostics":
         return handleSwarmDiagnostics(req, res);
+      case "/api/admin/charge-compute": {
+        if (req.method !== "POST") return notAllowed(res, "POST");
+        if (!isAdmin(bearer(req))) {
+          req.resume();
+          return unauthorized(res);
+        }
+        const body = await readJson(req, res);
+        if (!body) return;
+        const { businessId, amountUsd, memo } = body;
+        if (typeof businessId !== "string" || typeof amountUsd !== "number") {
+          return send(res, 400, { error: "Send { businessId: string, amountUsd: number, memo?: string }." });
+        }
+        const charged = kernel.chargeComputeCost(businessId, amountUsd, typeof memo === "string" ? memo : undefined);
+        return send(res, charged.ok ? 200 : 400, charged);
+      }
       case "/api/my-business":
       case "/api/my-business/action":
       case "/api/owner-reply":

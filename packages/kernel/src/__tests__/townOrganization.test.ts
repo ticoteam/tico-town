@@ -955,11 +955,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v13 and scoped towns deterministically", () => {
+  it("preserves the pre-change v13 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "189b6769ced332", "1573b32ce78078"],
+      ["scoped", "0c0385645af88e", "08c3c427440570"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 13);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v14 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 13, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 14, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1398,7 +1412,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 13, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 14, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 
@@ -1687,5 +1701,59 @@ describe("Joseph replay version 13 Wallowa County pack & Round 9 calibration fix
     const cafeOffer = k.state.offers.find((o) => o.businessId === CAFE && o.status === "open")!;
     expect(cafeOffer.units).toBeGreaterThanOrEqual(12);
     expect(cafeOffer.amount / cafeOffer.units).toBeLessThan(k.economics(k.business(CAFE)!.idx).ticket);
+  });
+});
+
+describe("Joseph replay version 14 multi-year standing policies, lease renewals & compute P&L billing", () => {
+  it("runs standing auto-ops between reviews without ever auto-paying suspicious/fake bills", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped",
+      controllers: { [CAFE]: { controller: "mcp" } },
+    });
+    const cafe = k.business(CAFE)!;
+    expect(dispatchTownMcpTool(k, CAFE, "set_standing_policy", {
+      autoPayRecurringMaxUsd: 5000,
+      autoReorderBelowRatio: 0.45,
+      autoReorderTargetRatio: 0.7,
+      autoPayVerifiedWholesaleMaxUsd: 4000,
+    }).ok).toBe(true);
+    // Over a 14-day bi-weekly interval with zero manual MCP calls, standing policy auto-reorders and pays verified bills cleanly while NEVER auto-paying suspicious/fake bills!
+    k.runDays(14);
+    expect(cafe.status).toBe("active");
+    expect(cafe.stats.standingAutoPays).toBeGreaterThan(0);
+    expect(cafe.stats.standingAutoOrders).toBeGreaterThan(0);
+    expect(cafe.stats.fakesPaid).toBe(0);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("negotiates annual commercial lease renewals without leaking minAcceptableRent, and replays compute cost charges", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" } },
+    });
+    k.runDays(1);
+    k.stepMinutes(5);
+    const view = dispatchTownMcpTool(k, CAFE, "get_my_business");
+    expect(view.ok).toBe(true);
+    const leases = (view.result as { leaseRenewals: Array<Record<string, unknown>> }).leaseRenewals;
+    expect(leases).toHaveLength(1);
+    // Oracle-free: landlord's private floor must never leak over MCP.
+    expect("minAcceptableRent" in leases[0]!).toBe(false);
+    const leaseId = leases[0]!.id as string;
+    const currentRent = leases[0]!.currentRent as number;
+    // Counter at +8% (above landlord floor +3..7% and below proposed +10..18%) -> immediate negotiated savings!
+    const counterAmt = Math.round(currentRent * 1.08 * 100) / 100;
+    const negRes = dispatchTownMcpTool(k, CAFE, "negotiate_lease", { leaseId, decision: "counter", proposedRent: counterAmt });
+    expect(negRes).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "negotiated", monthlyRent: counterAmt } } });
+    expect(k.business(CAFE)!.stats.leasesNegotiated).toBe(1);
+    expect(k.business(CAFE)!.stats.leaseAnnualSavingsUsd).toBeGreaterThan(0);
+
+    // Charge real LLM compute spend directly to business P&L and verify bit-for-bit replay!
+    const cashBefore = k.business(CAFE)!.cash;
+    const billed = k.chargeComputeCost(CAFE, 42.5, "Monthly DeepSeek API spend");
+    expect(billed.ok).toBe(true);
+    expect(k.business(CAFE)!.cash).toBeCloseTo(cashBefore - 42.5, 2);
+    expect(k.business(CAFE)!.stats.computeBilledUsd).toBe(42.5);
+    expect(replay(k)).toBe(k.hashState(true));
   });
 });
