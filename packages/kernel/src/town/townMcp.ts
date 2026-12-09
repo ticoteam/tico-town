@@ -382,7 +382,7 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     });
   }
   return {
-    town: "Joseph, Oregon",
+    town: k.pack.meta.name,
     date: ctx.date,
     time: hhmm(k.state.minute),
     day: k.state.day,

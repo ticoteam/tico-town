@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   JosephTownKernel, MCP_MAX_PAYLOAD_BYTES, TOWN_MCP_TOOLS, addStock, buildLocalSuppliers, buildOwnerPortal, buildTownPublicState,
-  createTownStreams, dispatchTownMcpTool, loadJosephOregonPack, parseOpeningHours, skuDemandWeight, takeStock, townMoney, townWireBytes, visitThreadDetails, type TownCustomerThread,
+  createTownStreams, dispatchTownMcpTool, loadJosephOregonPack, loadWallowaCountyPack, parseOpeningHours, skuDemandWeight, takeStock, townMoney, townWireBytes, visitThreadDetails, type TownCustomerThread,
 } from "../index.js";
 
 const CAFE = "cheyenne-cafe";
@@ -941,11 +941,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v12 and scoped towns deterministically", () => {
+  it("preserves the pre-change v12 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "0d1684ad54b134", "1e30a7fc16d56e"],
+      ["scoped", "007a52c8884664", "013d5fecc2292c"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 12);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v13 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 12, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 13, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1384,7 +1398,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 12, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 13, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 
@@ -1635,5 +1649,43 @@ describe("Joseph replay version 12 contract negotiation, forward supply rate loc
     // Public state exposes activeSupplyLocksCount cleanly.
     expect(buildTownPublicState(k).activeSupplyLocksCount).toBe(1);
     expect(replay(k)).toBe(k.hashState(true));
+  });
+});
+
+describe("Joseph replay version 13 Wallowa County pack & Round 9 calibration fixes", () => {
+  it("loads and validates Wallowa County pack (7,553 residents, 73 independents, 2023-2026) and replays deterministically", () => {
+    const pack = loadWallowaCountyPack();
+    expect(pack.meta.id).toBe("wallowa-county-or");
+    expect(pack.meta.name).toBe("Wallowa County, Oregon");
+    expect(pack.demographics.population).toBe(7553);
+    expect(pack.businesses.filter((b) => b.ticoEligible && b.role === "independent")).toHaveLength(73);
+    expect(pack.weather.length).toBeGreaterThanOrEqual(1430);
+    const k = new JosephTownKernel({ seed: 3, privateSeed: 3, policyMode: "scoped" }, pack);
+    expect(k.config.townId).toBe("wallowa-county-or");
+    k.runDays(14);
+    expect(k.state.businesses).toHaveLength(73);
+    expect(dispatchTownMcpTool(k, "cheyenne-cafe", "get_town_status")).toMatchObject({
+      ok: true, result: { town: "Wallowa County, Oregon" },
+    });
+    expect(JosephTownKernel.replay(JSON.parse(JSON.stringify(k.exportReplay())), pack).hashState(true)).toBe(k.hashState(true));
+  });
+
+  it("scales forward supply-lock fees to business volume and anchors stress_week contracts to realistic lowball margins", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 14,
+    });
+    k.runDays(14);
+    for (const id of [CAFE, GROCERY, "pauls-service-station"]) k.setController(id, "mcp");
+    k.stepMinutes(5);
+    const cafeLock = k.business(CAFE)!.supplyLockOffers!.find((o) => o.status === "open")!;
+    const grocLock = k.business(GROCERY)!.supplyLockOffers!.find((o) => o.status === "open")!;
+    const fuelLock = k.business("pauls-service-station")!.supplyLockOffers!.find((o) => o.status === "open")!;
+    // High-volume grocery & fuel pay substantially higher forward lock fees than a small cafe.
+    expect(grocLock.feeUsd).toBeGreaterThan(cafeLock.feeUsd);
+    expect(fuelLock.feeUsd).toBeGreaterThan(cafeLock.feeUsd);
+    // Lowball opening offer stays below retail ticket value, giving clear negotiation upside.
+    const cafeOffer = k.state.offers.find((o) => o.businessId === CAFE && o.status === "open")!;
+    expect(cafeOffer.units).toBeGreaterThanOrEqual(12);
+    expect(cafeOffer.amount / cafeOffer.units).toBeLessThan(k.economics(k.business(CAFE)!.idx).ticket);
   });
 });

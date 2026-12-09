@@ -17,7 +17,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { JosephTownKernel, independentBusinesses, josephTownDays, loadJosephOregonPack, type TownBaselinePolicy, type TownReplayLog, type TownScenario } from "@tico-town/kernel";
+import { JosephTownKernel, TOWN_PACK_IDS, independentBusinesses, isTownPackId, josephTownDays, loadTownPackById, type TownBaselinePolicy, type TownReplayLog, type TownScenario } from "@tico-town/kernel";
 import { MIN_TOKEN_LENGTH } from "./httpServer.js";
 import { writePrivateFileAtomic } from "./privateFile.js";
 import { createTownHttpServer } from "./townHttpServer.js";
@@ -60,7 +60,7 @@ const { values } = parseArgs({
   },
 });
 
-if (values.town !== "joseph-or") fail(`Unknown --town: ${values.town ?? ""} (expected joseph-or)`);
+if (!values.town || !isTownPackId(values.town)) fail(`Unknown --town: ${values.town ?? ""} (expected ${TOWN_PACK_IDS.join("|")})`);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 if (!LOOPBACK_HOSTS.has(values.host) && !values["allow-insecure-bind"] && process.env.TICO_TOWN_ALLOW_INSECURE_BIND !== "1") {
   fail(`Refusing plaintext HTTP bind on non-loopback host "${values.host}". Use TLS termination and pass --allow-insecure-bind on trusted private networks.`);
@@ -85,7 +85,7 @@ if (autoTickMs !== undefined && (!Number.isInteger(autoTickMs) || autoTickMs < 1
 // The wall-clock auto-tick would move time without waiting for anyone's end_turn.
 if (autoTickMs !== undefined && values["turn-barrier"]) fail("--auto-tick-ms cannot be combined with --turn-barrier (drive the clock with POST /api/tick instead).");
 
-const pack = loadJosephOregonPack();
+const pack = loadTownPackById(values.town);
 const businessIds = independentBusinesses(pack).map((b) => b.id);
 
 function readTokenFile(path: string, flag: string): Record<string, string> {

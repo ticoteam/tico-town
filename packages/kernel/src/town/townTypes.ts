@@ -633,7 +633,7 @@ export interface TownDailyHash {
 }
 
 export interface TownKernelConfig {
-  townId: "joseph-or";
+  townId: "joseph-or" | "wallowa-county-or";
   seed: number;
   privateSeed: number;
   /** Baseline for businesses not listed in `controllers`. */
@@ -655,7 +655,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

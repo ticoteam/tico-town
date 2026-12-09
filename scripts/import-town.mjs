@@ -164,6 +164,60 @@ const TOWNS = {
         }),
     },
   },
+  "wallowa-county-or": {
+    id: "wallowa-county-or",
+    name: "Wallowa County, Oregon",
+    state: "OR",
+    stateFips: "41",
+    county: "Wallowa",
+    censusGeoid: "05000US41063",
+    center: [-117.279, 45.426], // Enterprise (county seat along OR-82)
+    bbox: [-117.56, 45.265, -117.195, 45.585], // Wallowa -> Lostine -> Enterprise -> Joseph -> Wallowa Lake
+    startDate: "2023-01-01",
+    endDate: "2026-12-05",
+    timezone: "America/Los_Angeles",
+    addressOrigin: { nsStreet: "Main Street", ewStreet: "Wallowa Avenue" },
+    portals: [
+      { kind: "highway_north", ref: "OR 82", side: "west" }, // OR-82 toward Elgin & La Grande
+      { kind: "highway_south", ref: "OR 351", side: "south" }, // OR-351 toward Wallowa Lake State Park
+      { kind: "highway_east", ref: "OR 350", side: "east" }, // OR-350 Imnaha Highway
+    ],
+    business: {
+      aliases: { "Joseph School District 6": "Joseph Charter School" },
+      overrides: {
+        "Railrider Cycling Joseph Branch": { category: "bike_tours" },
+        "Winding Waters Clinic": { category: "health_clinic" },
+        "Embers Brewhouse": { category: "brewpub" },
+        // Public USFS / State Park forest campgrounds (not private independent businesses):
+        "Arrow Forest Camp": { role: "attraction" },
+        "Biker/Hiker": { role: "attraction" },
+        "Boundary Campground": { role: "attraction" },
+        "Hurricane Creek Campground": { role: "attraction" },
+        "Williamson Campground": { role: "attraction" },
+      },
+      hoursFromNotes: {
+        "The Sports Corral": "Mo-Sa 08:00-18:00; Su 10:00-16:00",
+        "Uptown Art": "Mo-Sa 10:00-17:00; Su 11:00-15:00",
+      },
+    },
+    economics: {
+      ...OREGON_ECONOMICS,
+      lodgingTaxRate: 0.065,
+      // County-wide visitor flow (Joseph + Enterprise + Wallowa Lake State Park + Eagle Cap gateway).
+      monthlyTouristMultiplier: [1.1, 1.2, 1.45, 1.8, 2.4, 3.8, 5.2, 4.9, 3.5, 2.1, 1.35, 1.5],
+      events: (years) =>
+        years.flatMap((y) => {
+          const cjdSunday = lastWeekdayOfMonth(y, 7, 0);
+          const fairStart = nthWeekdayOfMonth(y, 8, 2, 1); // early-August Wallowa County Fair (Enterprise)
+          const alpenStart = lastWeekdayOfMonth(y, 9, 4); // late-September Oregon's Alpenfest (Wallowa Lake / Joseph / Enterprise)
+          return [
+            { name: "Chief Joseph Days Rodeo", start: shiftDate(cjdSunday, -4), end: cjdSunday, touristMultiplier: 3 },
+            { name: "Wallowa County Fair", start: fairStart, end: shiftDate(fairStart, 5), touristMultiplier: 1.9 },
+            { name: "Oregon's Alpenfest", start: alpenStart, end: shiftDate(alpenStart, 3), touristMultiplier: 1.75 },
+          ];
+        }),
+    },
+  },
 };
 
 // ---------------------------------------------------------------------------
