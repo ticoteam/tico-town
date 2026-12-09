@@ -42,6 +42,11 @@ export interface GodViewHandle {
 }
 
 export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusiness: (id: string) => void; placeName: (b: string | null) => string }): GodViewHandle {
+  const homeView = {
+    center: local.pack.meta.center as [number, number],
+    zoom: local.pack.meta.id === "wallowa-county-or" ? 11.4 : 15.6,
+    pitch: 35,
+  };
   const mapEl = byId("god-map");
   const timeEl = byId("god-time");
   const dateEl = byId("god-date");
@@ -108,7 +113,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     surface?.destroy();
     surface = null;
     mapEl.replaceChildren();
-    const s = await createMapSurface(mapEl, geo, fc, { ...HOME_VIEW, pitch: pitched ? HOME_VIEW.pitch : 0, onFatal: () => void mountSurface("canvas") }, prefer);
+    const s = await createMapSurface(mapEl, geo, fc, { ...homeView, pitch: pitched ? homeView.pitch : 0, onFatal: () => void mountSurface("canvas") }, prefer);
     if (seq !== mountSeq) {
       // A newer mount (e.g. a context loss mid-load) won; drop this one.
       s.destroy();
@@ -131,10 +136,10 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
 
   pitchBtn.addEventListener("click", () => {
     pitched = !pitched;
-    surface?.setPitch(pitched ? HOME_VIEW.pitch : 0);
+    surface?.setPitch(pitched ? homeView.pitch : 0);
     pitchBtn.textContent = pitched ? "2.5D" : "Top-down";
   });
-  recenterBtn.addEventListener("click", () => surface?.flyTo(HOME_VIEW.center, HOME_VIEW.zoom));
+  recenterBtn.addEventListener("click", () => surface?.flyTo(homeView.center, homeView.zoom));
   basemapBtn.addEventListener("click", async () => {
     if (!surface || surface.kind !== "maplibre") return;
     const wantOnline = basemapBtn.textContent === "Basemap: Offline";

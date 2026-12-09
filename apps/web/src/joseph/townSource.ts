@@ -4,6 +4,8 @@ import {
   buildOwnerPortal,
   buildTownPublicState,
   loadJosephOregonPack,
+  loadTownPackById,
+  type TownPackId,
   type TownKpis,
   type TownMover,
   type TownOwnerDecision,
@@ -208,7 +210,7 @@ type Listener = (frame: TownFrame) => void;
  * compact frames for the replay scrubber and owns the local owner's seat.
  */
 export class LocalTown {
-  readonly pack: TownPack = loadJosephOregonPack();
+  readonly pack: TownPack;
   kernel: JosephTownKernel;
   seat: LocalTicoSeat | null = null;
   speed: SpeedPreset = SPEEDS[0]!;
@@ -223,7 +225,8 @@ export class LocalTown {
   /** Asks still waiting on the owner at businesses they switched away from (see ParkedSeat). */
   private parked = new Map<string, ParkedSeat>();
 
-  constructor() {
+  constructor(packId: TownPackId = "joseph-or") {
+    this.pack = packId === "joseph-or" ? loadJosephOregonPack() : loadTownPackById(packId);
     this.kernel = this.newKernel();
   }
 

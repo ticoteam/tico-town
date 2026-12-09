@@ -2,6 +2,7 @@
  * Joseph, OR dual-mode app: the God View (city control room) and My Business (owner portal) share
  * one in-browser kernel, so an owner's decisions show up on the town map and vice versa.
  */
+import { isTownPackId } from "@tico-town/kernel";
 import { initGodView } from "./godView.js";
 import { initMyBusiness } from "./myBusiness.js";
 import { buildTownGeo } from "./townGeo.js";
@@ -27,7 +28,10 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
   const syncTop = () => topbar && document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
   syncTop();
   window.addEventListener("resize", syncTop);
-  const local = new LocalTown();
+  const q = url.searchParams;
+  const requestedTown = q.get("town");
+  const packId = requestedTown && isTownPackId(requestedTown) ? requestedTown : "joseph-or";
+  const local = new LocalTown(packId);
   const geo = buildTownGeo(local.pack);
   const addressOf = new Map(local.pack.buildings.map((b) => [b.id, b.address]));
 
@@ -40,7 +44,6 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
 
   let openCb: () => void = () => undefined;
   let current: "god" | "business" | null = null;
-  const q = url.searchParams;
   const sameOrigin = q.get("live") === "1" ? url.origin : null;
   let autoConnect = sameOrigin !== null;
   const seatId = q.get("business") ?? DEFAULT_SEAT;

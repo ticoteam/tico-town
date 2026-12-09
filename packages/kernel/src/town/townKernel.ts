@@ -378,13 +378,13 @@ export class JosephTownKernel {
   constructor(
     config: JosephTownOptions,
     pack: TownPack = loadJosephOregonPack(),
-    readonly replayVersion: TownReplayLog["version"] = 12,
+    readonly replayVersion: TownReplayLog["version"] = 13,
   ) {
     this.pack = pack;
     const scenario: TownScenario = config.scenario ?? "normal";
     const scenarioStartDay = config.scenarioStartDay ?? 0;
     this.config = {
-      townId: "joseph-or",
+      townId: pack.meta.id === "wallowa-county-or" ? "wallowa-county-or" : "joseph-or",
       seed: config.seed,
       privateSeed: config.privateSeed ?? config.seed,
       baseline: config.baseline ?? "diligent",
@@ -3274,6 +3274,17 @@ export class JosephTownKernel {
     }
   }
 
+  private supplyLockFeeUsd(b: TownBusinessState, floorUsd: number): number {
+    if (this.replayVersion < 13) return floorUsd;
+    const days = Math.min(7, b.dailyUnits.length);
+    const trailingWeekly = days >= 3
+      ? (b.dailyUnits.slice(-days).reduce((sum, u) => sum + u, 0) / days) * 7
+      : 0;
+    const weeklyUnits = Math.max(trailingWeekly, b.inventoryMax * 0.45);
+    const baseSpot = this.unitCost(b.idx, undefined, false, false);
+    return money(Math.max(floorUsd, Math.round((weeklyUnits * baseSpot * 0.07) / 10) * 10));
+  }
+
   private processSupplyContracts(b: TownBusinessState): void {
     const day = this.ctx.day;
     if (b.supplyLockOffers) {
@@ -3300,7 +3311,7 @@ export class JosephTownKernel {
       const offer: TownSupplyLockOffer = {
         id: this.allocId("supplylock"),
         wholesaler: econ.wholesaler,
-        feeUsd: 220,
+        feeUsd: this.supplyLockFeeUsd(b, 220),
         lockedDiscountPct: 8,
         durationDays: 7,
         offeredDay: day,
@@ -3349,8 +3360,26 @@ export class JosephTownKernel {
           );
         }
         if (this.replayVersion >= 12) {
-          const units = econ.stocked ? Math.min(10, Math.max(2, Math.floor(b.inventory * 0.12))) : 0;
-          const amount = econ.stocked ? money(Math.max(450, Math.min(1100, units * (econ.ticket || 25) * 0.85))) : 780;
+          let units: number;
+          let amount: number;
+          let maxWtp: number;
+          if (this.replayVersion >= 13) {
+            const avail = Math.floor(b.inventory);
+            const ticket = Math.max(4, econ.ticket || econ.touristTicket || 20);
+            const unitCogs = this.unitCost(b.idx, undefined, false, false);
+            const targetUnits = Math.max(12, Math.round(750 / ticket));
+            units = econ.stocked && avail > 0
+              ? Math.min(avail, Math.max(Math.min(avail, 12), Math.min(targetUnits, Math.floor(avail * 0.3))))
+              : 0;
+            amount = econ.stocked && units > 0
+              ? money(Math.max(units * unitCogs * 1.18, units * ticket * 0.72))
+              : 720;
+            maxWtp = money(amount * 1.3);
+          } else {
+            units = econ.stocked ? Math.min(10, Math.max(2, Math.floor(b.inventory * 0.12))) : 0;
+            amount = econ.stocked ? money(Math.max(450, Math.min(1100, units * (econ.ticket || 25) * 0.85))) : 780;
+            maxWtp = money(amount * 1.28);
+          }
           const offer = {
             id: this.allocId("contract"),
             businessId: b.id,
@@ -3359,7 +3388,7 @@ export class JosephTownKernel {
             amount,
             initialAmount: amount,
             negotiationRound: 0,
-            maxWillingnessToPay: money(amount * 1.28),
+            maxWillingnessToPay: maxWtp,
             units,
             offeredMinute: this.now,
             expiresMinute: this.now + 3 * TOWN_DAY_MINUTES,
@@ -3376,7 +3405,7 @@ export class JosephTownKernel {
             const lockOffer: TownSupplyLockOffer = {
               id: this.allocId("supplylock"),
               wholesaler: econ.wholesaler,
-              feeUsd: 260,
+              feeUsd: this.supplyLockFeeUsd(b, 260),
               lockedDiscountPct: 10,
               durationDays: 7,
               offeredDay: day,
@@ -4611,7 +4640,7 @@ export class JosephTownKernel {
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 12.");
+    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12 && log.version !== 13) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     // A resumed town keeps the billing and cost rules that produced its recorded hashes.
     const k = new JosephTownKernel(log.config, pack, log.version);
