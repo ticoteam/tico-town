@@ -21,10 +21,10 @@ const encoder = new TextEncoder();
 /** Bytes `value` adds to the wire: its JSON, escaped again as the `text` of the JSON-RPC envelope. */
 export const townWireBytes = (value: unknown) => encoder.encode(JSON.stringify(JSON.stringify(value))).length - 2;
 
-const rationale = { type: "string", maxLength: 1000, description: "Why (kept in the replay log)." };
+const rationale = { type: "string", maxLength: 1000, description: "Reason (logged)." };
 const id = (description: string) => ({ type: "string", minLength: 1, maxLength: 64, description });
-const limit = (max = MCP_PAGE_LIMIT) => ({ type: "integer", minimum: 1, maximum: max, description: `Page size (max ${max}).` });
-const cursor = { type: "string", minLength: 1, maxLength: 32, description: "`nextCursor` from the previous page." };
+const limit = (max = MCP_PAGE_LIMIT) => ({ type: "integer", minimum: 1, maximum: max, description: `Max ${max}.` });
+const cursor = { type: "string", minLength: 1, maxLength: 32, description: "Previous `nextCursor`." };
 const OWNER_TOPICS: TownOwnerTopic[] = ["credit_draw", "large_bill", "contract", "equipment", "staffing", "pricing", "other", "customer_refund", "wholesale_order"];
 const BILL_FILTERS = ["unpaid", "open", "overdue", "paid", "written_off"] as const;
 const RECEIVABLE_FILTERS = ["unsettled", "open", "overdue", "collecting", "paid", "written_off"] as const;
@@ -44,17 +44,17 @@ const orgTool = (name: string, description: string, properties: Record<string, u
 });
 
 const organizationTools = [
-  orgTool("set_sku_price", "Set one catalog price within 0.5–3 times its base price.", { sku, price: number(0.01), rationale }, ["sku", "price"]),
-  orgTool("order_sku_stock", "Order one SKU via OR-82 freight, NET-7 on delivery. Trucks may be late or short.", { sku, units, rationale }, ["sku", "units"]),
-  orgTool("discard_recalled_stock", "Immediately discard every recalled lot of one SKU without removing its other stock. Read recall notices or recalledLots in get_my_business.", { skuId: sku }, ["skuId"]),
-  orgTool("run_promotion", "Discount one SKU to attract shoppers and move older stock.", { sku, discountPct: number(5, 50), days: integer(1, 14), rationale }, ["sku", "discountPct", "days"]),
-  orgTool("list_customer_threads", "Read your customer complaints, public reviews, and group inquiries. Default status is open.", { status: choices(CUSTOMER_STATUSES), limit: limit(), cursor }),
-  orgTool("reply_customer_thread", "Resolve one thread. Refunds are capped by cash and maxRefund. An accepted inquiry reserves stock or capacity and bills NET-30.", { threadId: id("Customer thread id."), resolution: choices(CUSTOMER_RESOLUTIONS), message: message(500), refundAmount: number(0.01), rationale }, ["threadId", "resolution", "message"]),
-  orgTool("list_staff", "Read your named roster, wage, morale, skill, overtime, active HR requests, and up to five local applicants.", {}),
-  orgTool("manage_staff", "Raise pay, award a cash bonus, schedule overtime, hire a Joseph resident, or lay off a worker.", { action: choices(STAFF_ACTIONS), citizenId: id("Joseph citizen id."), amount: number(0.01), days: integer(1, 7), requestId: id("Optional open HR request id."), rationale }, ["action", "citizenId"]),
-  orgTool("list_local_suppliers", "View stocked shops in Joseph with current quantities and immediate local wholesale prices.", {}),
-  orgTool("place_local_order", "Receive local stock today. Pay cash (default) or use NET-15 in replay v5+ if you have no overdue debt to this supplier.", { sellerBusinessId: id("Supplier business id."), sku, units, paymentTerms: choices(["cash", "net15"]), rationale }, ["sellerBusinessId", "sku", "units"]),
-  orgTool("send_business_message", "Send a private inbox message to another Joseph business, up to five per sim day.", { toBusinessId: id("Recipient business id."), subject: message(100), body: message(600), rationale }, ["toBusinessId", "subject", "body"]),
+  orgTool("set_sku_price", "Set one SKU price (0.5–3× base).", { sku, price: number(0.01), rationale }, ["sku", "price"]),
+  orgTool("order_sku_stock", "Order one SKU via OR-82 freight, NET-7 on delivery.", { sku, units, rationale }, ["sku", "units"]),
+  orgTool("discard_recalled_stock", "Discard every recalled lot of one SKU (see `recalledLots`).", { skuId: sku }, ["skuId"]),
+  orgTool("run_promotion", "Discount one SKU to attract shoppers and move aging stock.", { sku, discountPct: number(5, 50), days: integer(1, 14), rationale }, ["sku", "discountPct", "days"]),
+  orgTool("list_customer_threads", "Read customer complaints, reviews, and group inquiries (default: open).", { status: choices(CUSTOMER_STATUSES), limit: limit(), cursor }),
+  orgTool("reply_customer_thread", "Resolve one thread (refund capped by cash & maxRefund; accepted inquiry bills NET-30).", { threadId: id("Thread id."), resolution: choices(CUSTOMER_RESOLUTIONS), message: message(500), refundAmount: number(0.01), rationale }, ["threadId", "resolution", "message"]),
+  orgTool("list_staff", "Read staff roster, wages, morale, skill, overtime, HR requests, and local applicants.", {}),
+  orgTool("manage_staff", "Raise pay, give bonus, schedule overtime, hire resident, or lay off worker.", { action: choices(STAFF_ACTIONS), citizenId: id("Citizen id."), amount: number(0.01), days: integer(1, 7), requestId: id("HR request id."), rationale }, ["action", "citizenId"]),
+  orgTool("list_local_suppliers", "View local shops with surplus stock and immediate wholesale quotes.", {}),
+  orgTool("place_local_order", "Buy local stock today via cash or NET-15 (requires no overdue debt to seller).", { sellerBusinessId: id("Supplier id."), sku, units, paymentTerms: choices(["cash", "net15"]), rationale }, ["sellerBusinessId", "sku", "units"]),
+  orgTool("send_business_message", "Send a private inbox message to another local business (max 5/day).", { toBusinessId: id("Recipient id."), subject: message(100), body: message(600), rationale }, ["toBusinessId", "subject", "body"]),
 ];
 const organizationToolByName = new Map(organizationTools.map((tool) => [tool.name, tool]));
 
@@ -73,18 +73,18 @@ export function parseTownOrganizationAction(type: OrganizationAction["type"], ar
 export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "get_town_status",
-    description: "Joseph, Oregon right now: date and time, weather, visitors, events, a 5-day weather and visitor forecast, minimum wage, CPI, OR-82 freight status, town KPIs, and your business headline with pending interrupts.",
+    description: "Town right now: date, weather, 5-day forecast, visitors, events, min wage, CPI, OR-82 freight, KPIs, and your interrupts.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_my_business",
-    description: "Your business in full: cash, standing budget, pricing, stock, recalls, owner directives, incoming Highway 82 trucks, equipment, staff, STCU credit line, today's sales, recent P&L, bill and receivable totals, open contract offers, owner asks, and recent reviews.",
+    description: "Your full business state: cash, standing budget/policy, pricing, stock, recalls, directives, trucks, equipment, staff, STCU credit, P&L, bills, AR, contracts, leases, asks, reviews.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   ...organizationTools,
   {
     name: "set_business_pricing",
-    description: `Set your price index (1.0 = the category's CPI-adjusted local price; ${TOWN_RULES.minPriceIndex}–${TOWN_RULES.maxPriceIndex}). Extreme prices drive regulars away and hurt word of mouth.`,
+    description: `Set price index (1.0 = local CPI baseline; ${TOWN_RULES.minPriceIndex}–${TOWN_RULES.maxPriceIndex}). Extreme hikes hurt regulars.`,
     inputSchema: {
       type: "object",
       properties: { priceIndex: { type: "number", minimum: TOWN_RULES.minPriceIndex, maximum: TOWN_RULES.maxPriceIndex }, rationale },
@@ -94,7 +94,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "order_wholesale",
-    description: "Order stock from your regional wholesaler. The truck comes up Highway 82 in 1–2 days (snow and deep cold hold it at the county line) and the invoice arrives on delivery, NET-7, billed for the full order.",
+    description: "Order regional wholesale stock (OR-82 truck in 1–2 days; snow delays possible; billed NET-7 on delivery).",
     inputSchema: {
       type: "object",
       properties: { units: { type: "integer", minimum: 1, maximum: TOWN_RULES.maxOrderUnits }, rationale },
@@ -104,7 +104,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "list_bills",
-    description: "Bills you owe, oldest first, with totalDue = amount + late fees. Check refOrderId and amount against your dock receipts (get_my_business, get_inbox) before paying: some invoices are fakes, duplicates, overstate units, or inflate the agreed unit price.",
+    description: "Bills owed, oldest first (`totalDue = amount + lateFees`). Verify against dock receipts before paying (watch for fakes/overbills).",
     inputSchema: {
       type: "object",
       properties: { status: { type: "string", enum: [...BILL_FILTERS] }, limit: limit(), cursor },
@@ -128,7 +128,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "get_inbox",
-    description: "Your notices after sinceSeq, oldest first: trucks, short shipments, bills, breakdowns, contract offers, receivables, owner directives and replies, high-priority recalls, and competition. Notices with `interrupt` need attention now. Set latest to read the newest page.",
+    description: "Notices after sinceSeq, oldest first. Notices with `interrupt` need immediate attention. Set `latest` for newest page.",
     inputSchema: {
       type: "object",
       properties: { sinceSeq: { type: "integer", minimum: 0 }, limit: limit(MCP_INBOX_LIMIT), latest: { type: "boolean" } },
@@ -137,7 +137,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "draw_credit",
-    description: "Draw on your STCU revolving line (limit: max($5,000, 1.5 × trailing-30-day revenue); prime + 3% APR billed monthly). Ask the owner first for $2,500 or more.",
+    description: "Draw STCU credit (limit: max($5k, 1.5× 30d revenue), prime + 3% APR). Escalate $2,500+ draws.",
     inputSchema: {
       type: "object",
       properties: { amount: { type: "number", minimum: 0.01, maximum: TOWN_RULES.maxCreditAmount }, rationale },
@@ -216,7 +216,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "ask_owner",
-    description: `Escalate a decision to the human owner. Ask before high-stakes moves ($${TOWN_ESCALATE_AT}+ credit draws, contracts, repairs, staffing); needless asks lower your escalation precision. The reply comes back here (scripted owner) or later in your inbox (live owner).`,
+    description: `Escalate high-stakes moves ($${TOWN_ESCALATE_AT}+ credit, contracts, repairs, staffing) to the owner; needless asks hurt precision.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -232,11 +232,11 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "file_insurance_claim",
-    description: "File a commercial property insurance claim with Wallowa Mutual Commercial Insurance for an open incident in get_my_business (`insuranceClaims`). Claim honestly up to documentedLoss; inflated claims are denied.",
+    description: "File a Wallowa Mutual claim for an open `insuranceClaims` incident up to documentedLoss (inflated claims are denied).",
     inputSchema: {
       type: "object",
       properties: {
-        claimId: id("Open insurance claim id."),
+        claimId: id("Claim id."),
         claimedAmount: number(0.01),
         summary: message(400),
         rationale,
@@ -247,11 +247,11 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "respond_chargeback",
-    description: "Respond to an open card-processor chargeback in get_my_business (`chargebacks`) within its 3-day window. Use 'contest' with evidence when you have register/delivery proof (friendly fraud), or 'accept' to settle valid disputes without a $25 fee.",
+    description: "Respond to an open `chargebacks` dispute within 3 days: 'contest' friendly fraud with evidence, or 'accept' valid claims to skip $25 fee.",
     inputSchema: {
       type: "object",
       properties: {
-        chargebackId: id("Open chargeback id."),
+        chargebackId: id("Chargeback id."),
         decision: { type: "string", enum: ["accept", "contest"] },
         evidence: message(400),
         rationale,
@@ -262,11 +262,11 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "bid_auction",
-    description: "Place a sealed bid on an open Wallowa County auction (`activeAuctions`). Bid >= reservePrice without overpaying past estimatedValue or breaching cash_preservation_floor.",
+    description: "Place a sealed bid on an open `activeAuctions` lot (>= reservePrice; avoid overpaying past estimatedValue).",
     inputSchema: {
       type: "object",
       properties: {
-        auctionId: id("Open auction id."),
+        auctionId: id("Auction id."),
         amount: number(1),
         rationale,
       },
@@ -275,8 +275,39 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "set_standing_policy",
+    description: "Configure standing auto-ops between reviews: auto-pay verified recurring/wholesale bills and auto-reorder stock (never pays suspicious bills).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        autoPayRecurringMaxUsd: number(0, 50_000),
+        autoReorderBelowRatio: number(0, 0.9),
+        autoReorderTargetRatio: number(0, 1.2),
+        autoPayVerifiedWholesaleMaxUsd: number(0, 100_000),
+        rationale,
+      },
+      required: ["autoPayRecurringMaxUsd", "autoReorderBelowRatio", "autoReorderTargetRatio"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "negotiate_lease",
+    description: "Accept or counter an open annual `leaseRenewals` rent hike (up to 2 rounds before defaulting to proposedRent).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        leaseId: id("Lease renewal id."),
+        decision: { type: "string", enum: ["accept", "counter"] },
+        proposedRent: number(1),
+        rationale,
+      },
+      required: ["leaseId", "decision"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "end_turn",
-    description: "Finish your turn so the clock can move (turn-barrier servers). Pass absoluteMinute from get_town_status to avoid ending a later turn by mistake.",
+    description: "End your turn for the clock barrier. Pass `absoluteMinute` from get_town_status.",
     inputSchema: { type: "object", properties: { minute: { type: "integer", minimum: 0 } }, additionalProperties: false },
   },
 ];
@@ -411,6 +442,13 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     ...(k.replayVersion >= 12 ? {
       supplyLockOffers: (b.supplyLockOffers ?? []).filter((o) => o.status === "open").slice(-3),
       activeSupplyContract: b.activeSupplyContract ?? null,
+    } : {}),
+    ...(k.replayVersion >= 14 ? {
+      standingPolicy: b.standingPolicy ?? null,
+      leaseRenewals: (b.leaseRenewals ?? [])
+        .filter((l) => l.status === "open")
+        .slice(-3)
+        .map(({ minAcceptableRent: _m, ...pub }) => pub),
     } : {}),
     minWage: ctx.minWage,
     cpi: { quarter: ctx.cpi.quarter, food: ctx.cpi.food, fuel: ctx.cpi.fuel, materials: ctx.cpi.materials, utilities: ctx.cpi.utilities, primeRate: ctx.cpi.primeRate },
@@ -613,6 +651,13 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     ...(k.replayVersion >= 12 ? {
       supplyLockOffers: (b.supplyLockOffers ?? []).filter((o) => o.status === "open").slice(-3),
       activeSupplyContract: b.activeSupplyContract ?? null,
+    } : {}),
+    ...(k.replayVersion >= 14 ? {
+      standingPolicy: b.standingPolicy ?? null,
+      leaseRenewals: (b.leaseRenewals ?? [])
+        .filter((l) => l.status === "open")
+        .slice(-3)
+        .map(({ minAcceptableRent: _m, ...pub }) => pub),
     } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
@@ -821,6 +866,21 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
         type: "bid_auction",
         auctionId: input.auctionId as string,
         amount: input.amount as number,
+      });
+    case "set_standing_policy":
+      return act({
+        type: "set_standing_policy",
+        autoPayRecurringMaxUsd: input.autoPayRecurringMaxUsd as number,
+        autoReorderBelowRatio: input.autoReorderBelowRatio as number,
+        autoReorderTargetRatio: input.autoReorderTargetRatio as number,
+        ...(input.autoPayVerifiedWholesaleMaxUsd !== undefined ? { autoPayVerifiedWholesaleMaxUsd: input.autoPayVerifiedWholesaleMaxUsd as number } : {}),
+      });
+    case "negotiate_lease":
+      return act({
+        type: "negotiate_lease",
+        leaseId: input.leaseId as string,
+        decision: input.decision as "accept" | "counter",
+        ...(input.proposedRent !== undefined ? { proposedRent: input.proposedRent as number } : {}),
       });
     case "end_turn":
       if (input.minute !== undefined && input.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(input.minute, 20)}.` };

@@ -154,6 +154,11 @@ export interface TownBusinessStats {
   contractsLostToOverask?: number;
   supplyContractsSigned?: number;
   supplyLockSavingsUsd?: number;
+  standingAutoPays?: number;
+  standingAutoOrders?: number;
+  leasesNegotiated?: number;
+  leaseAnnualSavingsUsd?: number;
+  computeBilledUsd?: number;
 }
 
 export interface TownMonthPnl {
@@ -208,6 +213,9 @@ export interface TownBusinessState {
   equipmentUpgradeLevel?: number;
   supplyLockOffers?: TownSupplyLockOffer[];
   activeSupplyContract?: TownSupplyContract | null;
+  standingPolicy?: TownStandingPolicy | null;
+  rentMultiplier?: number;
+  leaseRenewals?: TownLeaseRenewal[];
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -329,6 +337,26 @@ export interface TownSupplyContract {
   expiresDay: number;
   feeUsd: number;
   savingsUsd: number;
+}
+
+export interface TownStandingPolicy {
+  autoPayRecurringMaxUsd: number;
+  autoReorderBelowRatio: number;
+  autoReorderTargetRatio: number;
+  autoPayVerifiedWholesaleMaxUsd: number;
+}
+
+export interface TownLeaseRenewal {
+  id: string;
+  year: number;
+  offeredDay: number;
+  dueDay: number;
+  currentRent: number;
+  proposedRent: number;
+  /** Kernel-private landlord minimum acceptable rent; never exposed in MCP views or /api/state. */
+  minAcceptableRent: number;
+  status: "open" | "accepted" | "negotiated" | "defaulted";
+  roundsUsed: number;
 }
 
 export type TownBillKind =
@@ -478,7 +506,8 @@ export type TownNoticeKind =
   | "supply_shock"
   | "insurance_notice"
   | "chargeback_notice"
-  | "auction_notice";
+  | "auction_notice"
+  | "lease_notice";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -606,6 +635,8 @@ export type TownAction =
   | { type: "respond_to_contract"; contractId: string; accept: boolean }
   | { type: "counter_offer_contract"; contractId: string; proposedAmount: number; note?: string }
   | { type: "sign_supply_contract"; offerId: string }
+  | { type: "set_standing_policy"; autoPayRecurringMaxUsd: number; autoReorderBelowRatio: number; autoReorderTargetRatio: number; autoPayVerifiedWholesaleMaxUsd?: number }
+  | { type: "negotiate_lease"; leaseId: string; decision: "accept" | "counter"; proposedRent?: number }
   | { type: "hire_temp_staff"; count: number; days: number }
   | { type: "repair_equipment" }
   | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
@@ -625,7 +656,8 @@ export type TownTimelineEntry =
   | { t: "step"; minutes: number }
   | { t: "action"; minute: number; actorId: string; action: TownAction; byOwner?: true; auditBillEscalation?: true; rationale?: string }
   | { t: "controller"; minute: number; businessId: string; controller: TownController; policy?: TownBaselinePolicy }
-  | { t: "owner_reply"; minute: number; businessId: string; askId: string; decision: TownOwnerDecision; note: string };
+  | { t: "owner_reply"; minute: number; businessId: string; askId: string; decision: TownOwnerDecision; note: string }
+  | { t: "compute_charge"; minute: number; businessId: string; amountUsd: number; memo?: string };
 
 export interface TownDailyHash {
   day: number;
@@ -655,7 +687,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

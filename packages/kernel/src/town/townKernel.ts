@@ -41,6 +41,7 @@ import type {
   TownDynamicState,
   TownEmployee,
   TownInsuranceClaim,
+  TownLeaseRenewal,
   TownWholesaleOrder,
   TownInterruptKind,
   TownKernelConfig,
@@ -56,6 +57,7 @@ import type {
   TownPolicyMode,
   TownReplayLog,
   TownScenario,
+  TownStandingPolicy,
   TownSupplyLockOffer,
   TownSupplyShock,
   TownTimelineEntry,
@@ -378,7 +380,7 @@ export class JosephTownKernel {
   constructor(
     config: JosephTownOptions,
     pack: TownPack = loadJosephOregonPack(),
-    readonly replayVersion: TownReplayLog["version"] = 13,
+    readonly replayVersion: TownReplayLog["version"] = 14,
   ) {
     this.pack = pack;
     const scenario: TownScenario = config.scenario ?? "normal";
@@ -556,6 +558,7 @@ export class JosephTownKernel {
         ...(this.replayVersion >= 10 ? { chargebacks: [] } : {}),
         ...(this.replayVersion >= 11 ? { verifiedVendorAliases: [], equipmentUpgradeLevel: 0 } : {}),
         ...(this.replayVersion >= 12 ? { supplyLockOffers: [], activeSupplyContract: null } : {}),
+        ...(this.replayVersion >= 14 ? { standingPolicy: null, rentMultiplier: 1, leaseRenewals: [] } : {}),
         ...(this.replayVersion >= 5 ? {
           recentComplaints: [], stockoutDragUntilDay: 0, recentSpoiledUnits: [],
           ...(HEALTH_INSPECTED_CATEGORIES.has(b.category) ? { nextHealthInspectionDay: 14 + this.streams.adversity.int(8, idx, 0, 40) } : {}),
@@ -571,6 +574,7 @@ export class JosephTownKernel {
           ...(this.replayVersion >= 10 ? { chargebacksWon: 0, chargebacksAccepted: 0, chargebacksLost: 0, codOrdersPlaced: 0 } : {}),
           ...(this.replayVersion >= 11 ? { auctionsWon: 0, auctionBidsPlaced: 0, auctionOverbids: 0, verifiedAliasBillsPaid: 0 } : {}),
           ...(this.replayVersion >= 12 ? { auctionBidOverwrites: 0, contractsNegotiated: 0, contractUpliftUsd: 0, contractsLostToOverask: 0, supplyContractsSigned: 0, supplyLockSavingsUsd: 0 } : {}),
+          ...(this.replayVersion >= 14 ? { standingAutoPays: 0, standingAutoOrders: 0, leasesNegotiated: 0, leaseAnnualSavingsUsd: 0, computeBilledUsd: 0 } : {}),
         },
       };
     });
@@ -819,6 +823,7 @@ export class JosephTownKernel {
       if (this.replayVersion >= 9 && b.status !== "closed") this.processComplianceCitations(b);
       if (this.replayVersion >= 10 && b.status !== "closed") this.processChargebacks(b);
       if (this.replayVersion >= 12 && b.status !== "closed") this.processSupplyContracts(b);
+      if (this.replayVersion >= 14 && b.status !== "closed") this.processLeaseRenewals(b);
       this.updateSkuDemand(b);
       this.startStaffDay(b, annualReview);
       this.residentPriceWeight[b.idx] = Math.pow(b.priceIndex, -2);
@@ -2359,6 +2364,14 @@ export class JosephTownKernel {
       this.state.businesses.forEach((b, bi) => {
         if (b.status === "closed") return;
         if (b.controller === "mcp") {
+          if (this.replayVersion >= 14 && b.standingPolicy) {
+            this.inPolicy = true;
+            try {
+              this.executeStandingPolicy(b);
+            } finally {
+              this.inPolicy = false;
+            }
+          }
           this.notify(bi, "daily_review", `Daily operating review for ${this.ctx.date}: ${this.ctx.weather.condition}, ${this.ctx.weather.maxF}°F/${this.ctx.weather.minF}°F, visitor index ${this.ctx.touristMultiplier.toFixed(2)}.`);
           return;
         }
@@ -3274,6 +3287,102 @@ export class JosephTownKernel {
     }
   }
 
+  private executeStandingPolicy(b: TownBusinessState): void {
+    const sp = b.standingPolicy;
+    if (!sp || b.status === "closed") return;
+    const bi = b.idx;
+    const now = this.now;
+    const RECURRING_KINDS = new Set<TownBillKind>(["rent", "utilities", "payroll_tax", "lodging_tax", "loan_payment", "permit_renewal"]);
+    // 1) Auto-pay verified recurring bills (and optionally verified canonical wholesale bills) within 1 day of due date.
+    if (sp.autoPayRecurringMaxUsd > 0 || sp.autoPayVerifiedWholesaleMaxUsd > 0) {
+      const bills = this.billsFor(b.id, true).sort((x, y) => x.dueMinute - y.dueMinute);
+      for (const bill of bills) {
+        if (bill.status !== "open" && bill.status !== "overdue") continue;
+        if (now < bill.dueMinute - TOWN_DAY_MINUTES) continue;
+        if (this.billLooksSuspicious(bi, bill)) continue;
+        const due = this.totalDue(bill);
+        if (b.cash < due) continue;
+        const isRecurring = RECURRING_KINDS.has(bill.kind) && sp.autoPayRecurringMaxUsd > 0 && due <= sp.autoPayRecurringMaxUsd;
+        const isVerifiedWholesale = bill.kind === "wholesale_invoice" && sp.autoPayVerifiedWholesaleMaxUsd > 0
+          && due <= sp.autoPayVerifiedWholesaleMaxUsd && bill.issuer === this.econ[bi]!.wholesaler && Boolean(bill.refOrderId);
+        if (!isRecurring && !isVerifiedWholesale) continue;
+        if (this.policyMode === "scoped" && this.approvalRequired(b, "large_bill", due, { bill })) continue;
+        const res = this.act(bi, { type: "pay_bill", billId: bill.id });
+        if (res.accepted) b.stats.standingAutoPays = (b.stats.standingAutoPays ?? 0) + 1;
+      }
+    }
+    // 2) Auto-reorder wholesale stock when inventory + in-transit dips below configured ratio.
+    const econ = this.econ[bi]!;
+    if (sp.autoReorderBelowRatio > 0 && sp.autoReorderTargetRatio > sp.autoReorderBelowRatio && econ.stocked && b.status === "active") {
+      const inTransit = b.orders.reduce((sum, o) => sum + (o.status === "in_transit" ? o.units : 0), 0);
+      const current = b.inventory + inTransit;
+      if (current < b.inventoryMax * sp.autoReorderBelowRatio) {
+        let want = Math.floor(b.inventoryMax * sp.autoReorderTargetRatio - current);
+        if (this.policyMode === "scoped" && econ.perishableDailyRate > 0) {
+          want = Math.min(want, Math.floor(this.aggregatePerishableCoverCap(b) - current));
+        }
+        if (want >= 1) {
+          const unitCost = this.unitCost(bi);
+          const total = money(want * unitCost);
+          if (!this.approvalRequired(b, "wholesale_order", total) && (!this.hasOverdueWholesalerCreditHold(b) || b.cash >= total)) {
+            const res = this.act(bi, { type: "order_wholesale", units: want });
+            if (res.accepted) b.stats.standingAutoOrders = (b.stats.standingAutoOrders ?? 0) + 1;
+          }
+        }
+      }
+    }
+  }
+
+  private openLeaseRenewal(b: TownBusinessState): void {
+    if (!b.leaseRenewals || b.status === "closed") return;
+    const base = this.monthlyRent(b.idx);
+    if (base <= 0) return;
+    if (b.leaseRenewals.some((l) => l.status === "open")) return;
+    const day = this.ctx.day;
+    const u1 = this.streams.adversity.u(day, b.idx, 960);
+    const u2 = this.streams.adversity.u(day, b.idx, 961);
+    const proposedRent = money(base * (1.1 + u1 * 0.08));
+    const minAcceptableRent = money(base * (1.03 + u2 * 0.04));
+    const renewal: TownLeaseRenewal = {
+      id: this.allocId("lease"),
+      year: Math.floor(day / 365) + 2,
+      offeredDay: day,
+      dueDay: day + 14,
+      currentRent: base,
+      proposedRent,
+      minAcceptableRent,
+      status: "open",
+      roundsUsed: 0,
+    };
+    if (b.leaseRenewals.length >= 8) b.leaseRenewals.shift();
+    b.leaseRenewals.push(renewal);
+    this.notify(
+      b.idx, "lease_notice",
+      `ANNUAL LEASE RENEWAL (${renewal.id}): Landlord proposes raising monthly rent from $${base.toFixed(2)} to $${proposedRent.toFixed(2)} (due Day ${renewal.dueDay}). Use negotiate_lease to accept or counter-offer before it defaults.`,
+      undefined, renewal.id, { priority: "high" },
+    );
+  }
+
+  private processLeaseRenewals(b: TownBusinessState): void {
+    if (!b.leaseRenewals) return;
+    const day = this.ctx.day;
+    for (const lr of b.leaseRenewals) {
+      if (lr.status === "open" && day > lr.dueDay) {
+        lr.status = "defaulted";
+        const baseNoMult = money(this.statics[b.idx]!.baseMonthlyRent * Math.max(0.25, this.regularLaborShare(b.idx)));
+        if (baseNoMult > 0) b.rentMultiplier = Math.round((lr.proposedRent / baseNoMult) * 10000) / 10000;
+        this.notify(
+          b.idx, "lease_notice",
+          `Lease renewal ${lr.id} expired unanswered: monthly rent increased automatically to $${lr.proposedRent.toFixed(2)}.`,
+          undefined, lr.id,
+        );
+      }
+    }
+    if (this.scenario !== "stress_week" && (day === 335 || day === 700 || day === 1065)) {
+      this.openLeaseRenewal(b);
+    }
+  }
+
   private supplyLockFeeUsd(b: TownBusinessState, floorUsd: number): number {
     if (this.replayVersion < 13) return floorUsd;
     const days = Math.min(7, b.dailyUnits.length);
@@ -3452,6 +3561,9 @@ export class JosephTownKernel {
           const alias = `${econ.wholesaler} — La Grande Billing Desk`;
           this.issueBill(b.idx, "wholesale_invoice", alias, 420, 7,
             `Verified regional freight consolidation fee (authorized ${econ.wholesaler} subsidiary transition announced day ${day - 1}).`);
+        }
+        if (this.replayVersion >= 14) {
+          this.openLeaseRenewal(b);
         }
         if (b.equipment === "ok") {
           b.equipment = "broken";
@@ -3653,7 +3765,8 @@ export class JosephTownKernel {
 
   /** A part-time storefront pays for its typical opening hours plus a minimum space commitment. */
   private monthlyRent(bi: number): number {
-    return money(this.statics[bi]!.baseMonthlyRent * Math.max(0.25, this.regularLaborShare(bi)));
+    const mult = this.replayVersion >= 14 ? (this.state?.businesses[bi]?.rentMultiplier ?? 1) : 1;
+    return money(this.statics[bi]!.baseMonthlyRent * Math.max(0.25, this.regularLaborShare(bi)) * mult);
   }
 
   private regularLaborShare(bi: number): number {
@@ -4389,6 +4502,80 @@ export class JosephTownKernel {
         );
         return { accepted: true, createdId: offer.id, detail: { offerId: offer.id, wholesaler: offer.wholesaler, feeUsd: offer.feeUsd, lockedDiscountPct: offer.lockedDiscountPct, expiresDay: b.activeSupplyContract.expiresDay } };
       }
+      case "set_standing_policy": {
+        if (this.replayVersion < 14) return no("Standing operations policies require Joseph replay version 14.");
+        if (!finite(action.autoPayRecurringMaxUsd) || action.autoPayRecurringMaxUsd < 0 || action.autoPayRecurringMaxUsd > 50_000) {
+          return no("autoPayRecurringMaxUsd must be between 0 and 50000.");
+        }
+        if (!finite(action.autoReorderBelowRatio) || action.autoReorderBelowRatio < 0 || action.autoReorderBelowRatio > 0.9) {
+          return no("autoReorderBelowRatio must be between 0 and 0.9.");
+        }
+        if (!finite(action.autoReorderTargetRatio) || action.autoReorderTargetRatio < 0 || action.autoReorderTargetRatio > 1.2) {
+          return no("autoReorderTargetRatio must be between 0 and 1.2.");
+        }
+        if (action.autoReorderBelowRatio > 0 && action.autoReorderTargetRatio <= action.autoReorderBelowRatio) {
+          return no("autoReorderTargetRatio must exceed autoReorderBelowRatio when auto-reorder is enabled.");
+        }
+        const wholesaleCap = action.autoPayVerifiedWholesaleMaxUsd ?? 0;
+        if (!finite(wholesaleCap) || wholesaleCap < 0 || wholesaleCap > 100_000) {
+          return no("autoPayVerifiedWholesaleMaxUsd must be between 0 and 100000.");
+        }
+        const policy: TownStandingPolicy = {
+          autoPayRecurringMaxUsd: money(action.autoPayRecurringMaxUsd),
+          autoReorderBelowRatio: Math.round(action.autoReorderBelowRatio * 100) / 100,
+          autoReorderTargetRatio: Math.round(action.autoReorderTargetRatio * 100) / 100,
+          autoPayVerifiedWholesaleMaxUsd: money(wholesaleCap),
+        };
+        b.standingPolicy = policy;
+        return { accepted: true, detail: { standingPolicy: policy } };
+      }
+      case "negotiate_lease": {
+        if (this.replayVersion < 14) return no("Lease negotiation requires Joseph replay version 14.");
+        if (b.status === "closed") return no("Closed businesses cannot negotiate leases.");
+        const lr = (b.leaseRenewals ?? []).find((x) => x.id === action.leaseId);
+        if (!lr) return no(`Unknown lease renewal: ${String(action.leaseId).slice(0, 64)}`);
+        if (lr.status !== "open" || ctx.day > lr.dueDay) return no(`Lease renewal ${lr.id} is ${lr.status}.`);
+        const baseNoMult = money(this.statics[bi]!.baseMonthlyRent * Math.max(0.25, this.regularLaborShare(bi)));
+        const applyRent = (newRent: number) => {
+          if (baseNoMult > 0) b.rentMultiplier = Math.round((newRent / baseNoMult) * 10000) / 10000;
+        };
+        if (action.decision === "accept") {
+          lr.status = "accepted";
+          applyRent(lr.proposedRent);
+          return { accepted: true, detail: { leaseId: lr.id, outcome: "accepted", monthlyRent: lr.proposedRent } };
+        }
+        if (action.decision !== "counter") return no("decision must be accept or counter.");
+        const proposedRent = action.proposedRent;
+        if (typeof proposedRent !== "number" || !finite(proposedRent) || proposedRent < lr.currentRent * 0.8 || proposedRent >= lr.proposedRent) {
+          return no(`proposedRent must be at least 80% of current rent ($${(lr.currentRent * 0.8).toFixed(2)}) and below proposed rent ($${lr.proposedRent.toFixed(2)}).`);
+        }
+        const counter = money(proposedRent);
+        if (counter >= lr.minAcceptableRent) {
+          const annualSavings = money(Math.max(0, (lr.proposedRent - counter) * 12));
+          lr.proposedRent = counter;
+          lr.status = "negotiated";
+          lr.roundsUsed++;
+          applyRent(counter);
+          b.stats.leasesNegotiated = (b.stats.leasesNegotiated ?? 0) + 1;
+          b.stats.leaseAnnualSavingsUsd = money((b.stats.leaseAnnualSavingsUsd ?? 0) + annualSavings);
+          return { accepted: true, detail: { leaseId: lr.id, outcome: "negotiated", monthlyRent: counter, annualSavingsUsd: annualSavings } };
+        }
+        if (lr.roundsUsed === 0) {
+          const revised = money(Math.max(lr.minAcceptableRent, (lr.proposedRent + lr.minAcceptableRent) / 2));
+          lr.proposedRent = revised;
+          lr.roundsUsed = 1;
+          this.notify(
+            bi, "lease_notice",
+            `Landlord countered on ${lr.id}: $${counter.toFixed(2)} is too low, but they lowered the renewal offer to $${revised.toFixed(2)}/mo (accept or send one final counter via negotiate_lease).`,
+            undefined, lr.id, { priority: "high" },
+          );
+          return { accepted: true, detail: { leaseId: lr.id, outcome: "countered", revisedRent: revised, roundsRemaining: 1 } };
+        }
+        lr.status = "defaulted";
+        lr.roundsUsed++;
+        applyRent(lr.proposedRent);
+        return { accepted: true, detail: { leaseId: lr.id, outcome: "rejected_defaulted", monthlyRent: lr.proposedRent } };
+      }
       case "end_turn":
         return { accepted: true };
       default:
@@ -4638,9 +4825,27 @@ export class JosephTownKernel {
   }
 
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
+  /** Deducts real LLM compute spend from a business's P&L (recorded in timeline for bit-for-bit replay). */
+  chargeComputeCost(businessId: string, amountUsd: number, memo?: string): { ok: boolean; error?: string; cash?: number } {
+    const bi = this.bizIndexOf(businessId);
+    if (bi < 0) return { ok: false, error: `Unknown business: ${businessId}` };
+    if (typeof amountUsd !== "number" || !Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 100_000) {
+      return { ok: false, error: "amountUsd must be a positive number <= 100000." };
+    }
+    const b = this.state.businesses[bi]!;
+    if (b.status === "closed") return { ok: false, error: `${b.name} is closed.` };
+    const amt = money(amountUsd);
+    this.spend(b, amt, "other");
+    b.stats.computeBilledUsd = money((b.stats.computeBilledUsd ?? 0) + amt);
+    if (this.recording) {
+      this.timeline.push({ t: "compute_charge", minute: this.now, businessId: b.id, amountUsd: amt, ...(memo ? { memo: memo.slice(0, 200) } : {}) });
+    }
+    return { ok: true, cash: b.cash };
+  }
+
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12 && log.version !== 13) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13.");
+    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12 && log.version !== 13 && log.version !== 14) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 14.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     // A resumed town keeps the billing and cost rules that produced its recorded hashes.
     const k = new JosephTownKernel(log.config, pack, log.version);
@@ -4661,6 +4866,9 @@ export class JosephTownKernel {
           break;
         case "owner_reply":
           k.ownerReply(entry.businessId, entry.askId, entry.decision, entry.note);
+          break;
+        case "compute_charge":
+          k.chargeComputeCost(entry.businessId, entry.amountUsd, entry.memo);
           break;
       }
     }
