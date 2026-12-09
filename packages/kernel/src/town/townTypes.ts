@@ -46,6 +46,8 @@ export interface TownWholesaleOrder {
   snowDelays: number;
   /** Business-local order number: keys the private short-ship and fake-invoice draws, so actions at other businesses never shift them. */
   seq: number;
+  /** True when wholesaler COD credit hold required cash prepayment at order time. */
+  prepaid?: true;
 }
 
 export interface TownGoodsReceipt {
@@ -138,6 +140,10 @@ export interface TownBusinessStats {
   b2bDisputesReconciled?: number;
   citationsCured?: number;
   citationsEnforced?: number;
+  chargebacksWon?: number;
+  chargebacksAccepted?: number;
+  chargebacksLost?: number;
+  codOrdersPlaced?: number;
 }
 
 export interface TownMonthPnl {
@@ -187,6 +193,7 @@ export interface TownBusinessState {
   insuranceClaims?: TownInsuranceClaim[];
   activeCitations?: TownComplianceCitation[];
   healthSuspensionUntilDay?: number;
+  chargebacks?: TownChargeback[];
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -253,6 +260,19 @@ export interface TownComplianceCitation {
   requiresEquipmentOk: boolean;
   requiresNoRecalledStock: boolean;
   status: "open" | "cured" | "enforced";
+}
+
+export interface TownChargeback {
+  id: string;
+  openedDay: number;
+  dueDay: number;
+  customerName: string;
+  reason: "expired_complaint" | "recalled_product" | "friendly_fraud";
+  amount: number;
+  fee: number;
+  /** Kernel-private: true when the merchant holds valid delivery/register proof and can win a contest. */
+  merchantHasEvidence: boolean;
+  status: "open" | "accepted" | "won" | "lost";
 }
 
 export type TownBillKind =
@@ -394,7 +414,8 @@ export type TownNoticeKind =
   | "compliance_notice"
   | "vendor_notice"
   | "supply_shock"
-  | "insurance_notice";
+  | "insurance_notice"
+  | "chargeback_notice";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -522,6 +543,7 @@ export type TownAction =
   | { type: "repair_equipment" }
   | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
   | { type: "file_insurance_claim"; claimId: string; claimedAmount: number; summary: string }
+  | { type: "respond_chargeback"; chargebackId: string; decision: "accept" | "contest"; evidence?: string }
   | { type: "end_turn" };
 
 export interface TownActionResult {
@@ -565,7 +587,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];

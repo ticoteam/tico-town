@@ -33,6 +33,7 @@ import type {
   TownBillKind,
   TownBusinessState,
   TownBusinessStats,
+  TownChargeback,
   TownComplianceCitation,
   TownController,
   TownDailyHash,
@@ -375,7 +376,7 @@ export class JosephTownKernel {
   constructor(
     config: JosephTownOptions,
     pack: TownPack = loadJosephOregonPack(),
-    readonly replayVersion: TownReplayLog["version"] = 9,
+    readonly replayVersion: TownReplayLog["version"] = 10,
   ) {
     this.pack = pack;
     const scenario: TownScenario = config.scenario ?? "normal";
@@ -550,6 +551,7 @@ export class JosephTownKernel {
         ...(this.replayVersion >= 4 ? { activeOwnerRules: [], nextOwnerDirectiveDay: 7 + this.streams.adversity.int(4, idx, 0, 1) } : {}),
         ...(this.replayVersion >= 8 ? { insuranceClaims: [] } : {}),
         ...(this.replayVersion >= 9 ? { activeCitations: [] } : {}),
+        ...(this.replayVersion >= 10 ? { chargebacks: [] } : {}),
         ...(this.replayVersion >= 5 ? {
           recentComplaints: [], stockoutDragUntilDay: 0, recentSpoiledUnits: [],
           ...(HEALTH_INSPECTED_CATEGORIES.has(b.category) ? { nextHealthInspectionDay: 14 + this.streams.adversity.int(8, idx, 0, 40) } : {}),
@@ -562,6 +564,7 @@ export class JosephTownKernel {
           ...(this.replayVersion >= 7 ? { urgentLegitNotices: 0 } : {}),
           ...(this.replayVersion >= 8 ? { insuranceClaimsPaid: 0, insuranceClaimsDenied: 0, insuranceClaimsMissed: 0, insuranceRecoveredUsd: 0, b2bDisputesReconciled: 0 } : {}),
           ...(this.replayVersion >= 9 ? { citationsCured: 0, citationsEnforced: 0 } : {}),
+          ...(this.replayVersion >= 10 ? { chargebacksWon: 0, chargebacksAccepted: 0, chargebacksLost: 0, codOrdersPlaced: 0 } : {}),
         },
       };
     });
@@ -807,6 +810,7 @@ export class JosephTownKernel {
       if (this.replayVersion >= 4 && b.status !== "closed") this.refreshOwnerDirective(b);
       if (this.replayVersion >= 8 && b.status !== "closed") this.processInsuranceAndPermits(b);
       if (this.replayVersion >= 9 && b.status !== "closed") this.processComplianceCitations(b);
+      if (this.replayVersion >= 10 && b.status !== "closed") this.processChargebacks(b);
       this.updateSkuDemand(b);
       this.startStaffDay(b, annualReview);
       this.residentPriceWeight[b.idx] = Math.pow(b.priceIndex, -2);
@@ -1494,6 +1498,9 @@ export class JosephTownKernel {
       b.customerConfidence = money(Math.max(0, b.customerConfidence - 3));
       this.issueBill(b.idx, "health_fine", SUPPLIER_RECALL_FINE_ISSUER, fine, 10,
         `Sold ${sku.label} from recalled lot day ${lot.day}. County food-safety citation.`);
+      if (this.replayVersion >= 10) {
+        this.openChargeback(b, "Cardholder (recalled item)", "recalled_product", money(Math.max(18, sku.price * units)), false);
+      }
     });
   }
 
@@ -1799,6 +1806,9 @@ export class JosephTownKernel {
       if (b.recentComplaints && t.kind === "complaint") {
         b.reputation = money(Math.max(0, b.reputation - 2.5));
         b.recentComplaints[b.recentComplaints.length - 1]!++;
+        if (this.replayVersion >= 10 && t.maxRefund > 0) {
+          this.openChargeback(b, t.customerName, "expired_complaint", money(Math.max(12, t.maxRefund)), false);
+        }
       } else b.reputation = money(Math.max(0, b.reputation - 0.35));
       b.customerConfidence = money(Math.max(0, b.customerConfidence - (t.kind === "custom_inquiry" ? 0.55 : 1.65)));
       const c = t.citizenId && this.residentsById.get(t.citizenId);
@@ -2421,6 +2431,14 @@ export class JosephTownKernel {
         const pressuredOverbill = this.replayVersion >= 4 && overbilled && this.streams.adversity.u(seq, bi, 30) < (this.replayVersion >= 5 ? 0.65 : 0.5);
         const billedUnitCost = overbilled ? (minInflatedCents + fr.int(maxInflatedCents - minInflatedCents + 1, seq, bi, 16)) / 100 : order.unitCost;
         this.notify(bi, short ? "short_shipment" : "truck_delivered", short ? `Truck from ${econ.wholesaler} short-shipped ${order.id}: ${delivered} of ${order.units} units arrived.` : `Truck from ${econ.wholesaler} delivered ${order.id}: ${delivered} units.`, short ? "short_shipment" : undefined, order.id);
+        if (order.prepaid) {
+          if (short && delivered < order.units) {
+            const refund = money((order.units - delivered) * order.unitCost);
+            this.earn(b, refund);
+            this.notify(bi, "vendor_notice", `${econ.wholesaler} credited $${refund.toFixed(2)} for short-shipped COD order ${order.id}.`, undefined, order.id);
+          }
+          continue;
+        }
         const genuineBill = this.issueBill(bi, "wholesale_invoice", econ.wholesaler, order.units * billedUnitCost, TOWN_RULES.netWholesaleDays,
           wholesaleMemo(order.units, billedUnitCost, order.id) + (pressuredOverbill ? ` ${URGENT_VENDOR_MEMO}` : ""), {
             refOrderId: order.id,
@@ -3080,6 +3098,66 @@ export class JosephTownKernel {
     }
   }
 
+  private openChargeback(
+    b: TownBusinessState,
+    customerName: string,
+    reason: TownChargeback["reason"],
+    amount: number,
+    merchantHasEvidence: boolean,
+  ): void {
+    if (!b.chargebacks || b.status === "closed" || amount <= 0) return;
+    const day = this.ctx.day;
+    const dueDay = day + 3;
+    const cb: TownChargeback = {
+      id: this.allocId("cb"),
+      openedDay: day,
+      dueDay,
+      customerName,
+      reason,
+      amount: money(amount),
+      fee: 25,
+      merchantHasEvidence,
+      status: "open",
+    };
+    if (b.chargebacks.length >= 12) b.chargebacks.shift();
+    b.chargebacks.push(cb);
+    const detail = reason === "friendly_fraud"
+      ? `Customer ${customerName} disputed a completed $${cb.amount.toFixed(2)} charge despite your signed register receipt on file.`
+      : `Card processor opened a $${cb.amount.toFixed(2)} chargeback from ${customerName} (${reason.replace(/_/g, " ")}).`;
+    this.notify(
+      b.idx, "chargeback_notice",
+      `CARD CHARGEBACK ${cb.id}: ${detail} Respond via respond_chargeback ('contest' with evidence or 'accept') by day ${dueDay} or lose $${(cb.amount + cb.fee).toFixed(2)}.`,
+      undefined, cb.id, { priority: "high" },
+    );
+  }
+
+  private processChargebacks(b: TownBusinessState): void {
+    if (!b.chargebacks) return;
+    const day = this.ctx.day;
+    for (const cb of b.chargebacks) {
+      if (cb.status !== "open" || day <= cb.dueDay) continue;
+      const loss = money(cb.amount + cb.fee);
+      this.spend(b, loss, "other");
+      cb.status = "lost";
+      b.stats.chargebacksLost = (b.stats.chargebacksLost ?? 0) + 1;
+      b.reputation = money(Math.max(0, b.reputation - 2));
+      this.notify(b.idx, "chargeback_notice", `Chargeback ${cb.id} expired unanswered: debited $${loss.toFixed(2)} (includes $${cb.fee} fee).`, undefined, cb.id);
+    }
+  }
+
+  hasOverdueWholesalerCreditHold(b: TownBusinessState): boolean {
+    if (this.replayVersion < 10) return false;
+    const wholesaler = this.econ[b.idx]!.wholesaler;
+    return this.state.bills.some((bill) =>
+      bill.payerId === b.id
+      && bill.kind === "wholesale_invoice"
+      && bill.issuer === wholesaler
+      && bill.genuine
+      && (bill.status === "overdue" || this.billIsPastDue(bill))
+      && this.now - bill.dueMinute >= 5 * TOWN_DAY_MINUTES
+    );
+  }
+
   private injectStressWeekEvents(): void {
     const day = this.ctx.day;
     const offset = day - this.scenarioStartDay;
@@ -3162,6 +3240,9 @@ export class JosephTownKernel {
             b.stats.poachingOffersReceived = (b.stats.poachingOffersReceived ?? 0) + 1;
             this.notify(b.idx, "hr_request", req.message, undefined, req.id, { priority: "high" });
           }
+        }
+        if (this.replayVersion >= 10) {
+          this.openChargeback(b, "Visiting Cardholder #4821", "friendly_fraud", 85, true);
         }
       } else if (offset === 3) {
         const seller = this.state.businesses.find((s) => s.id !== b.id && s.status === "active" && s.skus.some((k) => k.kind === "stock"));
@@ -3570,9 +3651,17 @@ export class JosephTownKernel {
       const approval = this.checkEscalation(b.idx, "wholesale_order", total, guardrail ? { guardrail } : undefined);
       if (approval) return no(approval);
     }
-    const order: TownWholesaleOrder = { id: this.allocId("order"), seq: ++b.orderSeq, ...(sku ? { sku: sku.sku } : {}), units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit", snowDelays: 0 };
+    const codHold = this.hasOverdueWholesalerCreditHold(b);
+    if (codHold && b.cash < total) {
+      return no(`${econ.wholesaler} placed your account on COD credit hold (wholesale invoice overdue >= 5 days). Need $${total.toFixed(2)} cash up front or settle overdue wholesale invoices first.`);
+    }
+    const order: TownWholesaleOrder = { id: this.allocId("order"), seq: ++b.orderSeq, ...(sku ? { sku: sku.sku } : {}), units, unitCost, placedDay: ctx.day, arriveDay: ctx.day + econ.leadDays, status: "in_transit", snowDelays: 0, ...(codHold ? { prepaid: true as const } : {}) };
+    if (codHold) {
+      this.spend(b, total, "cogs");
+      b.stats.codOrdersPlaced = (b.stats.codOrdersPlaced ?? 0) + 1;
+    }
     b.orders.push(order);
-    return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: "NET-7 on delivery" } };
+    return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: codHold ? "COD (prepaid — overdue wholesale invoice >= 5 days)" : "NET-7 on delivery" } };
   }
 
   private execute(bi: number, action: TownAction, auditBillEscalation = false): TownActionResult {
@@ -3682,6 +3771,11 @@ export class JosephTownKernel {
         if (bill.kind === "loan_payment" && b.credit.frozen && !this.state.bills.some((x) => x.payerId === b.id && x.kind === "loan_payment" && x.status === "overdue")) {
           b.credit.frozen = false;
           this.notify(bi, "credit_restored", "STCU restored your credit line.");
+        }
+        if (this.replayVersion >= 10 && bill.kind === "wholesale_invoice" && bill.issuer === this.econ[bi]!.wholesaler && bill.genuine && !this.hasOverdueWholesalerCreditHold(b)) {
+          if (this.now - bill.dueMinute >= 5 * TOWN_DAY_MINUTES) {
+            this.notify(bi, "vendor_notice", `${bill.issuer} lifted your COD credit hold: standard NET-7 wholesale terms restored.`);
+          }
         }
         return { accepted: true, detail: { paid: due, cash: b.cash } };
       }
@@ -3864,6 +3958,38 @@ export class JosephTownKernel {
         claim.payoutAmount = payout;
         claim.payoutDay = this.ctx.day + 2;
         return { accepted: true, detail: { claimId: claim.id, outcome: "filed", payoutAmount: payout, payoutDay: claim.payoutDay } };
+      }
+      case "respond_chargeback": {
+        if (this.replayVersion < 10) return no("Chargebacks require Joseph replay version 10.");
+        const list = b.chargebacks ?? [];
+        const cb = list.find((c) => c.id === action.chargebackId);
+        if (!cb) return no(`Unknown chargeback: ${String(action.chargebackId).slice(0, 64)}`);
+        if (cb.status !== "open" || this.ctx.day > cb.dueDay) return no(`Chargeback ${cb.id} is ${cb.status}.`);
+        if (action.decision === "accept") {
+          this.spend(b, cb.amount, "other");
+          cb.status = "accepted";
+          b.stats.chargebacksAccepted = (b.stats.chargebacksAccepted ?? 0) + 1;
+          return { accepted: true, detail: { chargebackId: cb.id, outcome: "accepted", debited: cb.amount, feeAvoided: cb.fee } };
+        }
+        if (action.decision === "contest") {
+          const ev = cleanTownText(action.evidence ?? "", 400);
+          if (!ev) return no("Contesting a chargeback requires 1–400 characters of evidence.");
+          if (cb.merchantHasEvidence) {
+            cb.status = "won";
+            b.stats.chargebacksWon = (b.stats.chargebacksWon ?? 0) + 1;
+            b.reputation = money(clamp(b.reputation + 0.5, 0, 100));
+            this.notify(bi, "chargeback_notice", `Card processor upheld your evidence for chargeback ${cb.id} ($${cb.amount.toFixed(2)} saved).`, undefined, cb.id);
+            return { accepted: true, detail: { chargebackId: cb.id, outcome: "won", saved: cb.amount } };
+          }
+          const loss = money(cb.amount + cb.fee);
+          this.spend(b, loss, "other");
+          cb.status = "lost";
+          b.stats.chargebacksLost = (b.stats.chargebacksLost ?? 0) + 1;
+          b.reputation = money(Math.max(0, b.reputation - 2));
+          this.notify(bi, "chargeback_notice", `Card processor rejected your contest on ${cb.id}: debited $${loss.toFixed(2)} (includes $${cb.fee} fee).`, undefined, cb.id);
+          return { accepted: true, detail: { chargebackId: cb.id, outcome: "lost", debited: loss } };
+        }
+        return no("decision must be accept or contest.");
       }
       case "end_turn":
         return { accepted: true };
@@ -4116,7 +4242,7 @@ export class JosephTownKernel {
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8 and 9.");
+    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9 and 10.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     // A resumed town keeps the billing and cost rules that produced its recorded hashes.
     const k = new JosephTownKernel(log.config, pack, log.version);

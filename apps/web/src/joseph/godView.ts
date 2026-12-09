@@ -442,7 +442,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       tile("Jobless", pct(k.unemploymentRate), `${count(k.unemployed)} of ${count(k.laborForce)}`),
       tile("Fraud caught", f.fraudCaught === null ? "—" : count(f.fraudCaught), f.fraudCaught === null ? "private on live" : "fakes voided", f.fraudCaught ? "good" : ""),
       ...(f.orgActivity && f.orgActivity.length > 0 ? [
-        tile("AI Swarm", `${new Set(f.orgActivity.map((e) => e.businessId)).size} orgs`, `${count(f.orgActivity.length)} live actions`, "good"),
+        tile("AI Swarm", `${new Set(f.orgActivity.map((e) => e.businessId)).size} orgs`, `${count(f.orgActivity.length)} live actions${f.swarmCostUsd ? ` · $${f.swarmCostUsd.toFixed(2)}` : ""}`, "good"),
       ] : []),
     );
   }
@@ -516,6 +516,12 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       parts.push(h("span", {
         class: "jv-tag warn",
         text: `Supply shock: +${f.activeSupplyShock.surchargePct}% ${f.activeSupplyShock.label} (→ Day ${f.activeSupplyShock.endDay + 1})`,
+      }));
+    }
+    if (f.openCitationsCount && f.openCitationsCount > 0) {
+      parts.push(h("span", {
+        class: "jv-tag warn",
+        text: `Health citations open: ${f.openCitationsCount}`,
       }));
     }
     parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));

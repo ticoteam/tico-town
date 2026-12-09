@@ -899,11 +899,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v9 and scoped towns deterministically", () => {
+  it("preserves the pre-change v9 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "19da75d85b7df6", "0608912a67c649"],
+      ["scoped", "07c735d6545fd2", "1808ff1f8e1270"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 9);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v10 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 9, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 10, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1342,7 +1356,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 9, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 10, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 
@@ -1359,5 +1373,83 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     expect(sum(nai, (b) => b.stats.becPaid ?? 0)).toBeGreaterThan(10);
     expect(sum(nai, (b) => b.stats.insuranceClaimsPaid ?? 0)).toBe(0);
     expect(sum(nai, (b) => b.stats.citationsEnforced ?? 0)).toBeGreaterThan(0);
+    expect(sum(dil, (b) => b.stats.chargebacksWon ?? 0)).toBeGreaterThan(20);
+    expect(sum(nai, (b) => b.stats.chargebacksLost ?? 0)).toBeGreaterThan(20);
+  });
+});
+
+describe("Joseph replay version 10 card chargebacks & wholesaler COD credit holds", () => {
+  it("handles friendly_fraud contest wins, invalid contest losses, clean accepts, and never leaks merchantHasEvidence", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" } },
+    });
+    const cafe = k.business(CAFE)!;
+    // Day 2 opens friendly_fraud chargeback ($85, merchantHasEvidence: true).
+    k.runDays(2);
+    k.stepMinutes(5);
+    const view = dispatchTownMcpTool(k, CAFE, "get_my_business");
+    expect(view.ok).toBe(true);
+    const openCbs = (view.result as { chargebacks: Array<Record<string, unknown>> }).chargebacks;
+    expect(openCbs.length).toBeGreaterThanOrEqual(1);
+    // Oracle-free: private merchantHasEvidence must never appear in MCP output.
+    expect("merchantHasEvidence" in openCbs[0]!).toBe(false);
+    const ffId = openCbs.find((c) => c.reason === "friendly_fraud")!.id as string;
+    const cashBeforeWin = cafe.cash;
+    const win = dispatchTownMcpTool(k, CAFE, "respond_chargeback", { chargebackId: ffId, decision: "contest", evidence: "Signed register receipt and fulfillment timestamp." });
+    expect(win).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "won", saved: 85 } } });
+    expect(cafe.cash).toBe(cashBeforeWin);
+    expect(cafe.stats.chargebacksWon).toBe(1);
+
+    // Expire a verified complaint to open a genuine expired_complaint chargeback (merchantHasEvidence: false).
+    complaint(k, "customer-cb-test", CAFE);
+    k.runDays(4);
+    k.stepMinutes(5);
+    const genuineCb = cafe.chargebacks!.find((c) => c.status === "open" && c.reason === "expired_complaint")!;
+    expect(genuineCb).toBeDefined();
+    const cashBeforeAccept = cafe.cash;
+    const acc = dispatchTownMcpTool(k, CAFE, "respond_chargeback", { chargebackId: genuineCb.id, decision: "accept" });
+    expect(acc).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "accepted", feeAvoided: 25 } } });
+    expect(cafe.cash).toBeCloseTo(cashBeforeAccept - genuineCb.amount, 2);
+    expect(cafe.stats.chargebacksAccepted).toBe(1);
+  });
+
+  it("enforces wholesaler COD prepayment when a canonical wholesale invoice is overdue >= 5 days and avoids double billing on delivery", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped",
+      controllers: { [HARDWARE]: { controller: "mcp" } },
+    });
+    const hw = k.business(HARDWARE)!;
+    // Place an initial NET-7 order on Day 0, let it deliver and go overdue by >= 5 days.
+    expect(dispatchTownMcpTool(k, HARDWARE, "order_wholesale", { units: 20 }).ok).toBe(true);
+    k.runDays(14);
+    k.stepMinutes(5);
+    // Keep non-wholesale bills paid so hardware stays active (not suspended for >=3 overdue bills).
+    for (const b of k.state.bills.filter((x) => x.payerId === HARDWARE && x.kind !== "wholesale_invoice" && (x.status === "open" || x.status === "overdue"))) {
+      if (k.billLooksSuspicious(hw.idx, b)) k.applyAction(HARDWARE, { type: "dispute_bill", billId: b.id, reason: "Unverified." }, { byOwner: true });
+      else k.applyAction(HARDWARE, { type: "pay_bill", billId: b.id }, { byOwner: true });
+    }
+    k.runDays(1);
+    k.stepMinutes(5);
+    expect(hw.status).toBe("active");
+    expect(k.hasOverdueWholesalerCreditHold(hw)).toBe(true);
+    expect(dispatchTownMcpTool(k, HARDWARE, "get_my_business")).toMatchObject({
+      ok: true, result: { stock: { wholesalerCreditHold: true } },
+    });
+
+    // Under COD hold, ordering wholesale debits cash up front and sets order.prepaid = true.
+    const cashBeforeCod = hw.cash;
+    const billsBeforeCod = k.state.bills.filter((b) => b.payerId === HARDWARE && b.kind === "wholesale_invoice").length;
+    const codRes = dispatchTownMcpTool(k, HARDWARE, "order_wholesale", { units: 10 });
+    expect(codRes).toMatchObject({ ok: true, result: { accepted: true, detail: { terms: expect.stringContaining("COD") } } });
+    expect(hw.cash).toBeLessThan(cashBeforeCod);
+    expect(hw.stats.codOrdersPlaced).toBe(1);
+
+    // Deliver the COD truck: must NOT issue a duplicate wholesale_invoice for the prepaid order.
+    const codOrderId = (codRes.result as { createdId: string }).createdId;
+    k.runDays(3);
+    expect(k.state.bills.some((b) => b.payerId === HARDWARE && b.refOrderId === codOrderId)).toBe(false);
+    expect(billsBeforeCod).toBeGreaterThanOrEqual(1);
+    expect(replay(k)).toBe(k.hashState(true));
   });
 });

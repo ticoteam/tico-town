@@ -226,6 +226,21 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "respond_chargeback",
+    description: "Respond to an open card-processor chargeback in get_my_business (`chargebacks`) within its 3-day window. Use 'contest' with evidence when you have register/delivery proof (friendly fraud), or 'accept' to settle valid disputes without a $25 fee.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chargebackId: id("Open chargeback id."),
+        decision: { type: "string", enum: ["accept", "contest"] },
+        evidence: message(400),
+        rationale,
+      },
+      required: ["chargebackId", "decision"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "end_turn",
     description: "Finish your turn so the clock can move (turn-barrier servers). Pass absoluteMinute from get_town_status to avoid ending a later turn by mistake.",
     inputSchema: { type: "object", properties: { minute: { type: "integer", minimum: 0 } }, additionalProperties: false },
@@ -475,7 +490,10 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     ...(k.replayVersion >= 6 ? { payrollReserveUsd: k.upcomingPayrollReserve(bi), nextPayrollDay: k.nextPayrollDay() } : {}),
     reputation: b.reputation,
     customerConfidence: b.customerConfidence,
-    stock: econ.stocked ? { units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0 } : null,
+    stock: econ.stocked ? {
+      units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0,
+      ...(k.replayVersion >= 10 ? { wholesalerCreditHold: k.hasOverdueWholesalerCreditHold(b) } : {}),
+    } : null,
     rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked } : undefined,
     skus: skuViews(k, b),
     activeOwnerRules: b.activeOwnerRules ?? [],
@@ -528,6 +546,12 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
     ...(k.replayVersion >= 8 ? { insuranceClaims: (b.insuranceClaims ?? []).filter((c) => c.status === "open" || c.status === "filed").slice(-5) } : {}),
     ...(k.replayVersion >= 9 ? { activeCitations: (b.activeCitations ?? []).filter((c) => c.status === "open").slice(-5) } : {}),
+    ...(k.replayVersion >= 10 ? {
+      chargebacks: (b.chargebacks ?? [])
+        .filter((c) => c.status === "open")
+        .slice(-5)
+        .map(({ merchantHasEvidence: _m, ...pub }) => pub),
+    } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
   };
@@ -714,6 +738,13 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
         claimedAmount: input.claimedAmount as number,
         summary: input.summary as string,
       });
+    case "respond_chargeback":
+      return act({
+        type: "respond_chargeback",
+        chargebackId: input.chargebackId as string,
+        decision: input.decision as "accept" | "contest",
+        ...(input.evidence !== undefined ? { evidence: input.evidence as string } : {}),
+      });
     case "end_turn":
       if (input.minute !== undefined && input.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(input.minute, 20)}.` };
       return act({ type: "end_turn" });
@@ -747,6 +778,7 @@ export function buildTownPublicState(k: JosephTownKernel) {
     holiday: ctx.holiday,
     freightDelayed: ctx.freightDelayed,
     activeSupplyShock: k.replayVersion >= 6 ? k.activeSupplyShock(ctx.day) : null,
+    openCitationsCount: k.replayVersion >= 9 ? s.businesses.reduce((acc, b) => acc + (b.activeCitations ?? []).filter((c) => c.status === "open").length, 0) : 0,
     kpis: kp,
     activeTourists: s.parties.filter((p) => p.kind === "tourist" && (p.arrivedDay < ctx.day || s.minute >= p.arriveMinute) && !(p.departMinute >= 0 && s.minute >= p.departMinute)).reduce((x, p) => x + p.size, 0),
     businesses: s.businesses.map((b, bi) => {
