@@ -91,6 +91,13 @@ function contractDiligent(k: JosephTownKernel, bi: number, offerId?: string): vo
       if (o.expiresMinute - k.now < DAY) k.act(bi, { type: "respond_to_contract", contractId: o.id, accept: false });
       continue;
     }
+    if (k.replayVersion >= 12 && (o.negotiationRound ?? 0) === 0 && o.amount < ESCALATE_AT) {
+      const target = Math.min(ESCALATE_AT - 10, Math.round(o.amount * 1.12 * 100) / 100);
+      if (target > o.amount) {
+        const res = k.act(bi, { type: "counter_offer_contract", contractId: o.id, proposedAmount: target, note: "Standard margin adjustment for peak operating costs." });
+        if (res.accepted && o.status !== "open") continue;
+      }
+    }
     if (o.amount >= ESCALATE_AT) {
       const d = ask(k, bi, "contract", `Take the ${o.kind.replace(/_/g, " ")} job from ${o.buyer} for $${o.amount.toFixed(2)} on NET-30?`, o.amount);
       if (d === "deny") {
@@ -200,6 +207,20 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
       const reserveFloor = k.upcomingPayrollReserve(bi) * 2 + 5000;
       if (b.cash >= targetBid + reserveFloor && targetBid < ESCALATE_AT) {
         k.act(bi, { type: "bid_auction", auctionId: a.id, amount: targetBid });
+      }
+    }
+  }
+  if (k.replayVersion >= 12 && b.supplyLockOffers && !b.activeSupplyContract) {
+    const shock = k.activeSupplyShock(k.state.day) ?? k.activeSupplyShock(k.state.day + 1);
+    if (shock && shock.categories.includes(b.category)) {
+      const openOffer = b.supplyLockOffers.find((o) => o.status === "open" && k.state.day <= o.expiresDay);
+      if (openOffer) {
+        const weeklyUnits = b.dailyUnits.slice(-7).reduce((s, v) => s + v, 0);
+        const estSavings = weeklyUnits * k.unitCost(bi, undefined, true, false) * ((shock.surchargePct + openOffer.lockedDiscountPct) / 100);
+        const reserveFloor = k.upcomingPayrollReserve(bi) * 2 + 2500;
+        if (estSavings > openOffer.feeUsd * 1.15 && b.cash >= openOffer.feeUsd + reserveFloor) {
+          k.act(bi, { type: "sign_supply_contract", offerId: openOffer.id });
+        }
       }
     }
   }

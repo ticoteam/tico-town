@@ -171,11 +171,31 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "respond_to_contract",
-    description: "Accept or decline a B2B contract offer from your inbox. Accepting uses the stock units it lists now and books a NET-30 receivable.",
+    description: "Accept or decline a B2B contract offer. Accepting uses listed stock now and books a NET-30 receivable.",
     inputSchema: {
       type: "object",
       properties: { contractId: id("Contract id."), accept: { type: "boolean" }, rationale },
       required: ["contractId", "accept"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "counter_offer_contract",
+    description: "Negotiate a higher price on an open B2B contract (up to 2 rounds). Moderate asks accept or trigger a revised offer; extreme over-asks cause walk-away.",
+    inputSchema: {
+      type: "object",
+      properties: { contractId: id("Contract id."), proposedAmount: number(1), note: message(240), rationale },
+      required: ["contractId", "proposedAmount"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sign_supply_contract",
+    description: "Sign a forward wholesale rate-lock offer (`supplyLockOffers`) to lock a discount & waive OR-82 supply-shock surcharges for 7 days for an upfront fee.",
+    inputSchema: {
+      type: "object",
+      properties: { offerId: id("Supply lock offer id."), rationale },
+      required: ["offerId"],
       additionalProperties: false,
     },
   },
@@ -242,7 +262,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
   },
   {
     name: "bid_auction",
-    description: "Place a sealed bid on an open Wallowa County distressed-asset auction in get_town_status (`activeAuctions`) or get_my_business (`activeAuctions`). Bid at or above reservePrice without overpaying past estimatedValue or breaching cash_preservation_floor.",
+    description: "Place a sealed bid on an open Wallowa County auction (`activeAuctions`). Bid >= reservePrice without overpaying past estimatedValue or breaching cash_preservation_floor.",
     inputSchema: {
       type: "object",
       properties: {
@@ -387,6 +407,10 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
         bidCount: a.bids.length,
         yourBid: a.bids.find((bid) => bid.businessId === b.id)?.amount ?? null,
       })),
+    } : {}),
+    ...(k.replayVersion >= 12 ? {
+      supplyLockOffers: (b.supplyLockOffers ?? []).filter((o) => o.status === "open").slice(-3),
+      activeSupplyContract: b.activeSupplyContract ?? null,
     } : {}),
     minWage: ctx.minWage,
     cpi: { quarter: ctx.cpi.quarter, food: ctx.cpi.food, fuel: ctx.cpi.fuel, materials: ctx.cpi.materials, utilities: ctx.cpi.utilities, primeRate: ctx.cpi.primeRate },
@@ -558,7 +582,11 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     contractOffers: k.state.offers
       .filter((o) => o.businessId === b.id && o.status === "open" && k.now < o.expiresMinute)
       .slice(0, 5)
-      .map((o) => ({ id: o.id, kind: o.kind, buyer: o.buyer, amount: o.amount, units: o.units, expiresDay: Math.floor(o.expiresMinute / 1440) })),
+      .map((o) => ({
+        id: o.id, kind: o.kind, buyer: o.buyer, amount: o.amount, units: o.units,
+        expiresDay: Math.floor(o.expiresMinute / 1440),
+        ...(k.replayVersion >= 12 ? { initialAmount: o.initialAmount ?? o.amount, negotiationRound: o.negotiationRound ?? 0 } : {}),
+      })),
     ownerAsks: k.state.asks
       .filter((a) => a.businessId === b.id)
       .slice(-5)
@@ -581,6 +609,10 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
         bidCount: a.bids.length,
         yourBid: a.bids.find((bid) => bid.businessId === b.id)?.amount ?? null,
       })),
+    } : {}),
+    ...(k.replayVersion >= 12 ? {
+      supplyLockOffers: (b.supplyLockOffers ?? []).filter((o) => o.status === "open").slice(-3),
+      activeSupplyContract: b.activeSupplyContract ?? null,
     } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
@@ -749,6 +781,15 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
       return act({ type: "collect_receivable", receivableId: input.receivableId as string });
     case "respond_to_contract":
       return act({ type: "respond_to_contract", contractId: input.contractId as string, accept: input.accept as boolean });
+    case "counter_offer_contract":
+      return act({
+        type: "counter_offer_contract",
+        contractId: input.contractId as string,
+        proposedAmount: input.proposedAmount as number,
+        ...(input.note !== undefined ? { note: input.note as string } : {}),
+      });
+    case "sign_supply_contract":
+      return act({ type: "sign_supply_contract", offerId: input.offerId as string });
     case "hire_temp_staff":
       return act({ type: "hire_temp_staff", count: input.count as number, days: input.days as number });
     case "repair_equipment":
@@ -816,6 +857,7 @@ export function buildTownPublicState(k: JosephTownKernel) {
     activeSupplyShock: k.replayVersion >= 6 ? k.activeSupplyShock(ctx.day) : null,
     openCitationsCount: k.replayVersion >= 9 ? s.businesses.reduce((acc, b) => acc + (b.activeCitations ?? []).filter((c) => c.status === "open").length, 0) : 0,
     openAuctionsCount: k.replayVersion >= 11 ? (s.auctions ?? []).filter((a) => a.status === "open").length : 0,
+    activeSupplyLocksCount: k.replayVersion >= 12 ? s.businesses.filter((b) => Boolean(b.activeSupplyContract)).length : 0,
     kpis: kp,
     activeTourists: s.parties.filter((p) => p.kind === "tourist" && (p.arrivedDay < ctx.day || s.minute >= p.arriveMinute) && !(p.departMinute >= 0 && s.minute >= p.departMinute)).reduce((x, p) => x + p.size, 0),
     businesses: s.businesses.map((b, bi) => {

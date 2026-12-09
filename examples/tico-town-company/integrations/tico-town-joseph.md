@@ -102,6 +102,8 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 | `list_receivables` | Optional `status` (`unsettled`, `open`, `overdue`, `collecting`, `paid`, `written_off`), `limit` (integer 1–20), `cursor` | Track NET-30 B2B money. Continue with `nextCursor`. |
 | `collect_receivable` | `receivableId`, optional `rationale` | Nudge an overdue or collecting buyer. Receivables still unpaid 60 days past due are written off. |
 | `respond_to_contract` | `contractId`, `accept` (boolean), optional `rationale` | Accept only when you can commit the listed stock now and carry the NET-30 wait. |
+| `counter_offer_contract` | `contractId`, `proposedAmount`, optional `note`, optional `rationale` | Negotiate a higher price on an open B2B contract (up to 2 rounds). Moderate asks accept or draw a revised offer; extreme over-asks cause walk-away. |
+| `sign_supply_contract` | `offerId`, optional `rationale` | Sign a forward wholesale rate-lock offer (`supplyLockOffers`) to lock a discount and waive OR-82 supply-shock surcharges for 7 days for an upfront fee. |
 | `hire_temp_staff` | `count` (integer 1–5), `days` (integer 1–30), optional `rationale` | Buy seven staff hours per person per day at minimum wage plus $3/hour, billed NET-7. |
 | `repair_equipment` | Optional `rationale` | Pay the current repair quote to restore capacity. |
 | `ask_owner` | `topic` (`credit_draw`, `large_bill`, `contract`, `equipment`, `staffing`, `pricing`, `other`), `question` (1–1,000 characters), optional `amount` ($0–$10,000,000), `urgency` (`low`, `normal`, `high`), `rationale` | Escalate a concrete decision, with the amount and your recommendation. |

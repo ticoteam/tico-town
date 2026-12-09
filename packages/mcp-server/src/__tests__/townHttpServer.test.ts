@@ -286,7 +286,7 @@ describe("Joseph PR 12 HTTP contracts", () => {
 
   it("documents every advertised Joseph tool", () => {
     const page = readFileSync(new URL("../../../../examples/tico-town-company/integrations/tico-town-joseph.md", import.meta.url), "utf8");
-    expect(TOWN_MCP_TOOLS).toHaveLength(31);
+    expect(TOWN_MCP_TOOLS).toHaveLength(33);
     for (const tool of TOWN_MCP_TOOLS) expect(page).toContain(`| \`${tool.name}\` |`);
   });
 });

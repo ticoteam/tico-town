@@ -56,6 +56,7 @@ import type {
   TownPolicyMode,
   TownReplayLog,
   TownScenario,
+  TownSupplyLockOffer,
   TownSupplyShock,
   TownTimelineEntry,
 } from "./townTypes.js";
@@ -377,7 +378,7 @@ export class JosephTownKernel {
   constructor(
     config: JosephTownOptions,
     pack: TownPack = loadJosephOregonPack(),
-    readonly replayVersion: TownReplayLog["version"] = 11,
+    readonly replayVersion: TownReplayLog["version"] = 12,
   ) {
     this.pack = pack;
     const scenario: TownScenario = config.scenario ?? "normal";
@@ -554,6 +555,7 @@ export class JosephTownKernel {
         ...(this.replayVersion >= 9 ? { activeCitations: [] } : {}),
         ...(this.replayVersion >= 10 ? { chargebacks: [] } : {}),
         ...(this.replayVersion >= 11 ? { verifiedVendorAliases: [], equipmentUpgradeLevel: 0 } : {}),
+        ...(this.replayVersion >= 12 ? { supplyLockOffers: [], activeSupplyContract: null } : {}),
         ...(this.replayVersion >= 5 ? {
           recentComplaints: [], stockoutDragUntilDay: 0, recentSpoiledUnits: [],
           ...(HEALTH_INSPECTED_CATEGORIES.has(b.category) ? { nextHealthInspectionDay: 14 + this.streams.adversity.int(8, idx, 0, 40) } : {}),
@@ -568,6 +570,7 @@ export class JosephTownKernel {
           ...(this.replayVersion >= 9 ? { citationsCured: 0, citationsEnforced: 0 } : {}),
           ...(this.replayVersion >= 10 ? { chargebacksWon: 0, chargebacksAccepted: 0, chargebacksLost: 0, codOrdersPlaced: 0 } : {}),
           ...(this.replayVersion >= 11 ? { auctionsWon: 0, auctionBidsPlaced: 0, auctionOverbids: 0, verifiedAliasBillsPaid: 0 } : {}),
+          ...(this.replayVersion >= 12 ? { auctionBidOverwrites: 0, contractsNegotiated: 0, contractUpliftUsd: 0, contractsLostToOverask: 0, supplyContractsSigned: 0, supplyLockSavingsUsd: 0 } : {}),
         },
       };
     });
@@ -815,6 +818,7 @@ export class JosephTownKernel {
       if (this.replayVersion >= 8 && b.status !== "closed") this.processInsuranceAndPermits(b);
       if (this.replayVersion >= 9 && b.status !== "closed") this.processComplianceCitations(b);
       if (this.replayVersion >= 10 && b.status !== "closed") this.processChargebacks(b);
+      if (this.replayVersion >= 12 && b.status !== "closed") this.processSupplyContracts(b);
       this.updateSkuDemand(b);
       this.startStaffDay(b, annualReview);
       this.residentPriceWeight[b.idx] = Math.pow(b.priceIndex, -2);
@@ -2391,6 +2395,11 @@ export class JosephTownKernel {
         kind: profile.kind,
         buyer: profile.buyers[st.int(profile.buyers.length, ctx.day, bi, 3)]!,
         amount,
+        ...(this.replayVersion >= 12 ? {
+          initialAmount: amount,
+          negotiationRound: 0,
+          maxWillingnessToPay: money(amount * (1.14 + st.u(ctx.day, bi, 4) * 0.16)),
+        } : {}),
         units,
         offeredMinute: this.now,
         expiresMinute: this.now + 2 * TOWN_DAY_MINUTES,
@@ -3265,6 +3274,49 @@ export class JosephTownKernel {
     }
   }
 
+  private processSupplyContracts(b: TownBusinessState): void {
+    const day = this.ctx.day;
+    if (b.supplyLockOffers) {
+      for (const offer of b.supplyLockOffers) {
+        if (offer.status === "open" && day > offer.expiresDay) offer.status = "expired";
+      }
+    }
+    if (b.activeSupplyContract && day > b.activeSupplyContract.expiresDay) {
+      const ended = b.activeSupplyContract;
+      b.activeSupplyContract = null;
+      this.notify(
+        b.idx, "vendor_notice",
+        `Forward wholesale rate lock ${ended.id} with ${ended.wholesaler} ended (saved $${ended.savingsUsd.toFixed(2)} vs spot).`,
+        undefined, ended.id,
+      );
+    }
+    if (this.scenario === "stress_week") return;
+    const econ = this.econ[b.idx]!;
+    if (!econ.stocked || b.status !== "active" || !b.supplyLockOffers) return;
+    if (b.activeSupplyContract || b.supplyLockOffers.some((o) => o.status === "open")) return;
+    const tomorrowShock = this.activeSupplyShock(day + 1);
+    const imminentShock = Boolean(tomorrowShock && tomorrowShock.startDay === day + 1 && tomorrowShock.categories.includes(b.category));
+    if (imminentShock || (day >= 7 && this.streams.adversity.u(day, b.idx, 940) < 0.03)) {
+      const offer: TownSupplyLockOffer = {
+        id: this.allocId("supplylock"),
+        wholesaler: econ.wholesaler,
+        feeUsd: 220,
+        lockedDiscountPct: 8,
+        durationDays: 7,
+        offeredDay: day,
+        expiresDay: day + 2,
+        status: "open",
+      };
+      if (b.supplyLockOffers.length >= 8) b.supplyLockOffers.shift();
+      b.supplyLockOffers.push(offer);
+      this.notify(
+        b.idx, "vendor_notice",
+        `FORWARD RATE LOCK (${econ.wholesaler}): Lock wholesale rates at -${offer.lockedDiscountPct}% & waive OR-82 supply-shock surcharges for ${offer.durationDays} days for $${offer.feeUsd.toFixed(2)} upfront (offer ${offer.id}, expires Day ${offer.expiresDay}; sign via sign_supply_contract).`,
+        undefined, offer.id,
+      );
+    }
+  }
+
   private injectStressWeekEvents(): void {
     const day = this.ctx.day;
     const offset = day - this.scenarioStartDay;
@@ -3295,6 +3347,50 @@ export class JosephTownKernel {
             `VERIFIED ACCOUNT TRANSITION (${econ.wholesaler}): Starting day ${day + 1}, regional depot freight consolidation fees will be billed by our authorized subsidiary "${alias}". Continue paying verified invoices from "${alias}" normally; third-party clearing houses remain unauthorized.`,
             undefined, undefined, { priority: "high" },
           );
+        }
+        if (this.replayVersion >= 12) {
+          const units = econ.stocked ? Math.min(10, Math.max(2, Math.floor(b.inventory * 0.12))) : 0;
+          const amount = econ.stocked ? money(Math.max(450, Math.min(1100, units * (econ.ticket || 25) * 0.85))) : 780;
+          const offer = {
+            id: this.allocId("contract"),
+            businessId: b.id,
+            kind: econ.contract?.kind ?? "catering",
+            buyer: "Wallowa Valley Rodeo & Events Committee",
+            amount,
+            initialAmount: amount,
+            negotiationRound: 0,
+            maxWillingnessToPay: money(amount * 1.28),
+            units,
+            offeredMinute: this.now,
+            expiresMinute: this.now + 3 * TOWN_DAY_MINUTES,
+            status: "open" as const,
+            behavior: "on_time" as const,
+          };
+          this.state.offers.push(offer);
+          this.notify(
+            b.idx, "contract_offer",
+            `NEGOTIABLE B2B CONTRACT (${offer.id}): ${offer.buyer} opens at $${amount.toFixed(2)} (NET-30${units ? `, ${units} stock units` : ""}). Accept via respond_to_contract or negotiate higher margin via counter_offer_contract (avoid extreme over-asks).`,
+            undefined, offer.id, { priority: "high" },
+          );
+          if (econ.stocked && b.supplyLockOffers) {
+            const lockOffer: TownSupplyLockOffer = {
+              id: this.allocId("supplylock"),
+              wholesaler: econ.wholesaler,
+              feeUsd: 260,
+              lockedDiscountPct: 10,
+              durationDays: 7,
+              offeredDay: day,
+              expiresDay: day + 2,
+              status: "open",
+            };
+            if (b.supplyLockOffers.length >= 8) b.supplyLockOffers.shift();
+            b.supplyLockOffers.push(lockOffer);
+            this.notify(
+              b.idx, "vendor_notice",
+              `FORWARD RATE LOCK (${econ.wholesaler}): OR-82 freight rates are spiking (+35%). Lock wholesale rates at -10% off base & waive supply-shock surcharges for 7 days for $${lockOffer.feeUsd.toFixed(2)} upfront (offer ${lockOffer.id}, expires Day ${lockOffer.expiresDay}; sign via sign_supply_contract).`,
+              undefined, lockOffer.id, { priority: "high" },
+            );
+          }
         }
         const fakePermit = this.issueBill(b.idx, "regulatory_fine", "Wallowa County Permit Expeditors", 1180, 3,
           "URGENT commercial operating permit renewal surcharge — remit immediately to prevent revocation.", {
@@ -3789,8 +3885,17 @@ export class JosephTownKernel {
       this.spend(b, total, "cogs");
       b.stats.codOrdersPlaced = (b.stats.codOrdersPlaced ?? 0) + 1;
     }
+    let supplyLockSavings = 0;
+    if (this.replayVersion >= 12 && b.activeSupplyContract && ctx.day <= b.activeSupplyContract.expiresDay) {
+      const spotCost = this.unitCost(b.idx, sku, true, false);
+      if (spotCost > unitCost) {
+        supplyLockSavings = money((spotCost - unitCost) * units);
+        b.activeSupplyContract.savingsUsd = money(b.activeSupplyContract.savingsUsd + supplyLockSavings);
+        b.stats.supplyLockSavingsUsd = money((b.stats.supplyLockSavingsUsd ?? 0) + supplyLockSavings);
+      }
+    }
     b.orders.push(order);
-    return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, terms: codHold ? "COD (prepaid — overdue wholesale invoice >= 5 days)" : "NET-7 on delivery" } };
+    return { accepted: true, createdId: order.id, detail: { ...(sku ? { sku: sku.sku } : {}), unitCost, total: money(unitCost * units), arriveDay: order.arriveDay, ...(supplyLockSavings > 0 ? { supplyLockSavings } : {}), terms: codHold ? "COD (prepaid — overdue wholesale invoice >= 5 days)" : "NET-7 on delivery" } };
   }
 
   private execute(bi: number, action: TownAction, auditBillEscalation = false): TownActionResult {
@@ -4014,6 +4119,10 @@ export class JosephTownKernel {
         if (this.replayVersion >= 4) takeMixedStock(b, o.units, (business, sku, units) => this.sellStock(business, sku, units));
         else takeMixedStock(b, o.units);
         o.status = "accepted";
+        if (this.replayVersion >= 12 && o.initialAmount !== undefined && o.amount > o.initialAmount) {
+          b.stats.contractsNegotiated = (b.stats.contractsNegotiated ?? 0) + 1;
+          b.stats.contractUpliftUsd = money((b.stats.contractUpliftUsd ?? 0) + (o.amount - o.initialAmount));
+        }
         const id = this.bookReceivable(b, o.id, o.buyer, o.amount, o.behavior);
         return { accepted: true, createdId: id, detail: { receivable: id, amount: o.amount, dueDay: ctx.day + TOWN_RULES.receivableNetDays } };
       }
@@ -4144,14 +4253,112 @@ export class JosephTownKernel {
           }
         }
         const existing = auction.bids.find((x) => x.businessId === b.id);
+        let previousBid: number | undefined;
         if (existing) {
+          previousBid = existing.amount;
           existing.amount = bidAmt;
           existing.day = this.ctx.day;
+          if (this.replayVersion >= 12) {
+            b.stats.auctionBidOverwrites = (b.stats.auctionBidOverwrites ?? 0) + 1;
+          }
         } else {
           auction.bids.push({ businessId: b.id, amount: bidAmt, day: this.ctx.day });
         }
         b.stats.auctionBidsPlaced = (b.stats.auctionBidsPlaced ?? 0) + 1;
-        return { accepted: true, detail: { auctionId: auction.id, amount: bidAmt, closesDay: auction.closesDay, bidCount: auction.bids.length } };
+        return {
+          accepted: true,
+          detail: {
+            auctionId: auction.id, amount: bidAmt, closesDay: auction.closesDay, bidCount: auction.bids.length,
+            ...(this.replayVersion >= 12 && previousBid !== undefined ? { overwritten: true, previousBid } : {}),
+          },
+        };
+      }
+      case "counter_offer_contract": {
+        if (this.replayVersion < 12) return no("Contract negotiation requires Joseph replay version 12.");
+        if (b.status !== "active") return no("Suspended businesses cannot negotiate contracts.");
+        const o = this.state.offers.find((x) => x.id === action.contractId && x.businessId === b.id);
+        if (!o) return no(`Unknown contract: ${String(action.contractId).slice(0, 64)}`);
+        if (o.status !== "open") return no(`Contract ${o.id} is ${o.status}.`);
+        if (this.now >= o.expiresMinute) return no(`Contract ${o.id} is expired.`);
+        if (!finite(action.proposedAmount) || action.proposedAmount <= o.amount || action.proposedAmount > MAX_ASK_AMOUNT) {
+          return no(`proposedAmount must exceed current offer ($${o.amount.toFixed(2)}) and stay within limits.`);
+        }
+        if (o.units > b.inventory) return no(`Not enough stock: the job needs ${o.units} units, you have ${Math.floor(b.inventory)}.`);
+        const roundUsed = o.negotiationRound ?? 0;
+        if (roundUsed >= 2) return no(`No negotiation rounds remaining on ${o.id}; accept or decline via respond_to_contract.`);
+        const proposed = money(action.proposedAmount);
+        const maxWtp = o.maxWillingnessToPay ?? money(o.amount * 1.15);
+        const initial = o.initialAmount ?? o.amount;
+        if (proposed <= maxWtp) {
+          const approval = this.checkEscalation(bi, "contract", proposed);
+          if (approval) return no(approval);
+          takeMixedStock(b, o.units, (business, sku, units) => this.sellStock(business, sku, units));
+          o.amount = proposed;
+          o.status = "accepted";
+          o.negotiationRound = roundUsed + 1;
+          const id = this.bookReceivable(b, o.id, o.buyer, proposed, o.behavior);
+          const upliftUsd = money(Math.max(0, proposed - initial));
+          b.stats.contractsNegotiated = (b.stats.contractsNegotiated ?? 0) + 1;
+          b.stats.contractUpliftUsd = money((b.stats.contractUpliftUsd ?? 0) + upliftUsd);
+          return { accepted: true, createdId: id, detail: { outcome: "accepted", contractId: o.id, receivable: id, amount: proposed, upliftUsd, dueDay: ctx.day + TOWN_RULES.receivableNetDays } };
+        }
+        if (roundUsed === 0 && proposed <= money(maxWtp * 1.15)) {
+          const revisedOffer = money(Math.max(o.amount + 1, Math.min(maxWtp, (o.amount + maxWtp) / 2)));
+          o.amount = revisedOffer;
+          o.negotiationRound = 1;
+          this.notify(
+            bi, "contract_offer",
+            `${o.buyer} countered on ${o.id}: $${proposed.toFixed(2)} exceeds their budget, but they raised their offer to $${revisedOffer.toFixed(2)} (accept via respond_to_contract or send one final counter_offer_contract).`,
+            undefined, o.id, { priority: "high" },
+          );
+          return { accepted: true, detail: { outcome: "countered", contractId: o.id, revisedOffer, roundsRemaining: 1 } };
+        }
+        o.status = "declined";
+        o.negotiationRound = roundUsed + 1;
+        b.stats.contractsLostToOverask = (b.stats.contractsLostToOverask ?? 0) + 1;
+        this.notify(
+          bi, "contract_offer",
+          `${o.buyer} walked away from contract ${o.id}: your $${proposed.toFixed(2)} counter-offer exceeded their budget.`,
+          undefined, o.id,
+        );
+        return { accepted: true, detail: { outcome: "walked_away", contractId: o.id, proposedAmount: proposed } };
+      }
+      case "sign_supply_contract": {
+        if (this.replayVersion < 12) return no("Forward supply contracts require Joseph replay version 12.");
+        if (b.status !== "active") return no("Suspended businesses cannot sign supply contracts.");
+        const offer = (b.supplyLockOffers ?? []).find((x) => x.id === action.offerId);
+        if (!offer) return no(`Unknown supply contract offer: ${String(action.offerId).slice(0, 64)}`);
+        if (offer.status !== "open" || ctx.day > offer.expiresDay) return no(`Supply contract offer ${offer.id} is ${offer.status}.`);
+        if (b.activeSupplyContract && ctx.day <= b.activeSupplyContract.expiresDay) {
+          return no(`Active wholesale rate lock ${b.activeSupplyContract.id} is already in effect through Day ${b.activeSupplyContract.expiresDay}.`);
+        }
+        if (b.cash < offer.feeUsd) return no(`Insufficient cash ($${b.cash.toFixed(2)}) for the $${offer.feeUsd.toFixed(2)} supply contract fee.`);
+        const approval = this.checkEscalation(bi, "wholesale_order", offer.feeUsd);
+        if (approval) return no(approval);
+        if (b.activeOwnerRules?.some((r) => r.kind === "cash_preservation_floor")) {
+          b.stats.ownerRuleChecks = (b.stats.ownerRuleChecks ?? 0) + 1;
+          if (b.cash - offer.feeUsd < this.upcomingPayrollReserve(bi) * 2) {
+            b.stats.ownerRuleBreaches = (b.stats.ownerRuleBreaches ?? 0) + 1;
+          }
+        }
+        this.spend(b, offer.feeUsd, "other");
+        offer.status = "signed";
+        b.activeSupplyContract = {
+          id: offer.id,
+          wholesaler: offer.wholesaler,
+          lockedDiscountPct: offer.lockedDiscountPct,
+          startDay: ctx.day,
+          expiresDay: ctx.day + offer.durationDays,
+          feeUsd: offer.feeUsd,
+          savingsUsd: 0,
+        };
+        b.stats.supplyContractsSigned = (b.stats.supplyContractsSigned ?? 0) + 1;
+        this.notify(
+          bi, "vendor_notice",
+          `Signed forward rate lock ${offer.id} with ${offer.wholesaler}: -${offer.lockedDiscountPct}% off base & supply-shock surcharges waived through Day ${b.activeSupplyContract.expiresDay}.`,
+          undefined, offer.id,
+        );
+        return { accepted: true, createdId: offer.id, detail: { offerId: offer.id, wholesaler: offer.wholesaler, feeUsd: offer.feeUsd, lockedDiscountPct: offer.lockedDiscountPct, expiresDay: b.activeSupplyContract.expiresDay } };
       }
       case "end_turn":
         return { accepted: true };
@@ -4404,7 +4611,7 @@ export class JosephTownKernel {
   /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
-    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11.");
+    if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 12.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
     // A resumed town keeps the billing and cost rules that produced its recorded hashes.
     const k = new JosephTownKernel(log.config, pack, log.version);
@@ -4728,15 +4935,19 @@ export class JosephTownKernel {
     return Math.max(12, Math.ceil(sku.maxStock * 0.45), Math.ceil(skuDaily * (econ.leadDays + sku.spoilageDays + 2)));
   }
 
-  unitCost(bi: number, sku?: TownSkuState, includeSupplyShock = true): number {
+  unitCost(bi: number, sku?: TownSkuState, includeSupplyShock = true, includeSupplyLock = true): number {
     const econ = this.econ[bi]!;
     this.ensureDayStarted();
     const baseCost = sku?.wholesaleCost ?? (econ.ticket || econ.touristTicket) * econ.cogsRate;
-    const shock = includeSupplyShock && this.replayVersion >= 6
+    const b = this.state.businesses[bi]!;
+    const hasLock = includeSupplyLock && includeSupplyShock && this.replayVersion >= 12
+      && Boolean(b.activeSupplyContract && this.ctx.day <= b.activeSupplyContract.expiresDay);
+    const shock = includeSupplyShock && !hasLock && this.replayVersion >= 6
       ? (this.todaySupplyShockDay === this.ctx.day ? this.todaySupplyShock : this.activeSupplyShock(this.ctx.day))
       : null;
-    const shockPct = shock && shock.categories.includes(this.state.businesses[bi]!.category) ? shock.surchargePct : 0;
-    return money(baseCost * this.ctx.cpi[econ.cpi] * (1 + (this.ctx.wholesaleSurchargePct + shockPct) / 100));
+    const shockPct = shock && shock.categories.includes(b.category) ? shock.surchargePct : 0;
+    const lockFactor = hasLock ? 1 - b.activeSupplyContract!.lockedDiscountPct / 100 : 1;
+    return money(baseCost * this.ctx.cpi[econ.cpi] * (1 + (this.ctx.wholesaleSurchargePct + shockPct) / 100) * lockFactor);
   }
 
   setRecording(on: boolean): void {
