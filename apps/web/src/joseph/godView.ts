@@ -524,6 +524,12 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
         text: `Health citations open: ${f.openCitationsCount}`,
       }));
     }
+    if (f.openAuctionsCount && f.openAuctionsCount > 0) {
+      parts.push(h("span", {
+        class: "jv-tag event",
+        text: `Asset auctions open: ${f.openAuctionsCount}`,
+      }));
+    }
     parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));
     fill(bannerEl, ...parts);
   }

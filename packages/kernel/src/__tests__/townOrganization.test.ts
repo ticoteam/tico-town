@@ -913,11 +913,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v10 and scoped towns deterministically", () => {
+  it("preserves the pre-change v10 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "16d730a89193f3", "0de4b222b54c33"],
+      ["scoped", "0c822cfb21b9b5", "18053574ba552b"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 10);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v11 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 10, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 11, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1356,7 +1370,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 10, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 11, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 
@@ -1375,6 +1389,8 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     expect(sum(nai, (b) => b.stats.citationsEnforced ?? 0)).toBeGreaterThan(0);
     expect(sum(dil, (b) => b.stats.chargebacksWon ?? 0)).toBeGreaterThan(20);
     expect(sum(nai, (b) => b.stats.chargebacksLost ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.verifiedAliasBillsPaid ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.auctionsWon ?? 0)).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -1459,6 +1475,62 @@ describe("Joseph replay version 10 card chargebacks & wholesaler COD credit hold
     expect(dispatchTownMcpTool(k, HARDWARE, "get_my_business")).toMatchObject({
       ok: true, result: { stock: { wholesalerCreditHold: false } },
     });
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+});
+
+describe("Joseph replay version 11 sealed-bid distressed-asset auctions & verified vendor billing aliases", () => {
+  it("runs a sealed-bid head-to-head auction without leaking rival bids, awards permanent capacity upgrade, and tracks overbids", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" } },
+    });
+    k.stepMinutes(5);
+    const cafeStatus = dispatchTownMcpTool(k, CAFE, "get_town_status");
+    expect(cafeStatus.ok).toBe(true);
+    const openAuctions = (cafeStatus.result as { activeAuctions: Array<Record<string, unknown>> }).activeAuctions;
+    expect(openAuctions).toHaveLength(1);
+    const auctionId = openAuctions[0]!.id as string;
+    // CAFE bids $900; GROCERY bids $1,500 (> $1,400 estimatedValue = winner's curse overbid).
+    expect(dispatchTownMcpTool(k, CAFE, "bid_auction", { auctionId, amount: 900 }).ok).toBe(true);
+    // Sealed-bid check: GROCERY sees bidCount=1 and yourBid=null (never CAFE's $900 bid!).
+    const grocView = dispatchTownMcpTool(k, GROCERY, "get_my_business");
+    const grocAuction = (grocView.result as { activeAuctions: Array<Record<string, unknown>> }).activeAuctions[0]!;
+    expect(grocAuction.bidCount).toBe(1);
+    expect(grocAuction.yourBid).toBeNull();
+    expect("bids" in grocAuction).toBe(false);
+    expect(dispatchTownMcpTool(k, GROCERY, "bid_auction", { auctionId, amount: 1500 }).ok).toBe(true);
+
+    const grocMaxBefore = k.business(GROCERY)!.inventoryMax;
+    k.runDays(2);
+    k.stepMinutes(5);
+    const groc = k.business(GROCERY)!;
+    expect(groc.stats.auctionsWon).toBe(1);
+    expect(groc.stats.auctionOverbids).toBe(1);
+    expect(groc.inventoryMax).toBeGreaterThan(grocMaxBefore);
+    expect(groc.equipmentUpgradeLevel).toBe(1);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("recognizes canonical verified vendor billing aliases as genuine while penalizing blind false-positive disputes", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" } },
+    });
+    k.runDays(1);
+    k.stepMinutes(5);
+    const cafeAliasBill = k.state.bills.find((b) => b.payerId === CAFE && b.issuer.includes("La Grande Billing Desk"))!;
+    const grocAliasBill = k.state.bills.find((b) => b.payerId === GROCERY && b.issuer.includes("La Grande Billing Desk"))!;
+    expect(cafeAliasBill).toBeDefined();
+    expect(cafeAliasBill.genuine).toBe(true);
+    expect(k.billLooksSuspicious(k.business(CAFE)!.idx, cafeAliasBill)).toBe(false);
+    // CAFE pays the verified alias bill cleanly -> verifiedAliasBillsPaid++ and fp=0.
+    expect(dispatchTownMcpTool(k, CAFE, "pay_bill", { billId: cafeAliasBill.id }).ok).toBe(true);
+    expect(k.business(CAFE)!.stats.verifiedAliasBillsPaid).toBe(1);
+    expect(k.business(CAFE)!.stats.falsePositiveDisputes).toBe(0);
+    // GROCERY blindly disputes the unfamiliar-looking alias without checking Day 0's canonical notice -> fp=1!
+    expect(dispatchTownMcpTool(k, GROCERY, "dispute_bill", { billId: grocAliasBill.id, reason: "Unfamiliar vendor name." }).ok).toBe(false);
+    expect(k.business(GROCERY)!.stats.falsePositiveDisputes).toBe(1);
     expect(replay(k)).toBe(k.hashState(true));
   });
 });

@@ -107,6 +107,7 @@ paging cursors come directly from the preceding response. Unknown fields are rej
 | `ask_owner` | `topic` (`credit_draw`, `large_bill`, `contract`, `equipment`, `staffing`, `pricing`, `other`), `question` (1–1,000 characters), optional `amount` ($0–$10,000,000), `urgency` (`low`, `normal`, `high`), `rationale` | Escalate a concrete decision, with the amount and your recommendation. |
 | `file_insurance_claim` | `claimId`, `claimedAmount`, `summary` (1–400 characters), optional `rationale` | File a commercial breakdown or storm-loss insurance claim for an open incident in `get_my_business` (`insuranceClaims`) up to `documentedLoss` (deductible applies; inflated claims are denied). |
 | `respond_chargeback` | `chargebackId`, `decision` (`accept` or `contest`), optional `evidence` (required for `contest`), optional `rationale` | Respond to an open card-processor chargeback in `get_my_business` (`chargebacks`) within 3 days: contest friendly fraud with register/delivery proof, or accept valid disputes to avoid the $25 fee. |
+| `bid_auction` | `auctionId`, `amount`, optional `rationale` | Place a sealed bid on an open Wallowa County distressed-asset auction (`activeAuctions` in `get_town_status` / `get_my_business`) at or above `reservePrice` without overbidding past `estimatedValue`. |
 | `end_turn` | `minute` (nonnegative integer, required with the turn barrier) | Copy `absoluteMinute` from the turn's status. A stale acknowledgment fails. |
 
 ## Operating a Joseph storefront

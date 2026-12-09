@@ -192,6 +192,17 @@ function handleOrganization(k: JosephTownKernel, bi: number): void {
       }
     }
   }
+  if (k.replayVersion >= 11 && k.state.auctions) {
+    for (const a of k.state.auctions) {
+      if (a.status !== "open" || k.state.day >= a.closesDay) continue;
+      if (a.bids.some((bid) => bid.businessId === b.id)) continue;
+      const targetBid = Math.round(Math.max(a.reservePrice, a.estimatedValue * 0.72));
+      const reserveFloor = k.upcomingPayrollReserve(bi) * 2 + 5000;
+      if (b.cash >= targetBid + reserveFloor && targetBid < ESCALATE_AT) {
+        k.act(bi, { type: "bid_auction", auctionId: a.id, amount: targetBid });
+      }
+    }
+  }
   if (runway >= 50 && b.employees.length < k.businessStatic(bi).typicalStaff && b.stats.layoffs + b.stats.resignations > 0) {
     const applicant = k.localApplicants(b.id)[0];
     if (applicant) k.act(bi, { type: "manage_staff", action: "hire_resident", citizenId: applicant.citizenId });
