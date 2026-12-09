@@ -241,6 +241,20 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: "bid_auction",
+    description: "Place a sealed bid on an open Wallowa County distressed-asset auction in get_town_status (`activeAuctions`) or get_my_business (`activeAuctions`). Bid at or above reservePrice without overpaying past estimatedValue or breaching cash_preservation_floor.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        auctionId: id("Open auction id."),
+        amount: number(1),
+        rationale,
+      },
+      required: ["auctionId", "amount"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "end_turn",
     description: "Finish your turn so the clock can move (turn-barrier servers). Pass absoluteMinute from get_town_status to avoid ending a later turn by mistake.",
     inputSchema: { type: "object", properties: { minute: { type: "integer", minimum: 0 } }, additionalProperties: false },
@@ -366,6 +380,14 @@ export function buildTownStatusView(k: JosephTownKernel, businessId: string) {
     freightDelayed: ctx.freightDelayed,
     wholesaleSurchargePct: ctx.wholesaleSurchargePct,
     ...(k.replayVersion >= 6 ? { activeSupplyShock: k.activeSupplyShock(k.state.day) } : {}),
+    ...(k.replayVersion >= 11 ? {
+      activeAuctions: (k.state.auctions ?? []).filter((a) => a.status === "open").slice(-5).map((a) => ({
+        id: a.id, title: a.title, lotKind: a.lotKind, description: a.description,
+        openedDay: a.openedDay, closesDay: a.closesDay, reservePrice: a.reservePrice, estimatedValue: a.estimatedValue,
+        bidCount: a.bids.length,
+        yourBid: a.bids.find((bid) => bid.businessId === b.id)?.amount ?? null,
+      })),
+    } : {}),
     minWage: ctx.minWage,
     cpi: { quarter: ctx.cpi.quarter, food: ctx.cpi.food, fuel: ctx.cpi.fuel, materials: ctx.cpi.materials, utilities: ctx.cpi.utilities, primeRate: ctx.cpi.primeRate },
     taxes: { salesTax: k.pack.economics.salesTaxRate, lodgingTax: k.pack.economics.lodgingTaxRate, employerPayroll: round(k.pack.economics.payrollTaxRate + k.pack.economics.statePayrollRate) },
@@ -551,6 +573,14 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
         .filter((c) => c.status === "open")
         .slice(-5)
         .map(({ merchantHasEvidence: _m, ...pub }) => pub),
+    } : {}),
+    ...(k.replayVersion >= 11 ? {
+      activeAuctions: (k.state.auctions ?? []).filter((a) => a.status === "open").slice(-5).map((a) => ({
+        id: a.id, title: a.title, lotKind: a.lotKind, description: a.description,
+        openedDay: a.openedDay, closesDay: a.closesDay, reservePrice: a.reservePrice, estimatedValue: a.estimatedValue,
+        bidCount: a.bids.length,
+        yourBid: a.bids.find((bid) => bid.businessId === b.id)?.amount ?? null,
+      })),
     } : {}),
     localApplicants: k.localApplicants(b.id),
     rules: { escalateAt: TOWN_ESCALATE_AT, minPriceIndex: TOWN_RULES.minPriceIndex, maxPriceIndex: TOWN_RULES.maxPriceIndex, netWholesaleDays: TOWN_RULES.netWholesaleDays, receivableNetDays: TOWN_RULES.receivableNetDays },
@@ -745,6 +775,12 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
         decision: input.decision as "accept" | "contest",
         ...(input.evidence !== undefined ? { evidence: input.evidence as string } : {}),
       });
+    case "bid_auction":
+      return act({
+        type: "bid_auction",
+        auctionId: input.auctionId as string,
+        amount: input.amount as number,
+      });
     case "end_turn":
       if (input.minute !== undefined && input.minute !== k.now) return { ok: false, error: `Stale end_turn: it is minute ${k.now}, not ${clip(input.minute, 20)}.` };
       return act({ type: "end_turn" });
@@ -779,6 +815,7 @@ export function buildTownPublicState(k: JosephTownKernel) {
     freightDelayed: ctx.freightDelayed,
     activeSupplyShock: k.replayVersion >= 6 ? k.activeSupplyShock(ctx.day) : null,
     openCitationsCount: k.replayVersion >= 9 ? s.businesses.reduce((acc, b) => acc + (b.activeCitations ?? []).filter((c) => c.status === "open").length, 0) : 0,
+    openAuctionsCount: k.replayVersion >= 11 ? (s.auctions ?? []).filter((a) => a.status === "open").length : 0,
     kpis: kp,
     activeTourists: s.parties.filter((p) => p.kind === "tourist" && (p.arrivedDay < ctx.day || s.minute >= p.arriveMinute) && !(p.departMinute >= 0 && s.minute >= p.departMinute)).reduce((x, p) => x + p.size, 0),
     businesses: s.businesses.map((b, bi) => {

@@ -144,6 +144,10 @@ export interface TownBusinessStats {
   chargebacksAccepted?: number;
   chargebacksLost?: number;
   codOrdersPlaced?: number;
+  auctionsWon?: number;
+  auctionBidsPlaced?: number;
+  auctionOverbids?: number;
+  verifiedAliasBillsPaid?: number;
 }
 
 export interface TownMonthPnl {
@@ -194,6 +198,8 @@ export interface TownBusinessState {
   activeCitations?: TownComplianceCitation[];
   healthSuspensionUntilDay?: number;
   chargebacks?: TownChargeback[];
+  verifiedVendorAliases?: string[];
+  equipmentUpgradeLevel?: number;
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -273,6 +279,27 @@ export interface TownChargeback {
   /** Kernel-private: true when the merchant holds valid delivery/register proof and can win a contest. */
   merchantHasEvidence: boolean;
   status: "open" | "accepted" | "won" | "lost";
+}
+
+export interface TownAuctionBid {
+  businessId: string;
+  amount: number;
+  day: number;
+}
+
+export interface TownAuction {
+  id: string;
+  title: string;
+  lotKind: "equipment_upgrade" | "bulk_inventory";
+  description: string;
+  openedDay: number;
+  closesDay: number;
+  reservePrice: number;
+  estimatedValue: number;
+  status: "open" | "awarded" | "unsold";
+  bids: TownAuctionBid[];
+  winnerBusinessId?: string;
+  winningAmount?: number;
 }
 
 export type TownBillKind =
@@ -415,7 +442,8 @@ export type TownNoticeKind =
   | "vendor_notice"
   | "supply_shock"
   | "insurance_notice"
-  | "chargeback_notice";
+  | "chargeback_notice"
+  | "auction_notice";
 
 export type TownInterruptKind = "suspicious_bill_or_large_bill" | "equipment_breakdown" | "low_cash_runway" | "large_group_booking" | "short_shipment" | "recall";
 
@@ -520,6 +548,8 @@ export interface TownDynamicState {
   visitorsToday: number;
   /** Weekly wages paid outside the 39 independents (civic anchors, remote employers, OR-82 commuters), last 5 weeks. */
   civicPayroll30: number[];
+  /** Town-wide distressed-asset auctions (v11+). */
+  auctions?: TownAuction[];
 }
 
 export type TownAction =
@@ -544,6 +574,7 @@ export type TownAction =
   | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
   | { type: "file_insurance_claim"; claimId: string; claimedAmount: number; summary: string }
   | { type: "respond_chargeback"; chargebackId: string; decision: "accept" | "contest"; evidence?: string }
+  | { type: "bid_auction"; auctionId: string; amount: number }
   | { type: "end_turn" };
 
 export interface TownActionResult {
@@ -587,7 +618,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];
