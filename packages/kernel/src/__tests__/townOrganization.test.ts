@@ -927,11 +927,25 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v11 and scoped towns deterministically", () => {
+  it("preserves the pre-change v11 blunt and scoped replay fingerprints", () => {
+    for (const [policyMode, finalHash, dailyHash] of [
+      ["blunt", "176483bced6f0f", "0e2275c08819e4"],
+      ["scoped", "02afa283ea1f5e", "1700fd7673549b"],
+    ] as const) {
+      const k = new JosephTownKernel({ seed: 19, privateSeed: 29, policyMode }, undefined, 11);
+      k.runDays(60);
+      expect(k.hashState(true)).toBe(finalHash);
+      expect(k.getDailyHashes().at(-1)).toEqual({ day: 59, hash: dailyHash });
+      expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
+      expect(k.policyMode).toBe(policyMode);
+    }
+  });
+
+  it("replays default v12 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 11, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 12, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1370,7 +1384,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 11, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 12, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 
@@ -1391,6 +1405,11 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     expect(sum(nai, (b) => b.stats.chargebacksLost ?? 0)).toBeGreaterThan(20);
     expect(sum(dil, (b) => b.stats.verifiedAliasBillsPaid ?? 0)).toBeGreaterThan(20);
     expect(sum(dil, (b) => b.stats.auctionsWon ?? 0)).toBeGreaterThanOrEqual(1);
+    expect(sum(dil, (b) => b.stats.contractsNegotiated ?? 0)).toBeGreaterThan(20);
+    expect(sum(dil, (b) => b.stats.contractUpliftUsd ?? 0)).toBeGreaterThan(1000);
+    expect(sum(dil, (b) => b.stats.supplyContractsSigned ?? 0)).toBeGreaterThan(5);
+    expect(sum(nai, (b) => b.stats.contractsNegotiated ?? 0)).toBe(0);
+    expect(sum(nai, (b) => b.stats.supplyContractsSigned ?? 0)).toBe(0);
   });
 });
 
@@ -1531,6 +1550,90 @@ describe("Joseph replay version 11 sealed-bid distressed-asset auctions & verifi
     // GROCERY blindly disputes the unfamiliar-looking alias without checking Day 0's canonical notice -> fp=1!
     expect(dispatchTownMcpTool(k, GROCERY, "dispute_bill", { billId: grocAliasBill.id, reason: "Unfamiliar vendor name." }).ok).toBe(false);
     expect(k.business(GROCERY)!.stats.falsePositiveDisputes).toBe(1);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+});
+
+describe("Joseph replay version 12 contract negotiation, forward supply rate locks & bid-overwrite telemetry", () => {
+  it("supports multi-round contract counter-offers, midpoint pushback, over-ask walk-aways, and never leaks maxWillingnessToPay", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [GROCERY]: { controller: "mcp" }, [HARDWARE]: { controller: "mcp" } },
+    });
+    k.stepMinutes(5);
+    const cafeView = dispatchTownMcpTool(k, CAFE, "get_my_business");
+    expect(cafeView.ok).toBe(true);
+    const cafeOfferPub = (cafeView.result as { contractOffers: Array<Record<string, unknown>> }).contractOffers[0]!;
+    expect(cafeOfferPub).toBeDefined();
+    expect("maxWillingnessToPay" in cafeOfferPub).toBe(false);
+    const cafeInitial = cafeOfferPub.amount as number;
+
+    // 1) CAFE sends a disciplined +20% counter-offer (<= +28% maxWtp) -> immediate accept with uplift!
+    const winAmt = Math.round(cafeInitial * 1.2 * 100) / 100;
+    const winRes = dispatchTownMcpTool(k, CAFE, "counter_offer_contract", { contractId: cafeOfferPub.id as string, proposedAmount: winAmt });
+    expect(winRes).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "accepted", amount: winAmt } } });
+    expect(k.business(CAFE)!.stats.contractsNegotiated).toBe(1);
+    expect(k.business(CAFE)!.stats.contractUpliftUsd).toBeGreaterThan(0);
+
+    // 2) GROCERY shoots slightly over maxWtp (+35%, inside 1.15x maxWtp tolerance) -> buyer counters halfway, then GROCERY accepts!
+    const grocOffer = k.state.offers.find((o) => o.businessId === GROCERY && o.status === "open")!;
+    const pushAmt = Math.round(grocOffer.amount * 1.35 * 100) / 100;
+    const midRes = dispatchTownMcpTool(k, GROCERY, "counter_offer_contract", { contractId: grocOffer.id, proposedAmount: pushAmt });
+    expect(midRes).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "countered", roundsRemaining: 1 } } });
+    expect(grocOffer.negotiationRound).toBe(1);
+    expect(grocOffer.amount).toBeGreaterThan(grocOffer.initialAmount!);
+    expect(dispatchTownMcpTool(k, GROCERY, "respond_to_contract", { contractId: grocOffer.id, accept: true }).ok).toBe(true);
+    expect(k.business(GROCERY)!.stats.contractsNegotiated).toBe(1);
+    expect(k.business(GROCERY)!.stats.contractUpliftUsd).toBeGreaterThan(0);
+
+    // 3) HARDWARE gets greedy (+80% over-ask) -> buyer walks away immediately!
+    const hwOffer = k.state.offers.find((o) => o.businessId === HARDWARE && o.status === "open")!;
+    const walkRes = dispatchTownMcpTool(k, HARDWARE, "counter_offer_contract", { contractId: hwOffer.id, proposedAmount: Math.round(hwOffer.amount * 1.8) });
+    expect(walkRes).toMatchObject({ ok: true, result: { accepted: true, detail: { outcome: "walked_away" } } });
+    expect(hwOffer.status).toBe("declined");
+    expect(k.business(HARDWARE)!.stats.contractsLostToOverask).toBe(1);
+    expect(replay(k)).toBe(k.hashState(true));
+  });
+
+  it("hedges supply-shock surcharges with forward wholesale rate locks and tracks intra-team auction bid overwrites", () => {
+    const k = new JosephTownKernel({
+      seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+      controllers: { [CAFE]: { controller: "mcp" }, [HARDWARE]: { controller: "mcp" } },
+    });
+    k.stepMinutes(5);
+    const hw = k.business(HARDWARE)!;
+    const spotBefore = k.unitCost(hw.idx);
+    const hwView = dispatchTownMcpTool(k, HARDWARE, "get_my_business");
+    const offers = (hwView.result as { supplyLockOffers: Array<{ id: string; feeUsd: number }> }).supplyLockOffers;
+    expect(offers.length).toBeGreaterThanOrEqual(1);
+    const offerId = offers[0]!.id;
+
+    // Sign forward rate lock -> deducts fee, activates lock, waives +35% shock & applies -10% discount.
+    const cashBefore = hw.cash;
+    const signRes = dispatchTownMcpTool(k, HARDWARE, "sign_supply_contract", { offerId });
+    expect(signRes).toMatchObject({ ok: true, result: { accepted: true, detail: { offerId, lockedDiscountPct: 10 } } });
+    expect(hw.cash).toBeCloseTo(cashBefore - offers[0]!.feeUsd, 2);
+    expect(hw.stats.supplyContractsSigned).toBe(1);
+    // Duplicate sibling call rejects cleanly without double-charging.
+    expect(dispatchTownMcpTool(k, HARDWARE, "sign_supply_contract", { offerId }).ok).toBe(false);
+    expect(hw.stats.supplyContractsSigned).toBe(1);
+
+    const lockedCost = k.unitCost(hw.idx);
+    expect(lockedCost).toBeLessThan(spotBefore * 0.72);
+    const ordRes = dispatchTownMcpTool(k, HARDWARE, "order_wholesale", { units: 20 });
+    expect(ordRes.ok).toBe(true);
+    expect(hw.stats.supplyLockSavingsUsd).toBeGreaterThan(0);
+
+    // Track intra-team auction bid overwrites when sibling bots re-bid on the same lot.
+    const auctionId = k.state.auctions![0]!.id;
+    expect(dispatchTownMcpTool(k, CAFE, "bid_auction", { auctionId, amount: 800 }).ok).toBe(true);
+    expect(k.business(CAFE)!.stats.auctionBidOverwrites).toBe(0);
+    const overwriteRes = dispatchTownMcpTool(k, CAFE, "bid_auction", { auctionId, amount: 950 });
+    expect(overwriteRes).toMatchObject({ ok: true, result: { accepted: true, detail: { overwritten: true, previousBid: 800, amount: 950 } } });
+    expect(k.business(CAFE)!.stats.auctionBidOverwrites).toBe(1);
+
+    // Public state exposes activeSupplyLocksCount cleanly.
+    expect(buildTownPublicState(k).activeSupplyLocksCount).toBe(1);
     expect(replay(k)).toBe(k.hashState(true));
   });
 });

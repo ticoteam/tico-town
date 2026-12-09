@@ -64,6 +64,7 @@ export interface TownFrame {
   activeSupplyShock?: PublicState["activeSupplyShock"];
   openCitationsCount?: number;
   openAuctionsCount?: number;
+  activeSupplyLocksCount?: number;
   swarmCostUsd?: number;
   kpis: TownKpis;
   activeTourists: number;
@@ -115,6 +116,7 @@ export function frameFromPublicState(s: PublicState, source: "local" | "live", e
     activeSupplyShock: s.activeSupplyShock ?? null,
     openCitationsCount: typeof s.openCitationsCount === "number" ? s.openCitationsCount : 0,
     openAuctionsCount: typeof s.openAuctionsCount === "number" ? s.openAuctionsCount : 0,
+    activeSupplyLocksCount: typeof s.activeSupplyLocksCount === "number" ? s.activeSupplyLocksCount : 0,
     swarmCostUsd: typeof s.swarmCostUsd === "number" ? s.swarmCostUsd : 0,
     kpis: s.kpis,
     activeTourists: s.activeTourists,

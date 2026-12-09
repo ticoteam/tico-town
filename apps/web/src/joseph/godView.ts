@@ -530,6 +530,12 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
         text: `Asset auctions open: ${f.openAuctionsCount}`,
       }));
     }
+    if (f.activeSupplyLocksCount && f.activeSupplyLocksCount > 0) {
+      parts.push(h("span", {
+        class: "jv-tag holiday",
+        text: `Rate locks active: ${f.activeSupplyLocksCount}`,
+      }));
+    }
     parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));
     fill(bannerEl, ...parts);
   }

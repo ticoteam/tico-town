@@ -147,7 +147,13 @@ export interface TownBusinessStats {
   auctionsWon?: number;
   auctionBidsPlaced?: number;
   auctionOverbids?: number;
+  auctionBidOverwrites?: number;
   verifiedAliasBillsPaid?: number;
+  contractsNegotiated?: number;
+  contractUpliftUsd?: number;
+  contractsLostToOverask?: number;
+  supplyContractsSigned?: number;
+  supplyLockSavingsUsd?: number;
 }
 
 export interface TownMonthPnl {
@@ -200,6 +206,8 @@ export interface TownBusinessState {
   chargebacks?: TownChargeback[];
   verifiedVendorAliases?: string[];
   equipmentUpgradeLevel?: number;
+  supplyLockOffers?: TownSupplyLockOffer[];
+  activeSupplyContract?: TownSupplyContract | null;
   /** Lodging rooms / RV sites. */
   rooms: number;
   roomsBooked: number;
@@ -302,6 +310,27 @@ export interface TownAuction {
   winningAmount?: number;
 }
 
+export interface TownSupplyLockOffer {
+  id: string;
+  wholesaler: string;
+  feeUsd: number;
+  lockedDiscountPct: number;
+  durationDays: number;
+  offeredDay: number;
+  expiresDay: number;
+  status: "open" | "signed" | "expired";
+}
+
+export interface TownSupplyContract {
+  id: string;
+  wholesaler: string;
+  lockedDiscountPct: number;
+  startDay: number;
+  expiresDay: number;
+  feeUsd: number;
+  savingsUsd: number;
+}
+
 export type TownBillKind =
   | "rent"
   | "utilities"
@@ -374,6 +403,10 @@ export interface TownContractOffer {
   kind: TownContractKind;
   buyer: string;
   amount: number;
+  /** Original opening offer before any counter-offer negotiation (v12+). */
+  initialAmount?: number;
+  /** Counter-offer rounds used so far (0..2, v12+). */
+  negotiationRound?: number;
   /** Stock units the job uses. */
   units: number;
   offeredMinute: number;
@@ -381,6 +414,8 @@ export interface TownContractOffer {
   status: "open" | "accepted" | "declined" | "expired";
   /** Kernel-private. */
   behavior: TownBuyerBehavior;
+  /** Kernel-private buyer price ceiling; never exposed in MCP views or /api/state (v12+). */
+  maxWillingnessToPay?: number;
 }
 
 export type TownReceivableStatus = "open" | "overdue" | "collecting" | "paid" | "written_off";
@@ -569,6 +604,8 @@ export type TownAction =
   | { type: "repay_credit"; amount: number }
   | { type: "collect_receivable"; receivableId: string }
   | { type: "respond_to_contract"; contractId: string; accept: boolean }
+  | { type: "counter_offer_contract"; contractId: string; proposedAmount: number; note?: string }
+  | { type: "sign_supply_contract"; offerId: string }
   | { type: "hire_temp_staff"; count: number; days: number }
   | { type: "repair_equipment" }
   | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
@@ -618,7 +655,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];
