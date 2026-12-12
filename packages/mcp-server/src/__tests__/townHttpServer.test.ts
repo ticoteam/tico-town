@@ -646,10 +646,11 @@ it("supports event-driven stopOnInterrupts fast-forward ticks and admin compute-
   expect(chargeRes.status).toBe(200);
   expect(kernel.business("cheyenne-cafe")!.cash).toBeCloseTo(cashBefore - 12.5, 2);
 
-  const tickRes = await post(base, "/api/tick", ADMIN, { days: 14, stopOnInterrupts: true });
+  const tickRes = await post(base, "/api/tick", ADMIN, { days: 14, stopOnInterrupts: true, watchBusinessIds: ["cheyenne-cafe"] });
   expect(tickRes.status).toBe(200);
   const tickBody = await tickRes.json();
   expect(tickBody.daysAdvanced).toBeGreaterThanOrEqual(1);
   expect(tickBody.daysAdvanced).toBeLessThanOrEqual(14);
   expect(Array.isArray(tickBody.wokenBusinessIds)).toBe(true);
+  expect((tickBody.wokenBusinessIds as string[]).every((id) => id === "cheyenne-cafe")).toBe(true);
 });

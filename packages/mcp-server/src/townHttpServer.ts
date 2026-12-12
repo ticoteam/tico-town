@@ -353,10 +353,13 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     }
     const params = await readJson(req, res);
     if (!params) return;
-    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs", "expectedAbsoluteMinute", "requireAllTurns", "stopOnInterrupts"].includes(k));
+    const unknown = Object.keys(params).find((k) => !["minutes", "days", "waitForBarrier", "timeoutMs", "expectedAbsoluteMinute", "requireAllTurns", "stopOnInterrupts", "watchBusinessIds"].includes(k));
     if (unknown) return send(res, 400, { error: `Unknown field: ${clipName(unknown)}` });
-    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs, expectedAbsoluteMinute, requireAllTurns = false, stopOnInterrupts = false } = params;
+    const { minutes, days, waitForBarrier: wait = false, timeoutMs = turnTimeoutMs, expectedAbsoluteMinute, requireAllTurns = false, stopOnInterrupts = false, watchBusinessIds } = params;
     if (typeof stopOnInterrupts !== "boolean") return send(res, 400, { error: "stopOnInterrupts must be a boolean." });
+    if (watchBusinessIds !== undefined && (!Array.isArray(watchBusinessIds) || !watchBusinessIds.every((x) => typeof x === "string"))) {
+      return send(res, 400, { error: "watchBusinessIds must be an array of business id strings." });
+    }
     if (minutes !== undefined && days !== undefined) return send(res, 400, { error: "Send minutes or days, not both." });
     if (minutes !== undefined && (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_TICK_MINUTES)) {
       return send(res, 400, { error: `minutes must be an integer from 1 to ${MAX_TICK_MINUTES}.` });
@@ -396,7 +399,8 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
     const wakeReasons: Record<string, string[]> = {};
     if (days !== undefined && stopOnInterrupts) {
       const CRISIS_KINDS = new Set(["recall", "equipment_breakdown", "lease_notice", "auction_notice", "chargeback_notice", "inspection_notice", "compliance_notice", "supply_shock", "insurance_notice"]);
-      const mcpActive = () => kernel.state.businesses.filter((b) => b.controller === "mcp" && b.status !== "closed");
+      const watchSet = Array.isArray(watchBusinessIds) ? new Set(watchBusinessIds as string[]) : null;
+      const mcpActive = () => kernel.state.businesses.filter((b) => b.controller === "mcp" && b.status !== "closed" && (!watchSet || watchSet.has(b.id)));
       const lastSeq = new Map<string, number>();
       for (const b of mcpActive()) lastSeq.set(b.id, kernel.state.inbox[b.id]?.at(-1)?.seq ?? 0);
       let advanced = 0;
