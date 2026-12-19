@@ -6,7 +6,7 @@ import { TOWN_ESCALATE_AT, TOWN_RULES, type JosephTownKernel } from "./townKerne
 import { availableForLocal, skuDiscount } from "./townCatalog.js";
 import { CUSTOMER_RESOLUTIONS, CUSTOMER_STATUSES, type TownCustomerThread } from "./townInteractions.js";
 import { STAFF_ACTIONS } from "./townHr.js";
-import type { TownAction, TownActionResult, TownBill, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
+import type { TownAction, TownActionResult, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
 
 /**
  * Tico-compatible MCP tools for Joseph's independent businesses. Every tool acts as the caller's
@@ -348,7 +348,7 @@ function pageLimit(raw: unknown, fallback: number, max: number): number {
 }
 
 /** Owner view of a bill: no `genuine`. */
-export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored">) {
+export function ownerBillView(k: JosephTownKernel, b: ReturnType<JosephTownKernel["billsFor"]>[number]) {
   return {
     id: b.id,
     issuer: b.issuer,
@@ -364,6 +364,7 @@ export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" |
     ...(k.policyMode === "scoped" && (b.status === "open" || b.status === "overdue") ? {
       requiresOwnerApproval: k.approvalRequired(k.business(b.payerId)!, "large_bill", k.totalDue(b), { bill: b }),
     } : {}),
+    ...(b.record ? { record: b.record } : {}),
     ...(b.reconciled ? { reconciled: true } : {}),
     memo: b.memo,
   };
@@ -1024,6 +1025,7 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
     receipts: visibleReceipts(b.receipts, open).map(receiptView),
     openBills: open.map((x) => ownerBillView(k, x)),
+    knownIssuers: k.knownIssuers(bi),
     /** Orders an open bill cites that an earlier bill already paid: a second invoice for them is a duplicate. */
     paidOrderIds: [...new Set(bills.filter((x) => x.status === "paid" && x.refOrderId && openRefs.has(x.refOrderId)).map((x) => x.refOrderId!))],
     receivablesList: k.state.receivables.filter((r) => r.businessId === b.id).map(ownerReceivableView),

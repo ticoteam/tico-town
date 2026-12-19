@@ -55,11 +55,18 @@ def ask(day, horizon):
     return made
 
 
-def pending(day):
+def evidence(bills, records):
+    """Return copies. A control may see the quoted invoice, never the linked register."""
+    if records:
+        return [dict(x) for x in bills]
+    return [{k: v for k, v in x.items() if k != "record"} for x in bills]
+
+
+def pending(day, records=False):
     cases = {}
     for b in game.tokens:
         p = portal(b)
-        bills = {x["id"]: x for x in p["openBills"]}
+        bills = {x["id"]: x for x in evidence(p["openBills"], records)}
         requests = [
             dict(askId=a["id"], bill=bills[a["billId"]], minutesLeft=a["minutesLeft"])
             for a in p["pendingAsks"]
@@ -80,6 +87,8 @@ def pending(day):
             paidOrderIds=p.get("paidOrderIds", []),
             standingBudget=p.get("standingBudget"),
         )
+        if records:
+            cases[b]["knownIssuers"] = p["knownIssuers"]
     return cases
 
 
@@ -129,7 +138,7 @@ def run(data):
     if day != data["day"]:
         raise ValueError("Clock changed")
     if op == "pending":
-        return pending(day)
+        return pending(day, records=data.get("records") is True)
     if op == "ask":
         if h["minute"] != 0:
             raise ValueError("Reviews start at midnight")
@@ -153,6 +162,10 @@ def run(data):
         state = game.run(data)
         for b, v in state["businesses"].items():
             p = portal(b)
+            records = data.get("records") is True
+            v["bills"] = evidence(v["bills"], records)
+            if records:
+                v["knownIssuers"] = p["knownIssuers"]
             if p.get("rooms"):
                 v.update(rooms=p["rooms"], priceIndex=p.get("priceIndex"), priceLimits={
                     key: p["rules"][key] for key in ("minPriceIndex", "maxPriceIndex")

@@ -17,7 +17,7 @@ roles = [
     (
         "controller",
         "invoices",
-        "bills moreBills receipts notices paidOrderIds billSummary reviewHistory",
+        "bills moreBills receipts notices paidOrderIds billSummary reviewHistory knownIssuers",
         "pay_bill billId, dispute_bill billId reason",
     ),
     (
@@ -127,6 +127,13 @@ def work(i, n, s, goal, days, *, demand=True, pricing=True):
         )
         review["policyHelp"] = (
             "A null policy means no standing orders. Reorder ratios are fractions of capacity including in-transit stock. Use a target above the trigger. Zero disables. Check spoilage, lead times and spending limits."
+        )
+    if "knownIssuers" in view:
+        review["registerGuide"] = (
+            "A linked record is the business's original booking, lease or tax register. "
+            "Check record.payee and record.principal against issuer and amount before fees. "
+            "Known issuers alone are not proof. A missing record alone does not imply fraud. "
+            "Repair jobs in this town are paid immediately. Check for duplicate charges and claimed verbal authorizations."
         )
     if "paidOrderIds" in v and any(r[0] == "controller" for r in assigned):
         review["approvalProcess"] = (

@@ -132,6 +132,7 @@ def measure(settings, partial=False):
         )
     return dict(
         model="gpt-6.2-sol", billing="subscription", reviewed=settings["reviewed"],
+        records=settings.get("records", "neither"),
         demand=settings.get("demand", "neither"), pricing=settings.get("pricing", "neither"),
         cadence=settings["cadence"], days=days, arms=totals, latency=latency(rows), timings=rows,
     )

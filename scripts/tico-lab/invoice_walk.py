@@ -61,6 +61,9 @@ def run():
         supplier_card = cards.filter(has_text=invoice["id"])
         expect(cards.locator("b")).to_have_count(0)
         expect(rent_card).to_contain_text(rent["issuer"])
+        expect(rent_card).to_contain_text("due in 4d")
+        expect(rent_card.locator(".bz-record")).to_contain_text("Matches business record")
+        expect(rent_card).not_to_contain_text("[object Object]")
         expect(supplier_card).to_contain_text(invoice["refOrderId"])
         assert page.evaluate("document.documentElement.scrollWidth-innerWidth") <= 1
         rent_card.locator("input").fill(reply["note"])

@@ -157,12 +157,18 @@ function paired(left, right) {
     record(baseline, daily);
   }
   const arms = logs.map(log => {
-    const rows = [];
-    const result = JosephTownKernel.replay(log, pack, k => record(k, rows));
-    const reviews = result.state.asks.filter(a => a.minute >= start && a.billId && ids.includes(a.businessId))
-      .map(a => ({ day: Math.floor(a.minute / 1440), id: a.businessId, amount: a.amount,
-        decision: a.decision ?? "pending", source: a.answeredBy, used: a.used === true,
-        wait: a.answeredMinute === undefined ? null : a.answeredMinute - a.minute }));
+    const rows = [], reviews = [];
+    const result = JosephTownKernel.replay(log, pack, k => {
+      record(k, rows);
+      if (k.now <= start || k.now % 1440) return;
+      // Collect at close. Settled requests disappear from the town after two weeks.
+      for (const a of k.state.asks) {
+        if (!a.billId || !ids.includes(a.businessId) || a.minute < k.now - 1440 || a.minute >= k.now) continue;
+        reviews.push({ day: Math.floor(a.minute / 1440), id: a.businessId, amount: a.amount,
+          decision: a.decision ?? "pending", source: a.answeredBy, used: a.used === true,
+          wait: a.answeredMinute === undefined ? null : a.answeredMinute - a.minute });
+      }
+    });
     return { ...report(result, rows), reviews, hashesChecked: log.dailyHashes.length, finalHash: log.finalHash };
   });
   return { verified: true, from, until: baseline.date, days, startDay: start / 1440,

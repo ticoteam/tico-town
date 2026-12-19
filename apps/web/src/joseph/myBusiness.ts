@@ -489,6 +489,17 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     );
   }
 
+  function expenseRecord(bill: OwnerPortal["openBills"][number]): HTMLElement | null {
+    const record = bill.record;
+    if (!record) return null;
+    const match = record.principal === bill.amount && record.payee === bill.issuer;
+    return h("div", { class: "bz-quote bz-record" },
+      h("strong", { class: match ? "good" : "bad", text: match ? "Matches business record" : "Record differs from invoice" }),
+      h("small", { text: `${titleCase(record.source)} · day ${record.day + 1} · ${record.payee}` }),
+      h("small", { text: `${record.detail} · ${money(record.principal, true)} before fees` }),
+    );
+  }
+
   function askCard(a: OwnerPortal["pendingAsks"][number], p: OwnerPortal): HTMLElement {
     const note = h("input", { type: "text", class: "bz-note", placeholder: "Note to your Tico (optional)", maxlength: 400, "aria-label": "Note" });
     note.value = noteDrafts.get(a.id) ?? "";
@@ -496,7 +507,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     const bill = a.billId ? p.openBills.find(b => b.id === a.billId) : undefined;
     const stale = !!a.billId && (!bill || bill.totalDue !== a.amount || !a.minutesLeft);
     const check = bill && checkInvoice(bill, receiptsFor(p), p.openBills,
-      mode === "local" ? local.kernel.knownIssuers(local.kernel.business(businessId)!.idx) : undefined,
+      p.knownIssuers,
       { receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
     const submit = (decision: TownOwnerDecision) => {
       const buttons = card.querySelectorAll<HTMLButtonElement>("button:enabled");
@@ -510,8 +521,9 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       h("p", { text: a.question }),
       a.billId && h("div", { class: "bz-quote" },
         h("strong", { text: `${bill?.issuer ?? "Invoice unavailable"} · ${a.billId}` }),
-        bill && h("small", { text: `${dueText(bill.dueDay)} · ${money(bill.totalDue, true)} including ${money(bill.lateFees, true)} in fees` }),
+        bill && h("small", { text: `${dueText(bill.dueDay).text} · ${money(bill.totalDue, true)} including ${money(bill.lateFees, true)} in fees` }),
         bill?.memo && h("p", { text: bill.memo }),
+        bill && expenseRecord(bill),
         bill?.payeeId && h("small", { text: `Payee · ${bill.payeeId}` }),
         bill?.refOrderId && h("small", { text: `Order · ${bill.refOrderId}` }),
         check && verdictBadge(check),
@@ -537,7 +549,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
 
   function renderInbox(p: OwnerPortal): void {
     const history = p.invoiceReviews ?? [];
-    const relevant = p.pendingAsks.some(a => a.billId) ? [p.openBills, p.paidOrderIds, p.receipts, today()] : null;
+    const relevant = p.pendingAsks.some(a => a.billId) ? [p.openBills, p.paidOrderIds, p.receipts, p.knownIssuers, today()] : null;
     if (changed("asks", [p.pendingAsks, relevant, history])) {
       const active = document.activeElement;
       const focused = active instanceof HTMLInputElement && asksEl.contains(active) ? active : null;
@@ -637,8 +649,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
 
   function renderBills(p: OwnerPortal): void {
     const receipts = receiptsFor(p);
-    const known = mode === "local" ? local.kernel.knownIssuers(local.kernel.state.businesses.findIndex((b) => b.id === businessId)) : undefined;
-    if (!changed("bills", [p.openBills, p.paidOrderIds, receipts.length, today(), mode, canAct(), p.status === "closed"])) return;
+    const known = p.knownIssuers;
+    if (!changed("bills", [p.openBills, p.paidOrderIds, receipts, p.knownIssuers, today(), mode, canAct(), p.status === "closed"])) return;
     const total = p.openBills.reduce((s, b) => s + b.totalDue, 0);
     billsSum.textContent = p.openBills.length ? `${p.openBills.length} open · ${money(total)}` : "";
     if (p.openBills.length === 0) {
@@ -676,6 +688,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
             { class: "bz-bill-main" },
             h("div", { class: "bz-bill-top" }, h("strong", { text: b.issuer }), h("span", { class: "jv-pill", text: titleCase(b.kind) }), verdictBadge(check)),
             h("span", { class: "bz-memo", text: b.memo }),
+            expenseRecord(b),
             h("small", { class: due.tone, text: `${b.id} · ${due.text}${b.lateFees ? ` · ${money(b.lateFees, true)} late fees` : ""}` }),
           ),
           receiptCol,

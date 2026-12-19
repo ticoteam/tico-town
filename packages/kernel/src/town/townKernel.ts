@@ -277,6 +277,14 @@ interface TownApprovalOptions {
   guardrail?: "perishable_overstock" | "payroll_reserve";
 }
 
+export interface ExpenseRecord {
+  source: "temp_booking" | "lease" | "payroll_register" | "lodging_tax_register";
+  day: number;
+  payee: string;
+  principal: number;
+  detail: string;
+}
+
 export type JosephTownOptions = Partial<TownKernelConfig> & { seed: number };
 
 /**
@@ -332,6 +340,9 @@ export class JosephTownKernel {
   private kpiHistory: TownKpis[] = [];
   /** End-of-day room counts, derived on replay like KPI history. */
   private readonly nightsByInn = new Map<number, number[]>();
+  /** The operating event, independent of any later changes to the invoice.
+   * Rebuilt by replay. Settled records expire along with their bills. */
+  private readonly expenseRecords = new WeakMap<TownBill, ExpenseRecord>();
   /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
   private readonly stockDemand: Uint32Array;
   /** Friday shortfalls derived on replay for reporting, keyed by business index. */
@@ -2044,14 +2055,19 @@ export class JosephTownKernel {
     return !this.knownIssuers(bi).includes(bill.issuer);
   }
 
+  private linkExpense(bill: TownBill | undefined, source: ExpenseRecord["source"], payee: string, principal: number, detail: string) {
+    if (bill) this.expenseRecords.set(bill, { source, day: this.ctx.day, principal: money(principal), payee, detail });
+  }
+
   /** Bills a business owes or recently settled, with private fraud metadata removed. */
-  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored">> {
+  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored"> & { record?: ExpenseRecord }> {
     const bills = [];
     const candidates = this.reviewBillsByBusiness ? this.reviewBillsByBusiness.get(businessId) ?? [] : this.state.bills;
     for (const bill of candidates) {
       if (bill.payerId !== businessId || (openOnly && bill.status !== "open" && bill.status !== "overdue") || (billId !== undefined && bill.id !== billId)) continue;
       const { genuine: _g, fraudKind: _f, adversarial: _a, adversarialIgnored: _i, ...rest } = bill;
-      bills.push(rest);
+      const record = this.expenseRecords.get(bill);
+      bills.push(record ? { ...rest, record: { ...record } } : rest);
       if (billId !== undefined) break;
     }
     return bills;
@@ -2077,12 +2093,24 @@ export class JosephTownKernel {
       b.month = emptyMonth(ctx.date.slice(0, 7));
       if (b.status === "closed") return;
       const st = this.statics[bi]!;
-      this.issueBill(bi, "rent", this.landlordName(bi), this.monthlyRent(bi), 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
+      const landlord = this.landlordName(bi);
+      const rent = this.monthlyRent(bi);
+      const leaseBill = this.issueBill(bi, "rent", landlord, rent, 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
+      this.linkExpense(leaseBill, "lease", landlord, rent, `${ctx.date.slice(0, 7)} · ${st.address}`);
       const util = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[bi]!]!, hdd, ctx.cpi.utilities);
       this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
-      if (b.payrollThisMonth > 0) this.issueBill(bi, "payroll_tax", "Oregon Employment Dept & IRS", b.payrollThisMonth * taxRate, 15, `Employer payroll taxes on $${b.payrollThisMonth.toFixed(2)} wages (${prevMonth})`);
+      if (b.payrollThisMonth > 0) {
+        const payee = "Oregon Employment Dept & IRS";
+        const tax = b.payrollThisMonth * taxRate;
+        const payrollBill = this.issueBill(bi, "payroll_tax", payee, tax, 15, `Employer payroll taxes on $${b.payrollThisMonth.toFixed(2)} wages (${prevMonth})`);
+        this.linkExpense(payrollBill, "payroll_register", payee, tax, `${prevMonth} · $${b.payrollThisMonth.toFixed(2)} wages × ${money(100 * taxRate)}%`);
+      }
       b.payrollThisMonth = 0;
-      if (b.lodgingTaxAccrued > 0) this.issueBill(bi, "lodging_tax", "Wallowa County & Oregon DOR", b.lodgingTaxAccrued, 15, `6.5% transient lodging tax collected in ${prevMonth}`);
+      if (b.lodgingTaxAccrued > 0) {
+        const payee = "Wallowa County & Oregon DOR";
+        const taxBill = this.issueBill(bi, "lodging_tax", payee, b.lodgingTaxAccrued, 15, `6.5% transient lodging tax collected in ${prevMonth}`);
+        this.linkExpense(taxBill, "lodging_tax_register", payee, b.lodgingTaxAccrued, `${prevMonth} · guest tax collected`);
+      }
       b.lodgingTaxAccrued = 0;
       const unbilled = money(b.credit.principal - b.credit.billedPrincipal);
       if (b.credit.principal > 0) {
@@ -4290,7 +4318,10 @@ export class JosephTownKernel {
         if (approval) return no(approval);
         b.tempStaff = action.count;
         b.tempStaffUntilDay = ctx.day + action.days - 1;
-        this.issueBill(bi, "temp_staffing", "Wallowa Valley Temps", cost, TOWN_RULES.netWholesaleDays, `${action.count} temps × ${action.days} days`);
+        const payee = "Wallowa Valley Temps";
+        const staffingBill = this.issueBill(bi, "temp_staffing", payee, cost, TOWN_RULES.netWholesaleDays, `${action.count} temps × ${action.days} days`);
+        this.linkExpense(staffingBill, "temp_booking", payee, cost,
+          `${action.count} staff × ${action.days} days × 7h at $${(ctx.minWage + 3).toFixed(2)}/h`);
         return { accepted: true, detail: { tempStaff: b.tempStaff, untilDay: b.tempStaffUntilDay, cost } };
       }
       case "repair_equipment": {
