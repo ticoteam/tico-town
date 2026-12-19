@@ -22,6 +22,15 @@ def evidence(bills, records, service_records=True):
     return [visible(bill) for bill in bills]
 
 
+def terms(portal, bill):
+    if not bill.get("lateFees"):
+        return {}
+    # Older v14 servers apply these same rules without exposing them in the portal.
+    return {"lateFeeTerms": portal.get("lateFeeTerms") or {
+        "principalRate": 0.015, "minimumUsd": 10, "repeatDays": 7,
+    }}
+
+
 def case_evidence(portal, bill):
     """Revisit a declined quote only when its evidence or affordability changes."""
     ref = bill.get("refOrderId")
@@ -31,6 +40,7 @@ def case_evidence(portal, bill):
         (portal.get("stock") or {}).get("wholesaler"), ref,
         [r for r in portal.get("receipts", []) if ref and r["orderId"] == ref],
         ref in portal.get("paidOrderIds", []), room >= Decimal(str(bill.get("totalDue", 0))),
+        *terms(portal, bill).values(),
     ]
 
 

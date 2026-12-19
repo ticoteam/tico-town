@@ -60,3 +60,15 @@ it("matches license, power and inspection charges to independent records through
   const fine = k.billsFor(id).find(b => b.kind === "regulatory_fine" && b.amount === 800);
   expect(fine?.record).toMatchObject({ source: "inspection_register", principal: 800 });
 });
+
+it("shows the same late charge terms that the billing sweep applies", () => {
+  const k = lab();
+  const bill = k.issueBill(k.business(id)!.idx, "utilities", "Pacific Power", 42783.26, 1, "Monthly power")!;
+  // Issued at 00:01, the bill is still current at the first midnight sweep.
+  k.stepMinutes(1440 + 120);
+  expect(bill.lateFees).toBe(0);
+  k.stepMinutes(1440);
+  const portal = buildOwnerPortal(k, id);
+  expect(portal.lateFeeTerms).toEqual({ principalRate: 0.015, minimumUsd: 10, repeatDays: 7 });
+  expect(portal.openBills.find(b => b.id === bill.id)?.lateFees).toBe(641.75);
+});

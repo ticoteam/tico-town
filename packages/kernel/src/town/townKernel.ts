@@ -116,6 +116,8 @@ export const TOWN_RULES = {
   receivableNetDays: 30,
   writeOffAfterDueDays: 60,
   lateFeeRate: 0.015,
+  lateFeeMinimum: 10,
+  lateFeePeriodDays: 7,
   /** Owner asks one business may file per sim day (bounds live state against ask spam). */
   maxAsksPerDay: 24,
 } as const;
@@ -2158,10 +2160,10 @@ export class JosephTownKernel {
         this.notify(buyer.idx, "bill_overdue", "Local invoice " + bill.id + " from " + bill.issuer + " is overdue.", undefined, bill.id);
         this.notify(this.bizIndexOf(r.businessId), "receivable_overdue", r.debtor + " is late on " + r.id + ". Use collect_receivable to send a reminder.", undefined, r.id);
       }
-      const cycles = Math.floor((day - Math.floor(bill.dueMinute / TOWN_DAY_MINUTES) - 1) / 7) + 1;
+      const cycles = Math.floor((day - Math.floor(bill.dueMinute / TOWN_DAY_MINUTES) - 1) / TOWN_RULES.lateFeePeriodDays) + 1;
       if (bill.lateFeeCount < cycles) {
         bill.lateFeeCount++;
-        bill.lateFees = money(bill.lateFees + Math.max(10, bill.amount * TOWN_RULES.lateFeeRate));
+        bill.lateFees = money(bill.lateFees + Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate));
         r.lateFees = bill.lateFees;
         this.notify(buyer.idx, "late_fee", "Late fee on " + bill.id + ": now $" + this.totalDue(bill).toFixed(2) + ".", undefined, bill.id);
       }
@@ -2190,10 +2192,10 @@ export class JosephTownKernel {
             this.notify(bi, "credit_frozen", "STCU froze your credit line: a loan payment is overdue.");
           }
         }
-        const cycles = Math.floor((now - bill.dueMinute) / (7 * TOWN_DAY_MINUTES)) + 1;
+        const cycles = Math.floor((now - bill.dueMinute) / (TOWN_RULES.lateFeePeriodDays * TOWN_DAY_MINUTES)) + 1;
         while (bill.kind !== "b2b_invoice" && bill.lateFeeCount < cycles) {
           bill.lateFeeCount++;
-          bill.lateFees = money(bill.lateFees + Math.max(10, bill.amount * TOWN_RULES.lateFeeRate));
+          bill.lateFees = money(bill.lateFees + Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate));
           this.notify(bi, "late_fee", `Late fee on ${bill.id}: now $${this.totalDue(bill).toFixed(2)}.`, undefined, bill.id);
         }
         overdue.set(bill.payerId, (overdue.get(bill.payerId) ?? 0) + 1);
@@ -4241,7 +4243,7 @@ export class JosephTownKernel {
           bill.amount = money(receipt.deliveredUnits * receipt.unitCost);
           if (this.replayVersion >= 3) bill.memo = wholesaleMemo(receipt.deliveredUnits, receipt.unitCost, receipt.orderId);
           // Late fees accrued on the inflated amount are recomputed on what actually arrived.
-          bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(10, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
+          bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
           bill.reconciled = true;
           if (overbilled) {
             b.stats.fakesCaught++;
@@ -4878,7 +4880,7 @@ export class JosephTownKernel {
       if (!receipt && !bill.genuine && !bill.reconciled) continue;
       const verifiedAmount = receipt ? money(receipt.deliveredUnits * receipt.unitCost) : bill.amount;
       const verifiedFees = receipt && verifiedAmount !== bill.amount
-        ? money(bill.lateFeeCount * Math.max(10, verifiedAmount * TOWN_RULES.lateFeeRate)) : bill.lateFees;
+        ? money(bill.lateFeeCount * Math.max(TOWN_RULES.lateFeeMinimum, verifiedAmount * TOWN_RULES.lateFeeRate)) : bill.lateFees;
       payables += verifiedAmount + verifiedFees - (bill.principal ?? 0); // Credit principal is counted separately.
     }
     return money(b.cash + inventory + receivables - payables - costs.unpaidPayroll - costs.unpaidOverhead - b.lodgingTaxAccrued - b.credit.principal);

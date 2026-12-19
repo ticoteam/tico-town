@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from invoice import case_evidence, check_limits, evidence, owner_job, review_queue, validate
+from invoice import case_evidence, check_limits, evidence, owner_job, review_queue, terms, validate
 
 
 class InvoiceTest(unittest.TestCase):
@@ -98,3 +98,10 @@ class EvidenceTest(unittest.TestCase):
                       dict(openBills=[dict(bill, totalDue=3001)])):
             self.assertTrue(review_queue(dict(state, **added), 9, 1, previous=previous))
         self.assertTrue(review_queue(state, 9, 1))
+
+    def test_fee_evidence_is_limited_to_overdue_charges(self):
+        self.assertEqual(terms({}, dict(lateFees=0)), {})
+        late = dict(lateFees=641.75)
+        self.assertEqual(terms({}, late)["lateFeeTerms"]["minimumUsd"], 10)
+        rule = dict(principalRate=0.0125, minimumUsd=5, repeatDays=14)
+        self.assertEqual(terms(dict(lateFeeTerms=rule), late), dict(lateFeeTerms=rule))

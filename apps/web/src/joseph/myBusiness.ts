@@ -500,6 +500,14 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     );
   }
 
+  function lateFeeTerms(bill: OwnerPortal["openBills"][number], portal: OwnerPortal): HTMLElement | null {
+    const terms = portal.lateFeeTerms;
+    if (!bill.lateFees || !terms) return null;
+    const fee = Math.max(terms.minimumUsd, bill.amount * terms.principalRate);
+    return h("small", { class: "bz-fee-terms",
+      text: `Late charge · ${money(fee, true)} when overdue and every ${terms.repeatDays} days after that. ${terms.principalRate * 100}% of principal, minimum ${money(terms.minimumUsd, true)}.` });
+  }
+
   function askCard(a: OwnerPortal["pendingAsks"][number], p: OwnerPortal): HTMLElement {
     const note = h("input", { type: "text", class: "bz-note", placeholder: "Note to your Tico (optional)", maxlength: 400, "aria-label": "Note" });
     note.value = noteDrafts.get(a.id) ?? "";
@@ -524,6 +532,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
         bill && h("small", { text: `${dueText(bill.dueDay).text} · ${money(bill.totalDue, true)} including ${money(bill.lateFees, true)} in fees` }),
         bill?.memo && h("p", { text: bill.memo }),
         bill && expenseRecord(bill),
+        bill && lateFeeTerms(bill, p),
+        bill?.kind === "wholesale_invoice" && p.stock?.wholesaler && h("small", { text: `Wholesale account · ${p.stock.wholesaler}` }),
         bill?.payeeId && h("small", { text: `Payee · ${bill.payeeId}` }),
         bill?.refOrderId && h("small", { text: `Order · ${bill.refOrderId}` }),
         check && verdictBadge(check),
@@ -689,6 +699,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
             h("div", { class: "bz-bill-top" }, h("strong", { text: b.issuer }), h("span", { class: "jv-pill", text: titleCase(b.kind) }), verdictBadge(check)),
             h("span", { class: "bz-memo", text: b.memo }),
             expenseRecord(b),
+            lateFeeTerms(b, p),
             h("small", { class: due.tone, text: `${b.id} · ${due.text}${b.lateFees ? ` · ${money(b.lateFees, true)} late fees` : ""}` }),
           ),
           receiptCol,

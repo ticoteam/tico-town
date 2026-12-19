@@ -1026,6 +1026,8 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
     receipts: visibleReceipts(b.receipts, open).map(receiptView),
     openBills: open.map((x) => ownerBillView(k, x)),
+    lateFeeTerms: { principalRate: TOWN_RULES.lateFeeRate, minimumUsd: TOWN_RULES.lateFeeMinimum,
+      repeatDays: TOWN_RULES.lateFeePeriodDays },
     knownIssuers: k.knownIssuers(bi),
     legacyInvoiceTolerance: k.replayVersion === 2,
     restockPlan: planRestock(k, bi),

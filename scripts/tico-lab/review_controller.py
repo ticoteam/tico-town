@@ -4,7 +4,7 @@ import json
 import sys
 from urllib.error import HTTPError
 import controller as game
-from invoice import case_evidence, check_limits, evidence, review_queue
+from invoice import case_evidence, check_limits, evidence, review_queue, terms
 
 owners = json.loads((game.D / "tokens.owners").read_text())
 
@@ -64,6 +64,7 @@ def pending(day, records=False, service_records=True):
         bills = {x["id"]: x for x in evidence(p["openBills"], records, service_records)}
         requests = [
             dict(askId=a["id"], bill=bills[a["billId"]], minutesLeft=a["minutesLeft"],
+                 **terms(p, bills[a["billId"]]),
                  **({"quotedAmount": a["amount"]} if a["amount"] != bills[a["billId"]]["totalDue"] else {}))
             for a in p["pendingAsks"]
             if a.get("billId") in bills
@@ -86,7 +87,7 @@ def pending(day, records=False, service_records=True):
         if records:
             cases[b]["knownIssuers"] = p["knownIssuers"]
             if any(r["bill"]["kind"] == "wholesale_invoice" for r in requests):
-                cases[b]["contractedWholesaler"] = p["stock"].get("wholesaler")
+                cases[b]["contractedWholesaler"] = (p.get("stock") or {}).get("wholesaler")
     return cases
 
 
