@@ -566,7 +566,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
         history.length > 0 && h("details", { class: "bz-decisions", open: expanded },
           h("summary", { text: `Recent invoice decisions (${history.length})` }),
           ...history.map(a => h("div", { class: "bz-quote" },
-            h("strong", { text: a.used ? "Paid using approval" : a.decision === "deny"
+            h("strong", { text: a.used ? "Paid using approval" : a.paidAtReview ? "Paid at review" : a.decision === "deny"
               ? (a.by === "scripted" ? "Automatic denial" : "Denied") : "Approval unused" }),
             h("small", { text: `${a.billId} · ${money(a.amount, true)} · day ${Math.floor(a.minute / 1440) + 1} · ${clock12(a.minute % 1440)}` }),
             a.note && h("p", { text: a.note }),

@@ -95,6 +95,7 @@ def measure(settings, partial=False):
                 actions=len(actions), applied=sum(x["ok"] for x in actions),
                 invalid=len(invalid), requests=sum(x["ok"] for x in requests),
                 requestErrors=sum(not x["ok"] for x in requests),
+                routine=sum(x["ok"] and x.get("routine", False) for x in requests),
                 answers=len(replies), paid=sum(x["paid"] for x in replies),
                 guarded=sum(x["guarded"] for x in replies),
                 tools=dict(Counter(x["tool"] for x in actions if x["ok"])),
@@ -143,7 +144,7 @@ def measure(settings, partial=False):
             latency=latency([r for r in rows if r["arm"] == arm]),
             **{k: sum(s[k] for s in shifts) for k in (
                 "actions", "applied", "invalid", "requests", "requestErrors",
-                "answers", "paid", "guarded", "peerNotes",
+                "answers", "paid", "guarded", "peerNotes", "routine",
             )},
             **{k: dict(sum((Counter(s[k]) for s in shifts), Counter())) for k in ("tools", "rejected")},
         )
@@ -153,6 +154,8 @@ def measure(settings, partial=False):
         handoff=settings.get("handoff", "neither"),
         records=settings.get("records", "neither"),
         serviceRecords=settings.get("serviceRecords"),
+        ownerServiceRecords=settings.get("ownerServiceRecords", settings.get("serviceRecords")),
+        reviewDue=settings.get("reviewDue", "neither"),
         demand=settings.get("demand", "neither"), pricing=settings.get("pricing", "neither"),
         cadence=settings["cadence"], days=days, arms=totals, latency=latency(rows), timings=rows,
     )

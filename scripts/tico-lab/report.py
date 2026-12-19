@@ -30,7 +30,7 @@ def assemble(directory):
             if arm != "scripted":
                 lab = load["arms"][arm]
                 if (lab["requests"] != len(sim["reviews"])
-                        or lab["paid"] != sum(x["used"] for x in sim["reviews"])):
+                        or lab["paid"] != sum(x["used"] or x.get("paidAtReview", False) for x in sim["reviews"])):
                     raise ValueError("Invoice receipts disagree with replay")
             for row in sim["outcomes"]:
                 days = [

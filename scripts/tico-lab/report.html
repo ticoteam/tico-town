@@ -245,7 +245,7 @@ function redraw(){
  for(const a of ["a","b"])for(const r of run.sim[a].reviews){
    if(!selected(r))continue;
    decisions.push([date(r.day-run.sim.startDay),title(a),outcomes(a).find(x=>x.id===r.id).name,usd(r.amount),
-    r.used?"Approved and paid":r.source==="scripted"?"Timed out":r.decision,r.wait===null?"—":r.wait+" min"]);
+    r.used?"Approved and paid":r.paidAtReview?"Paid at review":r.source==="scripted"?"Timed out":r.decision,r.wait===null?"—":r.wait+" min"]);
  }
  if(decisions.length)table("decisions",["Date","Group","Business","Quote","Result","Sim wait"],decisions);
  else $("decisions").textContent="No invoice requests in this selection.";
@@ -254,7 +254,7 @@ function redraw(){
    ["Owner turns",x=>x.latency.owners],["Median claim",x=>seconds(x.latency.claim.p50)],
    ["Median reply",x=>seconds(x.latency.reply.p50)],["95th percentile",x=>seconds(x.latency.reply.p95)],
    ["Slowest reply",x=>seconds(x.latency.reply.max)],["Applied actions",x=>x.applied+" / "+x.actions],
-   ["Invalid responses",x=>x.invalid],["Payment requests",x=>x.requests],
+   ["Invalid responses",x=>x.invalid],["Payment requests",x=>x.requests],["Due-date checks",x=>x.routine||0],
    ["Owner payments",x=>x.paid],["Peer notes delivered",x=>x.peerNotes||0],
    ["New sessions",x=>x.latency.sessions.new||0],["Resumed sessions",x=>x.latency.sessions.resumed||0],
  ].map(([label,f])=>[label,f(run.load.arms.a),f(run.load.arms.b)]));

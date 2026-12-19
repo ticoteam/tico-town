@@ -1042,6 +1042,7 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     invoiceReviews: k.state.asks.filter(a => a.businessId === b.id && a.billId && a.status === "answered").slice(-20).reverse().map(a => ({
       id: a.id, billId: a.billId!, amount: a.amount!, decision: a.decision!, note: a.note ?? "",
       by: a.answeredBy!, minute: a.answeredMinute!, used: a.used === true,
+      ...(k.paidAtReview(a) ? { paidAtReview: true } : {}),
     })),
   };
 }

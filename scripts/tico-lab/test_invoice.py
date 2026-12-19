@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from invoice import check_limits, evidence, owner_job, validate
+from invoice import check_limits, evidence, owner_job, review_queue, validate
 
 
 class InvoiceTest(unittest.TestCase):
@@ -53,6 +53,15 @@ class InvoiceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_limits(stale, self.reply[:1])
 
+
+    def test_changed_quote_can_only_be_declined(self):
+        self.state["pendingAsks"][0]["amount"] = 250
+        denial = dict(self.reply[0], decision="deny", note="Fees changed")
+        self.assertEqual(check_limits(self.state, [denial]), [denial])
+        with self.assertRaises(ValueError):
+            check_limits(self.state, self.reply[:1])
+
+
 class EvidenceTest(unittest.TestCase):
     def test_controls_hide_service_records_without_changing_the_invoices(self):
         bills = [dict(id=i, issuer="City", record=dict(source=source))
@@ -64,3 +73,14 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(sum("record" in b for b in bills), 4)
         self.assertTrue(all("record" not in b for b in evidence(bills, False, True)))
         self.assertEqual(evidence(bills, False), evidence(control, False))
+
+    def test_only_due_at_next_opening_with_no_prior_review_and_required_first(self):
+        state = dict(
+            openBills=[dict(id=str(i), dueDay=d, requiresOwnerApproval=i>=7)
+                       for i, d in enumerate([5, 7, 6, 6, 6, 6, 6, 6, 7, 5])],
+            pendingAsks=[dict(billId="2"), dict(billId="9")],
+            invoiceReviews=[dict(billId="3")],
+        )
+        self.assertEqual([x["id"] for x in review_queue(state, 5, 1)], ["7"])
+        self.assertEqual([x["id"] for x in review_queue(state, 5, 1, True)], ["7", "4", "5"])
+        self.assertEqual([x["id"] for x in review_queue(state, 6, 1, True)], ["7", "8", "1"])

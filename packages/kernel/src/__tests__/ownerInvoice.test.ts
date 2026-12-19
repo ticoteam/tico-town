@@ -70,3 +70,23 @@ it("closes the approval window at the exact deadline, even between hourly sweeps
   k.stepMinutes(120);
   expect(k.ownerReply(cafe, ask.createdId!, "approve", "").accepted).toBe(false);
 });
+
+it("recognizes a small bill paid at review without claiming an approval override", () => {
+  const { k, one, request, pay } = setup();
+  one.amount = 175;
+  const ask = request(one.id);
+  expect(k.ownerReply(cafe, ask.createdId!, "approve", "License matched").accepted).toBe(true);
+  expect(buildOwnerPortal(k, cafe).invoiceReviews[0]!.paidAtReview).toBeUndefined();
+  expect(pay(one.id).ok).toBe(true);
+  expect(buildOwnerPortal(k, cafe).invoiceReviews[0]).toMatchObject({ used: false, paidAtReview: true });
+  expect(buildOwnerPortal(k, other).invoiceReviews).toEqual([]);
+});
+it("keeps a later operator payment separate from an advisory review", () => {
+  const { k, one, request, pay } = setup();
+  one.amount = 175;
+  const ask = request(one.id);
+  expect(k.ownerReply(cafe, ask.createdId!, "approve", "").accepted).toBe(true);
+  k.stepMinutes(1);
+  expect(pay(one.id).ok).toBe(true);
+  expect(buildOwnerPortal(k, cafe).invoiceReviews[0]!.paidAtReview).toBeUndefined();
+});

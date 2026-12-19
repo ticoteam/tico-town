@@ -4,7 +4,7 @@ import json
 import sys
 from urllib.error import HTTPError
 import controller as game
-from invoice import check_limits, evidence
+from invoice import check_limits, evidence, review_queue
 
 owners = json.loads((game.D / "tokens.owners").read_text())
 
@@ -26,19 +26,12 @@ def persist(file, rows):
     pending.replace(file)
 
 
-def ask(day, horizon):
+def ask(day, horizon, review_due=False):
     file = once(f"{day}-requests.json")
     made = []
     for b in game.tokens:
         p = portal(b)
-        asked = {a.get("billId") for a in p["pendingAsks"]}
-        for bill in sorted(p["openBills"], key=lambda x: x["dueDay"]):
-            if (
-                not bill.get("requiresOwnerApproval")
-                or bill["dueDay"] > day + horizon
-                or bill["id"] in asked
-            ):
-                continue
+        for bill in review_queue(p, day, horizon, review_due):
             q = f"Review {bill['kind'].replace('_', ' ')} from {bill['issuer'][:80]} for {bill['totalDue']:.2f} including fees, due day {bill['dueDay'] + 1}. Confirm the original terms before approving."
             record = game.call(
                 b,
@@ -50,7 +43,8 @@ def ask(day, horizon):
                     urgency="high" if bill["dueDay"] <= day else "normal",
                 ),
             )
-            made.append(dict(business=b, bill=bill["id"], ok=record.get("ok") is True))
+            made.append(dict(business=b, bill=bill["id"], ok=record.get("ok") is True,
+                             routine=not bill.get("requiresOwnerApproval")))
             persist(file, made)
     return made
 
@@ -61,7 +55,8 @@ def pending(day, records=False, service_records=True):
         p = portal(b)
         bills = {x["id"]: x for x in evidence(p["openBills"], records, service_records)}
         requests = [
-            dict(askId=a["id"], bill=bills[a["billId"]], minutesLeft=a["minutesLeft"])
+            dict(askId=a["id"], bill=bills[a["billId"]], minutesLeft=a["minutesLeft"],
+                 **({"quotedAmount": a["amount"]} if a["amount"] != bills[a["billId"]]["totalDue"] else {}))
             for a in p["pendingAsks"]
             if a.get("billId") in bills
         ]
@@ -138,7 +133,7 @@ def run(data):
             raise ValueError("Reviews start at midnight")
         if data["horizon"] not in (1, 2, 3, 7):
             raise ValueError("Invalid review horizon")
-        return ask(day, data["horizon"])
+        return ask(day, data["horizon"], data.get("reviewDue") is True)
     if op == "answer":
         if h["minute"] != 60:
             raise ValueError("Owner review is at minute 60")

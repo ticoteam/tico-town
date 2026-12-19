@@ -178,6 +178,7 @@ function paired(left, right) {
         if (!a.billId || !ids.includes(a.businessId) || a.minute < k.now - 1440 || a.minute >= k.now) continue;
         reviews.push({ day: Math.floor(a.minute / 1440), id: a.businessId, amount: a.amount,
           decision: a.decision ?? "pending", source: a.answeredBy, used: a.used === true,
+          ...(k.paidAtReview(a) ? { paidAtReview: true } : {}),
           wait: a.answeredMinute === undefined ? null : a.answeredMinute - a.minute });
       }
     });

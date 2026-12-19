@@ -4731,6 +4731,14 @@ export class JosephTownKernel {
     }
   }
 
+  /** A low-value review can be followed by payment without consuming spending authority. */
+  paidAtReview(ask: TownOwnerAsk): boolean {
+    if (ask.used || ask.status !== "answered" || ask.decision !== "approve" || !ask.billId
+        || ask.answeredMinute === undefined) return false;
+    return this.state.bills.some(bill => bill.id === ask.billId && bill.payerId === ask.businessId
+      && bill.status === "paid" && bill.closedMinute === ask.answeredMinute && this.totalDue(bill) === ask.amount);
+  }
+
   scriptedOwnerDecision(ask: Pick<TownOwnerAsk, "amount" | "businessId" | "topic">): TownOwnerDecision {
     const bi = this.bizIndexOf(ask.businessId);
     const b = this.state.businesses[bi]!;
