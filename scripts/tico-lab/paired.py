@@ -61,6 +61,9 @@ class Trial:
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         if settings["reviewed"] not in ("a", "b", "both", "neither"):
             raise ValueError("Choose review arm")
+        self.handoff = settings.get("handoff", "neither")
+        if self.handoff not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which teams exchange private shift notes")
         self.restock = settings.get("restock", "neither")
         if self.restock not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which operators receive replenishment suggestions")
@@ -93,6 +96,8 @@ class Trial:
 
     def town(self, arm, op, **fields):
         target = self.c["towns"][arm]
+        if op in ("snapshot", "act"):
+            fields["handoff"] = self.handoff in (arm, "both") and len(self.seats[arm]) > 2
         if op == "snapshot":
             fields["restock"] = self.restock in (arm, "both")
             fields["fullReceipts"] = True
@@ -345,6 +350,7 @@ class Trial:
             )
             stats[a] = dict(
                 roles=len(turns),
+                peerNotes=sum(jobs[i]["peerNotes"] for i in self.seats[a]),
                 invalid=invalid,
                 actions=len(results),
                 applied=sum(r["ok"] for r in results),

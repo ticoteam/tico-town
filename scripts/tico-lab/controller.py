@@ -237,11 +237,13 @@ def run(inp):
             prefix = f"{len(good)} applied" if count else "No action"
             if rejected:
                 prefix += f" · {rejected} rejected"
+            share = inp.get("handoff") is True and seats > 2
+            note = f'{prefix}. Operator plan from day {day + 1} — {turn["summary"][:180]}'
             telemetry = dict(
                 mutationCalls=count,
                 rejectedToolCalls=rejected,
                 duplicateActions=0,
-                handoffsShared=0,
+                handoffsShared=int(share),
                 briefingReads=1,
                 costUsd=0,
             )
@@ -257,6 +259,7 @@ def run(inp):
                     toolsCalled=good,
                     absoluteMinute=h["absoluteMinute"],
                     telemetry=telemetry,
+                    **({"handoff": note} if share else {}),
                 ),
             )
 

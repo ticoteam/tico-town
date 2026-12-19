@@ -29,10 +29,19 @@ def walk(page, width):
     expect(page.locator("#god-dir button")).to_have_count(2)
     names = []
     inns = []
-    for token in tokens.values():
+    check_notes = os.getenv("TOWN_HANDOFF")  # Set after the first completed shift.
+    if check_notes is not None:
+        assert check_notes in ("0", "1")
+        public = page.request.get(base + "/api/state").json()["orgActivity"]
+        assert public and not any("handoff" in entry for entry in public)
+    for business, token in tokens.items():
         info = page.request.get(
             base + "/api/my-business", headers={"Authorization": "Bearer " + token}
         ).json()
+        if check_notes is not None:
+            rows = info["orgActivity"]
+            assert rows and all(r["businessId"] == business for r in rows)
+            assert any(r.get("handoff") for r in rows) == (check_notes == "1")
         names.append(info["name"])
         inns.append((info.get("rooms") or {}).get("recent"))
 
@@ -50,6 +59,13 @@ def walk(page, width):
         expect(page.locator("#bz-connect")).to_have_text("Disconnect")
         expect(page.locator("#biz-mode")).to_contain_text(names[i])
         expect(page.locator("#bz-brief")).to_be_visible()
+        if check_notes is not None:
+            expect(page.locator("#bz-ai-team .bz-ai-role")).to_have_count(3)
+            cards = page.locator("#bz-ai-team .bz-ai-handoff")
+            expect(cards).to_have_count(3 if check_notes == "1" else 0)
+            if check_notes == "1":
+                for index in range(3):
+                    expect(cards.nth(index)).to_contain_text("· Day ")
         if inns[i]:
             expect(page.locator("#bz-ops-info .bz-occupancy")).to_contain_text("last night")
             expect(page.locator("#bz-ops-info .bz-occupancy")).to_contain_text("occupied")
@@ -79,7 +95,7 @@ def walk(page, width):
     page.locator("#god-connect").click()
     expect(page.locator("#god-connect")).to_have_text("Disconnect")
     assert not errors
-    print(json.dumps(dict(width=width, businesses=2, occupancy=sum(bool(x) for x in inns), ok=True)), flush=True)
+    print(json.dumps(dict(width=width, businesses=2, occupancy=sum(bool(x) for x in inns), handoffs=check_notes, ok=True)), flush=True)
 
 
 if __name__ == "__main__":

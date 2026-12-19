@@ -81,6 +81,7 @@ def measure(settings, partial=False):
             if len(actions) != complete[arm]["actions"] or sum(x["ok"] for x in actions) != complete[arm]["applied"]:
                 raise ValueError("Inconsistent action receipts")
             shifts[arm] = dict(
+                peerNotes=complete[arm].get("peerNotes", 0),
                 actions=len(actions), applied=sum(x["ok"] for x in actions),
                 invalid=len(invalid), requests=sum(x["ok"] for x in requests),
                 requestErrors=sum(not x["ok"] for x in requests),
@@ -126,13 +127,14 @@ def measure(settings, partial=False):
             latency=latency([r for r in rows if r["arm"] == arm]),
             **{k: sum(s[k] for s in shifts) for k in (
                 "actions", "applied", "invalid", "requests", "requestErrors",
-                "answers", "paid", "guarded",
+                "answers", "paid", "guarded", "peerNotes",
             )},
             **{k: dict(sum((Counter(s[k]) for s in shifts), Counter())) for k in ("tools", "rejected")},
         )
     return dict(
         model="gpt-6.2-sol", billing="subscription", reviewed=settings["reviewed"],
         restock=settings.get("restock", "neither"),
+        handoff=settings.get("handoff", "neither"),
         records=settings.get("records", "neither"),
         demand=settings.get("demand", "neither"), pricing=settings.get("pricing", "neither"),
         cadence=settings["cadence"], days=days, arms=totals, latency=latency(rows), timings=rows,

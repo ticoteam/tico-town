@@ -105,3 +105,28 @@ class ShiftTest(unittest.TestCase):
         v["restockPlan"] = dict(suggestedUnits=25)
         self.assertIn('"suggestedUnits":25', work(1, 2, self.state, "Audit", 1)["text"])
         self.assertNotIn("suggestedUnits", work(1, 2, self.state, "Audit", 1, demand=False)["text"])
+
+    def test_handoff_private_recent_and_read_only(self):
+        base = dict(businessId="a", day=333, role="ops-lead", orgChart="trio")
+        a = self.state["businesses"]["a"]
+        plain = work(1, 6, self.state, "Audit", 1)
+        self.assertNotIn("previousShift", plain["text"])
+        a["teamNotes"] = [
+            dict(base, handoff="Check tomorrow's truck"),
+            dict(base, handoff="older"),
+            dict(base, handoff="new task", role="controller"),
+            dict(base, handoff="self", role="general-manager"),
+            dict(base, handoff="wrong business", businessId="b"),
+            dict(base, handoff="stale", day=332),
+            dict(base, handoff="wrong team", orgChart="traditional-hierarchy"),
+            dict(base, handoff="wrong role", role="ceo"),
+            dict(base, handoff="future", day=334),
+        ]
+        job = work(1, 6, self.state, "Audit", 1)
+        notes = json.loads(job["text"].split("Snapshot: ", 1)[1])["review"]["previousShift"]
+        self.assertEqual(notes, {"ops-lead": "Check tomorrow's truck", "controller": "new task"})
+        self.assertEqual(job["peerNotes"], 2)
+        self.assertEqual(job["allowed"], plain["allowed"])
+        self.assertEqual(work(2, 6, self.state, "Audit", 1)["peerNotes"], 0)
+        self.assertNotIn("previousShift", work(1, 2, self.state, "Audit", 1)["text"])
+        self.assertEqual(work(1, 12, self.state, "Audit", 1)["peerNotes"], 1)

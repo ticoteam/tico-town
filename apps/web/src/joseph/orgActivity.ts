@@ -64,7 +64,7 @@ export function renderAiTeam(list: HTMLElement, activity: readonly PrivateOrgAct
       h("div", { class: "jv-ai-heading" }, h("strong", { text: ROLE_LABELS[role] }), h("span", { class: "muted", text: `Day ${latest.day + 1}` })),
       h("div", { class: "jv-ai-meta" }, h("span", { class: "jv-ai-role", text: latest.model }), chartBadge(latest.orgChart), h("span", { class: "muted", text: duration(latest.latencyMs) })),
       !latestHandoff || latestHandoff.id !== latest.id ? h("p", { text: latest.summary }) : null,
-      latestHandoff ? h("div", { class: "bz-ai-handoff" }, h("span", { class: "muted", text: HANDOFF_LABELS[role] ?? "Team handoff" }), h("p", { text: latestHandoff.handoff })) : null,
+      latestHandoff ? h("div", { class: "bz-ai-handoff" }, h("span", { class: "muted", text: `${HANDOFF_LABELS[role] ?? "Team handoff"} · Day ${latestHandoff.day + 1}` }), h("p", { text: latestHandoff.handoff })) : null,
       tools.length ? h("p", { class: "muted bz-ai-tools", text: tools.map(titleCase).join(" · ") }) : null,
     )];
   });

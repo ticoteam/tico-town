@@ -162,6 +162,13 @@ def run(data):
         state = game.run(data)
         for b, v in state["businesses"].items():
             p = portal(b)
+            if data.get("handoff") is True:
+                v["teamNotes"] = [
+                    {k: row[k] for k in ("businessId", "orgChart", "role", "day", "handoff")}
+                    for row in p.get("orgActivity", [])
+                    if row.get("businessId") == b and row.get("day") == day - 1
+                    and row.get("orgChart") and row.get("handoff")
+                ]
             records = data.get("records") is True
             v["bills"] = evidence(v["bills"], records)
             if data.get("fullReceipts") is True:
