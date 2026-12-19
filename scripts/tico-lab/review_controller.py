@@ -4,7 +4,7 @@ import json
 import sys
 from urllib.error import HTTPError
 import controller as game
-from invoice import check_limits, evidence, review_queue
+from invoice import case_evidence, check_limits, evidence, review_queue
 
 owners = json.loads((game.D / "tokens.owners").read_text())
 
@@ -29,9 +29,16 @@ def persist(file, rows):
 def ask(day, horizon, review_due=False):
     file = once(f"{day}-requests.json")
     made = []
+    previous = {}
+    for old in sorted(game.D.glob("*-requests.json"), key=lambda p: int(p.name.split("-")[0])):
+        if old == file:
+            continue
+        for entry in json.loads(old.read_text()):
+            if entry.get("ok") and "evidence" in entry:
+                previous[entry["bill"]] = entry["evidence"]
     for b in game.tokens:
         p = portal(b)
-        for bill in review_queue(p, day, horizon, review_due):
+        for bill in review_queue(p, day, horizon, review_due, previous):
             q = f"Review {bill['kind'].replace('_', ' ')} from {bill['issuer'][:80]} for {bill['totalDue']:.2f} including fees, due day {bill['dueDay'] + 1}. Confirm the original terms before approving."
             record = game.call(
                 b,
@@ -44,7 +51,8 @@ def ask(day, horizon, review_due=False):
                 ),
             )
             made.append(dict(business=b, bill=bill["id"], ok=record.get("ok") is True,
-                             routine=not bill.get("requiresOwnerApproval")))
+                             routine=not bill.get("requiresOwnerApproval"),
+                             evidence=case_evidence(p, bill)))
             persist(file, made)
     return made
 
@@ -77,6 +85,8 @@ def pending(day, records=False, service_records=True):
         )
         if records:
             cases[b]["knownIssuers"] = p["knownIssuers"]
+            if any(r["bill"]["kind"] == "wholesale_invoice" for r in requests):
+                cases[b]["contractedWholesaler"] = p["stock"].get("wholesaler")
     return cases
 
 

@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from invoice import check_limits, evidence, owner_job, review_queue, validate
+from invoice import case_evidence, check_limits, evidence, owner_job, review_queue, validate
 
 
 class InvoiceTest(unittest.TestCase):
@@ -84,3 +84,17 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual([x["id"] for x in review_queue(state, 5, 1)], ["7"])
         self.assertEqual([x["id"] for x in review_queue(state, 5, 1, True)], ["7", "4", "5"])
         self.assertEqual([x["id"] for x in review_queue(state, 6, 1, True)], ["7", "8", "1"])
+
+    def test_wholesale_account_and_fresh_material_for_a_declined_request(self):
+        bill = dict(id="x", requiresOwnerApproval=True, totalDue=3000, dueDay=10,
+                    refOrderId="o", issuer="Shop")
+        state = dict(openBills=[bill], pendingAsks=[], invoiceReviews=[
+            dict(billId="x", by="human", decision="deny")
+        ], cash=4500, payrollReserveUsd=2000, stock=dict(wholesaler="Shop"))
+        previous = {"x": case_evidence(state, bill)}
+        self.assertFalse(review_queue(state, 9, 1, previous=previous))
+        for added in (dict(cash=6000), dict(receipts=[dict(orderId="o", delivered=10)]),
+                      dict(stock=dict(wholesaler="Vendor")),
+                      dict(openBills=[dict(bill, totalDue=3001)])):
+            self.assertTrue(review_queue(dict(state, **added), 9, 1, previous=previous))
+        self.assertTrue(review_queue(state, 9, 1))
