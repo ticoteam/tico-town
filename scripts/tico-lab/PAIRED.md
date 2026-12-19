@@ -99,7 +99,7 @@ With `send` false the command inspects only. Inspect verifies the current payer 
 python3 -u scripts/tico-lab/paired.py "$LAB/trial.json"
 ```
 
-Decisions arrive at midnight. The controller validates each response and applies legal actions under the correct business identity. It then sends requests, advances one simulated hour for review, verifies invoice identity, price and remaining payroll reserve, and advances both counties to the next opening. The next-day deadline matters because the first sweep on the due date can add a fee. A small bill paid at review can remain below the threshold for mandatory approval.
+Decisions arrive at midnight. The controller validates each response and applies legal actions under the correct business identity. It then sends requests, advances one simulated hour for review, verifies invoice identity, price and remaining payroll reserve, and advances both counties to the next opening. The next-day deadline matters because a midnight sweep can add a fee. With records enabled, the owner sees the contracted supplier for wholesale orders. The operator’s spending cap indicates when an owner must make the decision. Owners can check the fee rate, minimum and repeat period on overdue bills. The controller skips a previously denied request if the evidence, quote and ability to pay remain unchanged. A small bill paid at review can remain below the threshold for mandatory approval.
 
 Create a file called `pause` in the receipt directory to stop before the next shift. To resume, remove just that marker and run the same command. The receipt directory is locked during execution and bound to the trial settings. A new controller may adjust cadence or timeout. Existing sent and reply receipts are reused. A lost read can retry once. If a write may have succeeded without a local receipt, reconcile the private service, replay, town batch and actual clock before proceeding. Never submit the batch again by hand. An incomplete batch can require a fresh fork. Keep the server alive across a shift because the private handoff feed is held in memory.
 
@@ -125,3 +125,24 @@ Inspect activity on the next opening before interpreting sales or shortages. Clo
 For the live browser walk set `TOWN_DATA` and `TOWN_URL` to one private server and run `live_walk.py`. After the first shift, `TOWN_HANDOFF=1` or `0` checks the team panel on a three-operator business. The invoice, due-date and restock walks change game state and need separate, disposable forks. Run `node scripts/tico-lab/verify-long.mjs` to inspect long-run functionality alongside the regular performance gates.
 
 At the end, verify every assigned worker is idle with an empty queue, restore any test-only budget overrides, retire the temporary workers and stop the lab servers. Leave unrelated workloads and original checkpoints untouched.
+
+## Compare order buffers without a subscription
+
+The two commands below run four seven-day weeks from the same checkpoint. The first uses zero, one and two days of extra stock. The second uses the event calendar. Both use the same automatic payment caps and disable automatic reorders. They check each purchase against its quote and replay each finished run.
+
+```sh
+node scripts/tico-lab/restock_sweep.mjs "$LAB/start.json" > "$LAB/fixed.json"
+node scripts/tico-lab/restock_sweep.mjs "$LAB/start.json" --calendar > "$LAB/calendar.json"
+python3 - "$LAB" <<'DRILL'
+import json, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+weeks = [item for name in ("fixed", "calendar")
+         for item in json.loads((folder / f"{name}.json").read_text())]
+data = [dict(fork="summer", days=7, outcomes=weeks)]
+(folder / "report/data/sweeps.json").write_text(json.dumps(data))
+DRILL
+python3 scripts/tico-lab/report.py "$LAB/report"
+```
+
+Use a fresh checkpoint at the relevant season. The festival comparison in the December report started on day index 206. Keep the `fork` name descriptive and combine studies in the array to compare them in one dashboard. The optional section appears after the cloud load panel.
