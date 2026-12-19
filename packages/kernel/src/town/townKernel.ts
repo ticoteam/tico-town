@@ -340,6 +340,8 @@ export class JosephTownKernel {
   private kpiHistory: TownKpis[] = [];
   /** End-of-day room counts, derived on replay like KPI history. */
   private readonly nightsByInn = new Map<number, number[]>();
+  private readonly morningByShop = new Map<number, number[]>();
+  private readonly beforeDelivery = new Map<number, number>();
   /** The operating event, independent of any later changes to the invoice.
    * Rebuilt by replay. Settled records expire along with their bills. */
   private readonly expenseRecords = new WeakMap<TownBill, ExpenseRecord>();
@@ -2469,6 +2471,7 @@ export class JosephTownKernel {
     const ctx = this.ctx;
     const s = this.state;
     s.businesses.forEach((b, bi) => {
+      if (b.inventoryMax) this.beforeDelivery.set(bi, b.today.units + b.today.stockoutUnits);
       for (const order of b.orders) {
         if (order.status !== "in_transit" || order.arriveDay > ctx.day) continue;
         if (ctx.freightDelayed) {
@@ -3749,6 +3752,12 @@ export class JosephTownKernel {
         if (nights.length > 7) nights.shift();
         this.nightsByInn.set(bi, nights);
       }
+      if (b.inventoryMax) {
+        const recent = this.morningByShop.get(bi) ?? [];
+        recent.push(this.beforeDelivery.get(bi) ?? 0);
+        if (recent.length > 7) recent.shift();
+        this.morningByShop.set(bi, recent);
+      }
       b.dailyUnits.push(b.today.units);
       if (b.dailyUnits.length > 14) b.dailyUnits.shift();
       b.dailyStockoutUnits.push(b.today.stockoutUnits);
@@ -4868,6 +4877,12 @@ export class JosephTownKernel {
     }));
     // JSON omits undefined properties without changing the serialized order of the remaining keys.
     return cyrb53(JSON.stringify({ ...this.state, businesses, inbox: undefined }));
+  }
+
+  /** Estimated demand before 10am from the same completed days as last7Days. */
+  averageBeforeDelivery(bi: number): number {
+    const values = this.morningByShop.get(bi);
+    return values?.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
   }
 
   /** Occupancy uses physical capacity. Bookings at opening are not final occupancy. */

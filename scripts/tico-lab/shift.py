@@ -117,7 +117,15 @@ def work(i, n, s, goal, days, *, demand=True, pricing=True):
             ),
             standingPolicy=v.get("standingPolicy"),
         )
-        if demand and stock and rate and "stockoutUnits" in history:
+        if demand and stock and v.get("restockPlan"):
+            review["restockPlan"] = v["restockPlan"]
+            review["planningGuide"] = (
+                "The plan estimates a mixed order for daily review after committed trucks, "
+                "using demand before 10am and preserving payroll. This is a suggestion only. "
+                "If practical, order_wholesale today using suggestedUnits. Do not double count "
+                "manual SKU orders and scheduled restocking. Check waste, credit and commitments."
+            )
+        elif demand and stock and rate and "stockoutUnits" in history:
             review["outlook"] = outlook(stock, rate, v.get("incomingTrucks", []), s["day"], days)
         view["stock"] = stock
     if any(r[0] == "general-manager" for r in assigned):
@@ -127,6 +135,13 @@ def work(i, n, s, goal, days, *, demand=True, pricing=True):
         )
         review["policyHelp"] = (
             "A null policy means no standing orders. Reorder ratios are fractions of capacity including in-transit stock. Use a target above the trigger. Zero disables. Check spoilage, lead times and spending limits."
+        )
+    if "bills" in view and v.get("receiptsComplete"):
+        review["dockGuide"] = (
+            "Receipts are complete for the displayed open bills. If an invoiced order ID "
+            "has no receipt, the dock has no record of that delivery. Compare delivered "
+            "units times unit cost to principal to the cent, not to principal plus fees. "
+            "A matching amount does not authenticate a different payee."
         )
     if "knownIssuers" in view:
         review["registerGuide"] = (

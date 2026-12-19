@@ -5,6 +5,7 @@ import { MAX_ASK_AMOUNT } from "../market/finance.js";
 import { TOWN_ESCALATE_AT, TOWN_RULES, type JosephTownKernel } from "./townKernel.js";
 import { availableForLocal, skuDiscount } from "./townCatalog.js";
 import { CUSTOMER_RESOLUTIONS, CUSTOMER_STATUSES, type TownCustomerThread } from "./townInteractions.js";
+import { planRestock } from "./townReplenishment.js";
 import { STAFF_ACTIONS } from "./townHr.js";
 import type { TownAction, TownActionResult, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
 
@@ -1026,6 +1027,8 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     receipts: visibleReceipts(b.receipts, open).map(receiptView),
     openBills: open.map((x) => ownerBillView(k, x)),
     knownIssuers: k.knownIssuers(bi),
+    legacyInvoiceTolerance: k.replayVersion === 2,
+    restockPlan: planRestock(k, bi),
     /** Orders an open bill cites that an earlier bill already paid: a second invoice for them is a duplicate. */
     paidOrderIds: [...new Set(bills.filter((x) => x.status === "paid" && x.refOrderId && openRefs.has(x.refOrderId)).map((x) => x.refOrderId!))],
     receivablesList: k.state.receivables.filter((r) => r.businessId === b.id).map(ownerReceivableView),

@@ -402,7 +402,7 @@ export type InvoiceCheck =
   | { verdict: "receipt_unavailable"; note: string }
   | { verdict: "duplicate"; receipt?: ReceiptLike; note: string }
   | { verdict: "amount_mismatch"; receipt: ReceiptLike; note: string; fairAmount: number }
-  | { verdict: "unfamiliar_sender"; note: string }
+  | { verdict: "unfamiliar_sender"; receipt?: ReceiptLike; note: string }
   | { verdict: "not_applicable"; note: string };
 
 const seqOf = (id: string) => Number(id.slice(id.lastIndexOf("-") + 1));
@@ -426,7 +426,7 @@ export function checkInvoice(
   receipts: readonly ReceiptLike[],
   openBills: readonly InvoiceLike[],
   knownIssuers?: readonly string[],
-  opts: { receiptsComplete?: boolean; paidOrderIds?: readonly string[] } = {},
+  opts: { receiptsComplete?: boolean; paidOrderIds?: readonly string[]; legacyTolerance?: boolean } = {},
 ): InvoiceCheck {
   if (bill.refOrderId) {
     const receipt = receipts.find((r) => r.orderId === bill.refOrderId);
@@ -441,8 +441,12 @@ export function checkInvoice(
     if (receipt.delivered < receipt.ordered && !bill.reconciled) {
       return { verdict: "short", receipt, fairAmount: fair, note: `Only ${receipt.delivered} of ${receipt.ordered} units arrived.` };
     }
-    if (!bill.reconciled && Math.abs(bill.amount - fair) > 0.02 * bill.amount + 1) {
+    const tolerance = opts.legacyTolerance ? 0.02 * bill.amount + 1 : 0;
+    if (!bill.reconciled && Math.abs(bill.amount - fair) > tolerance) {
       return { verdict: "amount_mismatch", receipt, fairAmount: fair, note: `Receipt supports $${fair.toFixed(2)}.` };
+    }
+    if (bill.kind === "wholesale_invoice" && knownIssuers && !knownIssuers.includes(bill.issuer)) {
+      return { verdict: "unfamiliar_sender", receipt, note: "The amount matches a delivery, but the payee is unfamiliar." };
     }
     return { verdict: "matches", receipt, note: `Matches receipt: ${receipt.delivered} units on day ${receipt.day + 1}.` };
   }

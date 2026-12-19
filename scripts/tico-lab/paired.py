@@ -61,6 +61,9 @@ class Trial:
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         if settings["reviewed"] not in ("a", "b", "both", "neither"):
             raise ValueError("Choose review arm")
+        self.restock = settings.get("restock", "neither")
+        if self.restock not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which operators receive replenishment suggestions")
         self.records = settings.get("records", "neither")
         if self.records not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which teams see operating records")
@@ -90,6 +93,9 @@ class Trial:
 
     def town(self, arm, op, **fields):
         target = self.c["towns"][arm]
+        if op == "snapshot":
+            fields["restock"] = self.restock in (arm, "both")
+            fields["fullReceipts"] = True
         if op in ("snapshot", "pending"):
             fields["records"] = self.records in (arm, "both")
         if not re.fullmatch(r"[a-z0-9-]+", target):

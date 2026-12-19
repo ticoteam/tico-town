@@ -92,6 +92,15 @@ describe("owner invoice check (dock receipts side by side)", () => {
   it("matches a genuine invoice", () => {
     expect(checkInvoice(inv("bill-1", "order-10", 500), receipts, []).verdict).toBe("matches");
   });
+  it("checks exact cents and payee even with a real receipt", () => {
+    const charge = inv("bill-7", "order-10", 500.01);
+    expect(checkInvoice(charge, receipts, []).verdict).toBe("amount_mismatch");
+    expect(checkInvoice(charge, receipts, [], undefined, { legacyTolerance: true }).verdict).toBe("matches");
+    const shifted = { ...charge, amount: 500, kind: "wholesale_invoice", issuer: "Changed settlement" };
+    expect(checkInvoice(shifted, receipts, [], ["Known payee"])).toMatchObject({
+      verdict: "unfamiliar_sender", receipt: { orderId: "order-10" },
+    });
+  });
   it("flags a short shipment billed in full", () => {
     const c = checkInvoice(inv("bill-2", "order-11", 500), receipts, []);
     expect(c.verdict).toBe("short");

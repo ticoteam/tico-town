@@ -508,7 +508,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     const stale = !!a.billId && (!bill || bill.totalDue !== a.amount || !a.minutesLeft);
     const check = bill && checkInvoice(bill, receiptsFor(p), p.openBills,
       p.knownIssuers,
-      { receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
+      { legacyTolerance: p.legacyInvoiceTolerance, receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
     const submit = (decision: TownOwnerDecision) => {
       const buttons = card.querySelectorAll<HTMLButtonElement>("button:enabled");
       buttons.forEach(button => button.disabled = true);
@@ -661,7 +661,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     fill(
       billsEl,
       ...rows.map((b) => {
-        const check = checkInvoice(b, receipts, p.openBills, known, { receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
+        const check = checkInvoice(b, receipts, p.openBills, known, { legacyTolerance: p.legacyInvoiceTolerance, receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
         const due = dueText(b.dueDay);
         const bad = invoiceLooksBad(check);
         const closed = p.status === "closed";
@@ -736,6 +736,33 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     );
   }
 
+  function restockPreview(p: OwnerPortal): HTMLElement | null {
+    const plan = p.restockPlan;
+    if (!plan || !p.stock) return null;
+    const limit = plan.constraint === "demand" ? "" : ` · Limited by ${plan.constraint}`;
+    return h("div", { class: "bz-quote bz-restock-preview" },
+      h("strong", { text: `Restock estimate · day ${plan.arrivalDay + 1} at 10 am` }),
+      h("small", { text: `${plan.sampleDays}d average · ${count(plan.dailyUnits)} units per day · ${count(plan.beforeTen)} before the truck` }),
+      h("small", { text: `${count(plan.scheduledUnits)} already ordered · ${count(plan.projectedAtArrival)} expected on hand at delivery` }),
+      plan.atRiskBeforeArrival > 0 && h("strong", { class: "warn", text: `${Math.ceil(plan.atRiskBeforeArrival)} units at risk before delivery` }),
+      plan.event && h("strong", { text: `Event demand · ${plan.event}` }),
+      h("span", { text: `${plan.suggestedUnits} units · ${money(plan.cost, true)}${limit}` }),
+      h("small", { class: "muted", text: `Includes ${plan.bufferDays}d buffer. Assumes on-time deliveries and keeps payroll in reserve. Check existing reorder rules.` }),
+      plan.suggestedUnits > 0 && h("button", {
+        type: "button", class: "bz-use-order", disabled: !canAct() || p.status !== "active",
+        text: "Fill order quantity",
+        onclick: () => {
+          orderUnits.value = String(plan.suggestedUnits);
+          orderUnits.dispatchEvent(new Event("input", { bubbles: true }));
+          orderUnits.focus();
+          orderUnits.select();
+          opsResult.textContent = "Quantity filled. Review it and choose Restock to order.";
+          opsResult.className = "bz-result";
+        },
+      }),
+    );
+  }
+
   function renderOps(p: OwnerPortal): void {
     const can = canAct();
     const notClosed = p.status !== "closed";
@@ -754,12 +781,13 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     equipEl.className = p.equipment.state === "broken" ? "bad small" : "muted small";
     orderBtn.disabled = !can || !p.stock || !active;
     orderBtn.title = active ? "" : "Suspended businesses can't order";
-    if (changed("opsinfo", [p.stock, p.rooms, p.incomingTrucks, p.today, p.last7Days])) {
+    if (changed("opsinfo", [p.stock, p.rooms, p.incomingTrucks, p.today, p.last7Days, p.restockPlan, can, active])) {
       fill(
         opsInfo,
         p.stock
           ? h("div", { class: "bz-kv" }, h("span", { text: "Stock" }), h("strong", { text: `${count(p.stock.units)} / ${count(p.stock.max)} units` }), h("small", { class: "muted", text: `${money(p.stock.unitCost, true)}/unit from ${p.stock.wholesaler} · ${p.stock.leadDays}d lead` }))
           : h("div", { class: "bz-kv" }, h("span", { text: "Stock" }), h("strong", { text: "No stock (service business)" })),
+        restockPreview(p),
         p.rooms ? h("div", { class: "bz-kv" }, h("span", { text: "Rooms tonight" }),
           h("strong", { text: `${p.rooms.bookedTonight} / ${p.rooms.total} booked` }),
           p.rooms.recent && h("small", { class: "muted bz-occupancy", text: [
@@ -959,6 +987,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     for (const control of [priceEl, creditAmt, drawBtn, repayBtn, orderUnits, orderBtn, tempCount, tempDays, hireBtn, repairBtn]) {
       control.disabled = true;
     }
+    orderUnits.value = orderUnits.defaultValue;
+    orderUnits.removeAttribute("aria-invalid");
     priceEl.value = priceEl.defaultValue;
     priceVal.textContent = `${Number(priceEl.value).toFixed(2)}×`;
     clearMap();

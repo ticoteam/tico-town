@@ -164,8 +164,15 @@ def run(data):
             p = portal(b)
             records = data.get("records") is True
             v["bills"] = evidence(v["bills"], records)
+            if data.get("fullReceipts") is True:
+                # The compact MCP overview may trim referenced dock rows for its byte budget.
+                refs = {x["refOrderId"] for x in v["bills"] if x.get("refOrderId")}
+                v["receipts"] = [x for x in p["receipts"] if x["orderId"] in refs]
+                v["receiptsComplete"] = "receiptsTotal" in p
             if records:
                 v["knownIssuers"] = p["knownIssuers"]
+            if data.get("restock") is True:
+                v["restockPlan"] = p["restockPlan"]
             if p.get("rooms"):
                 v.update(rooms=p["rooms"], priceIndex=p.get("priceIndex"), priceLimits={
                     key: p["rules"][key] for key in ("minPriceIndex", "maxPriceIndex")

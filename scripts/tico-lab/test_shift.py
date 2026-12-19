@@ -94,3 +94,14 @@ class ShiftTest(unittest.TestCase):
         ])
         with self.assertRaises(ValueError):
             decision(fixed, json.dumps(result), 20)
+
+    def test_demand_alone_never_implies_a_suggested_purchase(self):
+        v = self.state["businesses"]["a"]
+        v.update(receiptsComplete=True, knownIssuers=["Payroll"])
+        baseline = work(1, 2, self.state, "Audit", 1)["text"]
+        self.assertIn("dockGuide", baseline)
+        self.assertIn("registerGuide", baseline)
+        self.assertNotIn("suggestedUnits", baseline)
+        v["restockPlan"] = dict(suggestedUnits=25)
+        self.assertIn('"suggestedUnits":25', work(1, 2, self.state, "Audit", 1)["text"])
+        self.assertNotIn("suggestedUnits", work(1, 2, self.state, "Audit", 1, demand=False)["text"])
