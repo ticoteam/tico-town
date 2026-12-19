@@ -174,7 +174,7 @@ describe("live AI organization panels", () => {
     $("god-connect").click();
     await until(() => $("god-org-activity").textContent?.includes("Reviewed invoice records") === true);
     const owner = await connectOwner(mountBusiness());
-    expect($("god-org-heading").textContent).toBe("AI Org Feed");
+    expect($("god-org-heading").textContent).toBe("Agent activity");
     expect($("bz-ai-heading").textContent).toBe("Your AI Team");
     expect($("bz-ai-team").textContent).toContain(previously);
     expect($("god-org-activity").textContent).not.toContain(previously);

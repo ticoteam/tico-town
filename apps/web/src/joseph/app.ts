@@ -32,6 +32,11 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
   const requestedTown = q.get("town");
   const packId = requestedTown && isTownPackId(requestedTown) ? requestedTown : "joseph-or";
   const local = new LocalTown(packId);
+  const townName = local.pack.meta.name;
+  document.title = `Tico Town · ${townName}`;
+  document.getElementById("tab-god")!.textContent = `${townName.replace(", Oregon", ", OR")} — God View`;
+  document.getElementById("god-map")!.setAttribute("aria-label", `Map of ${townName}. Select a resident or a business to inspect it.`);
+  document.querySelector("#god-loading strong")!.textContent = townName;
   const geo = buildTownGeo(local.pack);
   const addressOf = new Map(local.pack.buildings.map((b) => [b.id, b.address]));
 
@@ -51,7 +56,10 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
   const god = initGodView(local, geo, {
     placeName,
     openMyBusiness: (id) => {
-      biz.open(id);
+      const origin = god.liveBase();
+      if (origin) {
+        biz.openLive(origin, id);
+      } else biz.open(id);
       openCb();
     },
   });
@@ -59,13 +67,15 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
 
   if (sameOrigin && url.hash === "#business") biz.openLive(sameOrigin);
 
-  const start = startFromQuery(q);
-  void local.goTo(start.date, start.minute, `Simulating Joseph from Jan 1, 2023 to ${start.date}…`).then(() => {
+  // A live visit needs only a fallback frame. Replaying hundreds of local days
+  // while connecting blocks input and can overwrite a freshly selected business.
+  const start = sameOrigin && !q.has("start") ? { date: local.pack.meta.startDate, minute: 0 } : startFromQuery(q);
+  void local.goTo(start.date, start.minute, `Simulating ${townName} from ${local.pack.meta.startDate} to ${start.date}…`).then(() => {
     if (local.kernel.business(seatId)) local.takeSeat(seatId);
     local.publish();
-    if (q.get("paused") !== "1" && !god.liveBase() && !god.isConnecting() && !biz.isLive()) local.play();
+    if (!sameOrigin && q.get("paused") !== "1" && !god.liveBase() && !god.isConnecting() && !biz.isLive()) local.play();
     // The owner may already be in Live Token mode; booting mustn't switch them back to local.
-    if (!biz.isLive()) biz.open(local.seat?.businessId ?? seatId);
+    if (!biz.isLive() && !sameOrigin) biz.open(local.seat?.businessId ?? seatId);
     if (current === "god") god.show();
   });
 
@@ -81,6 +91,8 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
         }
       } else if (mode === "business") {
         god.hide();
+        const origin = god.liveBase();
+        if (origin && !biz.isLive()) biz.openLive(origin);
         biz.show();
       } else {
         god.hide();

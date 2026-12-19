@@ -18,6 +18,7 @@ const KNOWN_MODELS = new Set<string>([
   "nvidia/nemotron-3.5-lightning",
   "anthropic/claude-haiku-5.5",
   "openai/gpt-6-luna",
+  "gpt-6.2-sol",
 ]);
 
 const DECISIONS: ReadonlyMap<string, string> = new Map([

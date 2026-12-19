@@ -1,3 +1,4 @@
+import { renderReview } from "./shiftReview.js";
 import type { TownAction, TownActionResult, TownMonthPnl, TownOwnerDecision } from "@tico-town/kernel";
 import { citizenCard } from "./cards.js";
 import { byId, clock12, count, fill, h, longDate, money, titleCase } from "./dom.js";
@@ -16,7 +17,7 @@ export interface MyBusinessHandle {
   open(businessId: string): void;
   /** True in Live Token mode (bound to the one business its owner token is for). */
   isLive(): boolean;
-  openLive(origin: string): void;
+  openLive(origin: string, requestedId?: string): void;
 }
 
 type Mode = "local" | "live";
@@ -833,6 +834,11 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     fill(drawer, citizenCard(profile, extras, { placeName: hooks.placeName, onBusiness: (bid) => openFromView(bid) }, () => (drawer.hidden = true)));
   }
 
+  const brief = byId("bz-brief");
+  const briefItems = byId("bz-brief-items");
+  const horizon = byId<HTMLSelectElement>("bz-horizon");
+  horizon.addEventListener("change", render);
+
   function render(): void {
     if (!visible) return;
     const p = portal();
@@ -847,6 +853,12 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     const f = frame();
     const fb = f?.businesses.find((b) => b.id === p.id);
     renderHeader(p, fb);
+    brief.hidden = false;
+    const briefSig = JSON.stringify([horizon.value, p.day, p.stock, p.standingPolicy, p.last7Days, p.incomingTrucks, p.openBills, p.pendingAsks, p.customerThreads]);
+    if (briefSig !== sigs.brief) {
+      sigs.brief = briefSig;
+      renderReview(briefItems, p, Number(horizon.value));
+    }
     aiPanel.hidden = mode !== "live";
     const activity = readOrgActivity(p.orgActivity, 30).filter((entry) => entry.businessId === p.id);
     const aiSig = JSON.stringify(activity);
@@ -875,6 +887,8 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   }
 
   function clearPanels(): void {
+    brief.hidden = true;
+    fill(briefItems);
     aiPanel.hidden = true;
     fill(aiTeam);
     nameEl.textContent = "";
@@ -1125,9 +1139,14 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       overlay?.pause();
     },
     open,
-    openLive(origin) {
-      serverEl.value = origin;
-      setMode("live");
+    openLive(origin, requestedId) {
+      if (mode !== "live") {
+        serverEl.value = OwnerTokenBinding.serverOnOpen(serverEl.value, origin, tokenEl.value);
+        setMode("live");
+      }
+      if (requestedId && liveCreds && requestedId !== businessId) {
+        setStatus("Your live owner session is for a different business. Disconnect to switch.", "warn");
+      }
     },
     isLive: () => mode === "live",
     surface: () => surface,

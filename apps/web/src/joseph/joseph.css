@@ -113,6 +113,12 @@ button:focus-visible {
 .jv-sw.truck { border-radius: 2px; width: 13px; height: 7px; }
 .jv-sw.block { border-radius: 2px; width: 11px; height: 11px; }
 
+/* A live spectator cannot operate the clock. Keep the connection controls available. */
+.jv-timeline.watching .jv-tl-row:first-child,
+.jv-timeline.watching :is(.jv-scrub-label, #god-scrub, .jv-scrub-val, .jv-sep) { display: none; }
+.jv-inspect-agent { padding: 3px 0; border: 0; background: none; text-align: left; font-weight: 700; color: var(--text); }
+.jv-inspect-agent:hover, .jv-inspect-agent:focus-visible { color: #67e8f9; text-decoration: underline; }
+
 /* Timeline */
 .jv-timeline {
   position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 6;
@@ -489,3 +495,16 @@ button.deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); }
   .bz-ar-row > button, .bz-ar-row > span:last-child { grid-column: 1 / -1; justify-self: start; }
   .bz-people-grid { grid-template-columns: 1fr; }
 }
+
+/* Private shift review */
+.bz-brief { margin-top: 14px; }
+@media (min-width: 1000px) {
+  .bz-ai-team:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.bz-brief .bz-card-head { flex-wrap: wrap; gap: 8px; }
+.bz-brief label { font-size: 12px; color: var(--muted); }
+#bz-brief-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; margin-bottom: 10px; }
+.bz-brief-item { display: grid; align-content: start; gap: 4px; padding: 12px; text-align: left; background: var(--panel-2); white-space: normal; }
+.bz-brief-item strong { font: 700 18px var(--mono); }
+.bz-brief-item span, .bz-brief-item small { color: var(--muted); font-size: 12px; }
+.bz-brief-item:hover, .bz-brief-item:focus-visible { border-color: #67e8f9; }
