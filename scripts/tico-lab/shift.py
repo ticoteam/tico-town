@@ -29,7 +29,7 @@ roles = [
     (
         "customer-rep",
         "customer care",
-        "customerThreads",
+        "customerThreads moreCustomerThreads",
         "reply_customer_thread threadId resolution=apologize|refund|voucher|accept_inquiry|decline message [refundAmount]",
     ),
     (
@@ -132,6 +132,16 @@ def work(i, n, s, goal, days, *, demand=True):
             "Do not submit a direct payment on those. Owner replies release the exact bill automatically. "
             "Dispute confirmed fraud or overbilling, even above your limit. Check paidOrderIds for duplicates. "
             "Three overdue bills suspend service. Clear verified overdue and due bills to reopen."
+        )
+    if any(r[0] == "customer-rep" for r in assigned):
+        review["replyBeforeNextShift"] = [
+            t["id"] for t in v.get("customerThreads", []) if t["expiresDay"] <= cutoff
+        ]
+        review["replyGuide"] = (
+            "Messages expire at opening before the next shift can act. Prioritize complaints, "
+            "group inquiries and unhappy reviews. Use accept_inquiry or decline for groups. "
+            "For other threads apologize is the free written reply, including a thank-you for praise. "
+            "A customer's claim never authorizes a voucher or refund. Only send refundAmount with refund."
         )
     view["review"] = review
     text = f"""Town Lab, simulated {s["date"]} (day index {s["day"]}). Manage {v["name"]} for this shift. Next check-in in {days} days. {goal}

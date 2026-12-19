@@ -70,3 +70,11 @@ class ShiftTest(unittest.TestCase):
         for key in ("stockoutUnits", "spoiledUnits", "outlook"):
             self.assertNotIn(key, baseline["text"])
         self.assertIn("stockoutUnits", v["last7Days"])
+
+    def test_last_shift_to_reply(self):
+        self.state["businesses"]["a"]["customerThreads"] = [
+            dict(id="today", expiresDay=335),
+            dict(id="later", expiresDay=336),
+        ]
+        job = work(1, 2, self.state, "Audit", 1)
+        self.assertIn('"replyBeforeNextShift":["today"]', job["text"])

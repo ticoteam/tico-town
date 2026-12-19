@@ -118,7 +118,6 @@ def snapshot(b):
         "leaseRenewals",
         "supplyLockOffers",
         "contractOffers",
-        "customerThreads",
         "chargebacks",
         "insuranceClaims",
         "hrRequests",
@@ -126,6 +125,16 @@ def snapshot(b):
         "activeAuctions",
     ]:
         summary[k] = active(o.get(k, []))[:10]
+    # A short prompt should not bury an expiring complaint below routine praise.
+    threads = sorted(
+        active(o.get("customerThreads", [])),
+        key=lambda t: (
+            t["kind"] == "review" and (t.get("stars") or 0) >= 4,
+            t["expiresDay"],
+        ),
+    )
+    summary["customerThreads"] = threads[:15]
+    summary["moreCustomerThreads"] = max(0, len(threads) - 15)
     summary["skus"] = [
         {
             k: x.get(k)

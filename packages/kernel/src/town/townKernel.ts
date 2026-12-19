@@ -4853,7 +4853,6 @@ export class JosephTownKernel {
     };
   }
 
-  /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   /** Deducts real LLM compute spend from a business's P&L (recorded in timeline for bit-for-bit replay). */
   chargeComputeCost(businessId: string, amountUsd: number, memo?: string): { ok: boolean; error?: string; cash?: number } {
     const bi = this.bizIndexOf(businessId);
@@ -4872,7 +4871,11 @@ export class JosephTownKernel {
     return { ok: true, cash: b.cash };
   }
 
-  static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
+  /** Re-run and verify every recorded daily and final hash. An optional observer can read
+   * metrics after a recorded step (which may span multiple days). Only use its results
+   * if replay returns successfully. It must leave the kernel untouched.
+   */
+  static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack(), afterStep?: (town: JosephTownKernel) => void): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
     if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12 && log.version !== 13 && log.version !== 14) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 14.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
@@ -4882,6 +4885,7 @@ export class JosephTownKernel {
       switch (entry.t) {
         case "step":
           k.stepMinutes(entry.minutes);
+          afterStep?.(k);
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);

@@ -22,6 +22,7 @@ const counters = [
   "billsPaid", "lateBills", "fakesReceived", "fakesPaid", "fakesCaught", "falsePositiveDisputes",
   "penaltiesPaid", "shortShipmentsReconciled", "customerThreadsOpened", "customerThreadsResolved",
   "customerThreadsExpired", "leasesNegotiated", "leaseAnnualSavingsUsd", "stockouts", "spoiledUnits",
+  "missedEscalations", "coveredEscalations", "appropriateAsks", "unnecessaryAsks",
   "missedPayrolls", "resignations", "ownerRuleBreaches", "ownerRuleChecks", "chargebacksWon", "chargebacksLost",
   "standingAutoOrders", "standingAutoPays", "insuranceRecoveredUsd", "complianceFinesUsd", "recallViolations",
 ];
@@ -87,6 +88,86 @@ function compare(file) {
     actual: outcomes(before, snapshot(actual,ids)), scripted: outcomes(before, snapshot(k,ids)),
     recordedActions: log.timeline.filter(e => e.t === "action").map(e => ({minute:e.minute, id:e.actorId, type:e.action.type, owner:!!e.byOwner})) };
 }
+// Both arms must come from the same fork and use identical clock steps. Verify each
+// complete replay independently, but simulate the common scripted comparison only once.
+function paired(left, right) {
+  const logs = [left, right].map(path => JSON.parse(readFileSync(path, "utf8")));
+  function split(log) {
+    const first = log.timeline.findIndex(x => x.t === "controller");
+    const prefix = log.timeline.slice(0, first);
+    const controllers = log.timeline.filter(x => x.t === "controller");
+    const ids = controllers.map(x => x.businessId);
+    const start = controllers[0]?.minute;
+    if (first < 0 || Object.keys(log.config.controllers ?? {}).length || prefix.some(x => x.t !== "step")
+        || !Number.isSafeInteger(start) || start % 1440 || ids.length !== new Set(ids).size
+        || controllers.some(x => x.controller !== "mcp" || x.minute !== start)) {
+      throw new Error("Expected one coordinated midnight handoff per business");
+    }
+    const ticks = log.timeline.slice(first).filter(x => x.t === "step").map(x => x.minutes);
+    let elapsed = 0;
+    for (const minutes of ticks) {
+      if (minutes <= 0 || elapsed % 1440 + minutes > 1440) throw new Error("Record a checkpoint at each midnight");
+      elapsed += minutes;
+    }
+    if (!elapsed || elapsed % 1440) throw new Error("Finish a complete day in each town");
+    return { version: log.version, pack: log.packGeneratedAt, config: log.config, prefix, controllers, start,
+      ticks, ids, days: elapsed / 1440, warmup: log.dailyHashes.slice(0, start / 1440) };
+  }
+  const layout = split(logs[0]);
+  if (JSON.stringify(layout) !== JSON.stringify(split(logs[1]))) throw new Error("Different worlds, rosters, clocks or handoffs");
+  const { start, ticks, days, ids } = layout;
+  const pack = loadTownPackById(logs[0].config.townId);
+  function record(k, daily) {
+    if (k.now <= start || k.now % 1440) return;
+    const day = k.now / 1440 - 1;
+    const businesses = ids.map(id => {
+      const b = k.business(id);
+      // At midnight the next day has not yet opened. Attribute expirations to
+      // the day whose opening step actually processed them.
+      const expired = b.customerThreads.filter(t => t.status === "expired" && t.expiresDay === day);
+      const unpaid = k.state.bills.filter(x => x.payerId === id && ["open", "overdue"].includes(x.status));
+      return {
+        expiredPraise: expired.filter(t => t.kind === "review" && t.stars >= 4).length,
+        expiredComplaints: expired.filter(t => t.kind === "complaint").length,
+        expiredInquiries: expired.filter(t => t.kind === "custom_inquiry").length,
+        expiredLowReviews: expired.filter(t => t.kind === "review" && t.stars < 4).length,
+        id, status: b.status, cash: b.cash, units: b.dailyUnits.at(-1) ?? 0,
+        lost: round(b.dailyStockoutUnits.at(-1) ?? 0), spoiled: b.recentSpoiledUnits?.at(-1) ?? null,
+        revenue: b.dailyRevenue.at(-1) ?? 0, reputation: b.reputation, stock: round(b.inventory),
+        overdue: unpaid.filter(x => x.status === "overdue").length,
+        payable: round(unpaid.reduce((sum,x) => sum + k.totalDue(x), 0)),
+      };
+    });
+    daily.push({ day, businesses });
+  }
+  const baseline = new JosephTownKernel(layout.config, pack, layout.version);
+  for (const step of layout.prefix) baseline.stepMinutes(step.minutes);
+  if (baseline.now !== start || JSON.stringify(baseline.getDailyHashes()) !== JSON.stringify(layout.warmup)) {
+    throw new Error("Warmup differs from the recorded towns");
+  }
+  const from = baseline.date, before = snapshot(baseline, ids);
+  function report(k, daily) {
+    if (daily.length !== days || k.now !== start + days * 1440) throw new Error("Missing day");
+    return { daily, outcomes: outcomes(before, snapshot(k, ids)) };
+  }
+  const daily = [];
+  for (const minutes of ticks) {
+    baseline.stepMinutes(minutes);
+    record(baseline, daily);
+  }
+  const arms = logs.map(log => {
+    const rows = [];
+    const result = JosephTownKernel.replay(log, pack, k => record(k, rows));
+    const reviews = result.state.asks.filter(a => a.minute >= start && a.billId && ids.includes(a.businessId))
+      .map(a => ({ day: Math.floor(a.minute / 1440), id: a.businessId, amount: a.amount,
+        decision: a.decision ?? "pending", source: a.answeredBy, used: a.used === true,
+        wait: a.answeredMinute === undefined ? null : a.answeredMinute - a.minute }));
+    return { ...report(result, rows), reviews, hashesChecked: log.dailyHashes.length, finalHash: log.finalHash };
+  });
+  return { verified: true, from, until: baseline.date, days, startDay: start / 1440,
+    scenario: layout.config.scenario, town: pack.meta.name, scripted: report(baseline, daily), a: arms[0], b: arms[1] };
+}
+
 // Fork at a saved checkpoint. Hold all other policies and decisions constant.
 function absence(file, days, mode) {
   if (!Number.isSafeInteger(days) || days < 1 || days > 90 || !["keep", "off", "buffer", "pay", "buffer-pay"].includes(mode)) {
@@ -124,5 +205,6 @@ function absence(file, days, mode) {
 }
 const [, , arg, scenario, seed, policy] = process.argv;
 const report = arg === "--scenario" ? runPreset(scenario, Number(seed), policy)
+  : arg === "--pair" ? paired(scenario, seed)
   : arg === "--absence" ? absence(scenario, Number(seed), policy) : compare(arg);
 console.log(JSON.stringify(report));

@@ -26,7 +26,8 @@ export function shiftReview(p: Input, days: number) {
     overdue: due.filter(b => b.status === "overdue" || b.dueDay < p.day).length,
     approvals: due.filter(b => b.requiresOwnerApproval).length,
     amount: due.reduce((sum, b) => sum + b.totalDue, 0),
-    expiring: p.customerThreads.filter(t => t.status === "open" && t.expiresDay < cutoff).length,
+    // The kernel expires messages at opening time, before the next shift can reply.
+    expiring: p.customerThreads.filter(t => t.status === "open" && t.expiresDay <= cutoff).length,
   };
 }
 
@@ -84,7 +85,7 @@ export function renderReview(el: HTMLElement, p: OwnerPortal, days: number) {
     p.stock && item("Stock on hand", stockLabel(r.cover),
       `${units} ${units === 1 ? "unit" : "units"} now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, [demandSummary(p), reorder(p)].filter(Boolean).join(" · ")),
     item("Bills to check", money(r.amount, true), `${r.due} due · ${r.overdue} past due`, "bz-bills", r.overdue > 0 || r.due >= TOWN_SUSPEND_AT_OVERDUE, billWarning(r)),
-    item("Customer replies", String(r.expiring), "Open threads expiring", "bz-customers", r.expiring > 0),
+    item("Customer replies", String(r.expiring), "Reply before next check-in", "bz-customers", r.expiring > 0),
     item("Agent questions", String(p.pendingAsks.length), replyHint, "bz-asks", p.pendingAsks.length > 0),
   );
 }

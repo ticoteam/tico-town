@@ -10,6 +10,7 @@ const input = {
 it("keeps inbound stock separate and counts each deadline once through the selected window", () => {
   expect(shiftReview(input, 3)).toEqual({ cover: 2, inbound: 65, due: 2, overdue: 1, approvals: 0, amount: 11.25, expiring: 1 });
   expect(shiftReview(input, 1)).toMatchObject({ inbound: 0, expiring: 0 });
+  expect(shiftReview(input, 2)).toMatchObject({ inbound: 0, expiring: 1 });
   expect(shiftReview(input, 7)).toMatchObject({ inbound: 125, amount: 56.25 });
 });
 it("uses completed days during startup and leaves unknown coverage blank", () => {
