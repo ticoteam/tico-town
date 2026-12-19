@@ -5,7 +5,7 @@ import type { OwnerPortal } from "./townSource.js";
 type Input = {
   day: number;
   stock: { units: number } | null;
-  last7Days: { units: number };
+  last7Days: { units: number; stockoutUnits?: number; spoiledUnits?: number };
   incomingTrucks: readonly { units: number; arriveDay: number }[];
   openBills: readonly { totalDue: number; dueDay: number; status?: string; requiresOwnerApproval?: boolean }[];
   customerThreads: readonly { status: string; expiresDay: number }[];
@@ -15,7 +15,7 @@ type Input = {
 export function shiftReview(p: Input, days: number) {
   const cutoff = p.day + days;
   const history = Math.min(7, p.day);
-  const volume = p.last7Days.units;
+  const volume = p.last7Days.units + (p.last7Days.stockoutUnits ?? 0);
   const use = history > 0 && volume > 0 ? volume / history : null;
   const due = p.openBills.filter(b => b.status === "overdue" || b.dueDay < cutoff);
   const inbound = p.incomingTrucks.filter(t => t.arriveDay < cutoff);
@@ -46,6 +46,16 @@ export function stockLabel(cover: number | null) {
   return `${label} ${label === "1.0" ? "day" : "days"}`;
 }
 
+function demandSummary(p: OwnerPortal): string {
+  const { stockoutUnits, spoiledUnits } = p.last7Days;
+  if (stockoutUnits === undefined) return "";
+  const days = Math.min(p.day, 7);
+  if (!days) return "";
+  const missed = Math.ceil(stockoutUnits);
+  const spoiled = spoiledUnits === undefined ? "" : ` · ${Math.round(spoiledUnits)} spoiled`;
+  return `${days}d · ${missed} units unfilled${spoiled}`;
+}
+
 function reorder(p: OwnerPortal): string {
   const policy = p.standingPolicy;
   if (policy === undefined) return "";
@@ -72,7 +82,7 @@ export function renderReview(el: HTMLElement, p: OwnerPortal, days: number) {
   const replyHint = deadlines.length ? `Next deadline in ${Math.min(...deadlines)} sim min` : "Awaiting your reply";
   fill(el,
     p.stock && item("Stock on hand", stockLabel(r.cover),
-      `${units} ${units === 1 ? "unit" : "units"} now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, reorder(p)),
+      `${units} ${units === 1 ? "unit" : "units"} now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, [demandSummary(p), reorder(p)].filter(Boolean).join(" · ")),
     item("Bills to check", money(r.amount, true), `${r.due} due · ${r.overdue} past due`, "bz-bills", r.overdue > 0 || r.due >= TOWN_SUSPEND_AT_OVERDUE, billWarning(r)),
     item("Customer replies", String(r.expiring), "Open threads expiring", "bz-customers", r.expiring > 0),
     item("Agent questions", String(p.pendingAsks.length), replyHint, "bz-asks", p.pendingAsks.length > 0),

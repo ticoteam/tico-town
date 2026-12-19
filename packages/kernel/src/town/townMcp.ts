@@ -609,7 +609,14 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
       apr: round(k.dayContext().cpi.primeRate + 0.03),
     },
     today: { visits: b.today.visits, sales: b.today.sales, revenue: b.today.revenue, stockouts: b.today.stockouts, turnaways: b.today.turnaways },
-    last7Days: { revenue: round(b.dailyRevenue.slice(-7).reduce((s, v) => s + v, 0)), units: round(b.dailyUnits.slice(-7).reduce((s, v) => s + v, 0)) },
+    // Sales alone understate demand after an empty-shelf day. Only include completed
+    // days, and count an unfilled order once even if several products were tried.
+    last7Days: {
+      revenue: round(b.dailyRevenue.slice(-7).reduce((s, v) => s + v, 0)),
+      units: round(b.dailyUnits.slice(-7).reduce((s, v) => s + v, 0)),
+      stockoutUnits: round(b.dailyStockoutUnits.slice(-7).reduce((s, v) => s + v, 0)),
+      ...(b.recentSpoiledUnits ? { spoiledUnits: round(b.recentSpoiledUnits.slice(-7).reduce((s, v) => s + v, 0)) } : {}),
+    },
     pnl: { thisMonth: b.month, recentMonths: pnl },
     bills: {
       unpaid: unpaid.length,

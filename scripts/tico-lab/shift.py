@@ -47,7 +47,35 @@ roles = [
 ]
 
 
-def work(i, n, s, goal, days):
+def outlook(stock, rate, trucks, day, days):
+    """Estimate unmet units before a new order, then through the next delivery.
+
+    Stock runs out at zero. A later truck cannot fill a sale lost the day before.
+    This is a planning estimate without spoilage, substitution or weather forecasts.
+    """
+    lead = max(0, int(stock.get("leadDays", 0)))
+    on_hand = stock["units"]
+    missed = [0.0, 0.0]
+    for offset in range(lead + days):
+        on_hand += sum(t["units"] for t in trucks if t["arriveDay"] == day + offset)
+        on_hand -= rate
+        if on_hand < 0:
+            missed[int(offset >= lead)] -= on_hand
+            on_hand = 0
+    return dict(
+        estimatedDailyDemand=round(rate, 2),
+        unitsAtRiskBeforeDelivery=round(missed[0], 2),
+        unitsAtRiskAfterDelivery=round(missed[1], 2),
+        interpretation=(
+            "Cover counts sales plus units lost to stockouts. Risk assumes no new orders, "
+            "scheduled trucks on time, no additional waste. Before is until a new order could "
+            "arrive. After is the next review interval starting at arrival. Consider spoilage, "
+            "shelf life, substitutions, closures and existing automatic orders."
+        ),
+    )
+
+
+def work(i, n, s, goal, days, *, demand=True):
     if (
         n not in (2, 6, 12)
         or not 1 <= i <= n
@@ -67,11 +95,16 @@ def work(i, n, s, goal, days):
         + (" ".join(r[2] for r in assigned)).split()
     )
     view = {k: v[k] for k in keys if v.get(k) is not None}
+    history = v.get("last7Days") or {}
+    if not demand and history:
+        view["last7Days"] = {k: x for k, x in history.items() if k in ("units", "revenue")}
     cutoff = s["day"] + days
     review = {"nextCheckInDay": cutoff, "days": days}
     if any(r[0] in ("general-manager", "ops-lead") for r in assigned):
         stock = v.get("stock")
-        units = (v.get("last7Days") or {}).get("units", 0)
+        units = history.get("units", 0)
+        if demand:
+            units += history.get("stockoutUnits", 0)
         rate = units / min(7, s["day"]) if units and s["day"] else None
         review.update(
             onHandDays=round(stock["units"] / rate, 2) if stock and rate else None,
@@ -82,6 +115,8 @@ def work(i, n, s, goal, days):
             ),
             standingPolicy=v.get("standingPolicy"),
         )
+        if demand and stock and rate and "stockoutUnits" in history:
+            review["outlook"] = outlook(stock, rate, v.get("incomingTrucks", []), s["day"], days)
         view["stock"] = stock
     if any(r[0] == "general-manager" for r in assigned):
         review.update(

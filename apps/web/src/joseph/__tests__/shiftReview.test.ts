@@ -40,3 +40,10 @@ it("warns before a scheduled review crosses the suspension threshold", () => {
   expect(billWarning({ ...review, overdue: 3 })).toBe("Suspension threshold reached · 1 needs owner approval");
   expect(billWarning(shiftReview(input, 1))).toBe("");
 });
+
+it("estimates demand even after a week with no sales and keeps waste separate", () => {
+  const last7Days = { units: 0, stockoutUnits: 140, spoiledUnits: 40 };
+  expect(shiftReview({ ...input, last7Days }, 7).cover).toEqual(1);
+  expect(shiftReview({ ...input, last7Days, stock: { units: 0 } }, 7).cover).toEqual(0);
+  expect(shiftReview({ ...input, last7Days: { units: 35, stockoutUnits: 35 } }, 7).cover).toEqual(2);
+});

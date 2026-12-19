@@ -61,6 +61,9 @@ class Trial:
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         if settings["reviewed"] not in ("a", "b", "both", "neither"):
             raise ValueError("Choose review arm")
+        self.demand = settings.get("demand", "both")
+        if self.demand not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which operators see demand data")
         self.seats = settings["roster"]
         ids = [i for roster in self.seats.values() for i in roster]
         if len(ids) != len(set(ids)) or any(
@@ -280,7 +283,10 @@ class Trial:
             )
             seats = self.seats[a]
             for index, i in enumerate(seats, 1):
-                jobs[i] = work(index, len(seats), states[a], self.c["goal"], 1)
+                jobs[i] = work(
+                    index, len(seats), states[a], self.c["goal"], 1,
+                    demand=self.demand in (a, "both"),
+                )
         operators = self.messages(d / "operators", jobs)
         stats = {}
         for a in ("a", "b"):

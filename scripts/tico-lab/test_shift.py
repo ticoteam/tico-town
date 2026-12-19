@@ -55,3 +55,18 @@ class ShiftTest(unittest.TestCase):
         for i, n in ((0, 2), (3, 2), (2, 5)):
             with self.assertRaises(ValueError):
                 work(i, n, self.state, "test", 2)
+
+    def test_empty_shelf_outlook_and_control(self):
+        v = self.state["businesses"]["a"]
+        v["stock"] = dict(units=0, leadDays=1)
+        v["last7Days"] = dict(units=0, stockoutUnits=70, spoiledUnits=31)
+        v["incomingTrucks"] = [dict(units=30, arriveDay=336)]
+        updated = work(1, 2, self.state, "Audit", 3)
+        baseline = work(1, 2, self.state, "Audit", 3, demand=False)
+        self.assertIn('"onHandDays":0.0', updated["text"])
+        self.assertIn('"unitsAtRiskBeforeDelivery":10.0', updated["text"])
+        self.assertIn('"unitsAtRiskAfterDelivery":10.0', updated["text"])
+        self.assertIn('"onHandDays":null', baseline["text"])
+        for key in ("stockoutUnits", "spoiledUnits", "outlook"):
+            self.assertNotIn(key, baseline["text"])
+        self.assertIn("stockoutUnits", v["last7Days"])
