@@ -66,8 +66,18 @@ def check(path, width, browser):
             body = page.locator("body").inner_text()
             for invalid in ("[object Object]", "undefined", "NaN"):
                 assert invalid not in body
+    scenarios = page.locator("#scenario option").count()
+    for i in range(scenarios):
+        page.select_option("#scenario", index=i)
+        for j in range(4):
+            page.locator("#drillGrid button").nth(j).click()
+            expect(page.locator("#drillStats strong")).to_have_count(3)
+            expect(page.locator("#drillResults tbody tr").nth(j)).to_have_attribute("aria-current", "true")
+            assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 1
+            assert "NaN" not in page.locator("#drill").inner_text()
+            assert not errors
     page.close()
-    print(json.dumps(dict(width=width, trials=count, views=checks, passed=True)), flush=True)
+    print(json.dumps(dict(width=width, trials=count, views=checks, policies=scenarios * 4, passed=True)), flush=True)
 
 
 if __name__ == "__main__":

@@ -59,6 +59,14 @@ details{margin-top:13px}details p{margin-top:8px}
 #runs button[aria-pressed=true]{background:#c35827}
 #runs button:hover{background:#233f38}
 #loadDay{margin:10px 0}
+#drillGrid{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 7px}
+#drillGrid button{font-size:14px;padding:8px 13px}
+#drillGrid button[aria-pressed=true]{background:var(--dark);color:white}
+#drillStats{margin-top:12px}
+#stockExplainer{font-size:15px;max-width:800px}
+#drillResults tr[aria-current=true]{background:#e0f2e9}
+#drillResults th{padding-left:7px}
+#drill h3{margin-bottom:4px}
 footer{padding:4px 4px 42px}
 @media(max-width:690px){
 header svg{opacity:.3;right:-250px}header .wrap{padding:21px 0}
@@ -134,6 +142,17 @@ figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
 <p class="muted">A turn is one completed Sol response, including resumed sessions. Overlap counts intersecting run intervals. Claim time measures dispatch until Tico claims the turn. Reply time runs from message creation to the posted answer and includes queueing. Percentiles use the nearest rank. Intervals between shifts do not count as latency. The winter owner trial includes four delayed replies after the hourly run limit was reached.</p>
 <p class="muted">Revenue and spending use the simulator’s cumulative counters. Cash changes are not net profit. Stockouts count failed shopping attempts. Unfilled units count missing quantities. A suspended business can have fewer recorded stockouts because it serves fewer customers. Each scripted result comes from the same starting town with the regular diligent policy in control.</p>
 </details>
+</section>
+<section id="drill" hidden>
+<div class="flex"><div><div class="kicker">Separate scripted experiment</div>
+<h3>How much extra stock would you carry?</h3></div>
+<div><label for="scenario">Seven-day scenario</label><select id="scenario"></select></div></div>
+<p class="muted">Choose a buffer to see the verified week for these two shops. All four policies used the same automatic payment rules. No agents ran in this comparison.</p>
+<div id="drillGrid" role="group" aria-label="Extra days of stock"></div>
+<div id="drillStats" class="daily"></div>
+<p id="stockExplainer" aria-live="polite"></p>
+<div id="drillResults" class="scroll"></div>
+<p class="muted">Calendar uses public events to choose a reserve. Sales exclude other receipts. Purchase value covers new orders. A shop that was closed may have recorded less demand.</p>
 </section>
 <footer>These are simulated businesses. Each pair uses the same starting county and clock. Agent decisions and interactions between businesses can change outcomes. Single runs do not establish a general effect.</footer>
 </main>
@@ -387,6 +406,42 @@ function draw(){
  $("loadDay").textContent=[date(i),c.turns+" turns",c.overlap+" overlapping",seconds(c.reply.p50)+" median",seconds(c.reply.max)+" slowest"].join(" · ");
  Array.from($("runs").children).forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
 }
+function setupDrill(){
+ if(!data.drills.length)return;
+ $("drill").hidden=false;
+ const names={winter:"Winter cafés",summer:"Summer cafés",peak:"Festival cafés",retail:"Hardware and grocery",patio:"Summer restaurants"};
+ const choices=["No buffer","1 day","2 days","Calendar"];
+ let index=3;
+ options("scenario",data.drills.map((d,i)=>[i,names[d.fork]||d.fork]));
+ const peak=data.drills.findIndex(d=>d.fork==="peak");
+ if(peak>=0)$("scenario").value=peak;
+ function show(){
+   const drill=data.drills[+$("scenario").value];
+   const rows=drill.outcomes.map(v=>v.companies);
+   const current=rows[index];
+   const inactive=sum(current,"inactive");
+   $("drillStats").replaceChildren(...[["Unfilled units","lost",fmt],["Spoiled units","spoiled",fmt],["Sales","sales",usd]].map(([name,k,f])=>{
+      const item=el("div");item.append(el("small",name),el("strong",f(sum(current,k))));return item;
+   }));
+   function delta(key,label){
+     const n=sum(current,key)-sum(rows[0],key);
+     return Math.abs(n)<0.05?"no change in "+label:fmt(Math.abs(n))+(n>0?" more ":" fewer ")+label;
+   }
+   const comparison=index===0?"This is the reference week with no extra days of stock.":
+     "Compared with no buffer, the week had "+delta("lost","unfilled units")+" and "+delta("spoiled","spoiled units")+".";
+   $("stockExplainer").textContent=comparison+" The shops were open at "+(14-inactive)+" of 14 daily checks.";
+   table("drillResults",["Buffer","Units ordered","Purchase value","Unfilled","Spoiled","Sales"],rows.map((r,i)=>
+      [choices[i],fmt(sum(r,"ordered")),usd(sum(r,"orderValue")),fmt(sum(r,"lost")),fmt(sum(r,"spoiled")),usd(sum(r,"sales"))]));
+   Array.from($("drillGrid").children).forEach((b,i)=>b.setAttribute("aria-pressed",String(index===i)));
+   $("drillResults").querySelectorAll("tbody tr").forEach((t,i)=>t.setAttribute("aria-current",String(index===i)));
+ }
+ $("drillGrid").replaceChildren(...choices.map((name,i)=>{
+    const b=el("button",name);b.type="button";b.onclick=()=>{index=i;show()};return b;
+ }));
+ $("scenario").onchange=show;
+ show();
+}
+setupDrill();
 function selectTrial(){
  $("scope").value="day";
  run=data.runs[+$("trial").value];

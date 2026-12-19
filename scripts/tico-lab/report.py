@@ -75,7 +75,18 @@ def assemble(directory):
         ]
         timeline.extend(timing)
         runs.append(dict(meta=meta, sim=measured, load=load))
-    return dict(runs=runs, all=latency(timeline)), rows
+    path = directory / "data" / "sweeps.json"
+    drills = read(path) if path.is_file() else []
+    for drill in drills:
+        variants = drill["outcomes"]
+        if drill["days"] != 7 or [v["buffer"] for v in variants] != [0, 1, 2, "calendar"]:
+            raise ValueError("Expected four inventory policies for a week")
+        original = [(b["id"], b["start"]) for b in variants[0]["companies"]]
+        for v in variants:
+            if (not v["verified"] or len(original) != 2
+                    or [(b["id"], b["start"]) for b in v["companies"]] != original):
+                raise ValueError("Mismatched stock experiments")
+    return dict(runs=runs, all=latency(timeline), drills=drills), rows
 
 
 def build(directory):
