@@ -221,6 +221,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
       type: "object",
       properties: {
         topic: { type: "string", enum: OWNER_TOPICS },
+        billId: id("Optional for large_bill with a live owner and MCP operator. Binds approval to this business's unpaid invoice and exact total. Omit amount to use the current total."),
         question: { type: "string", minLength: 1, maxLength: TOWN_RULES.maxQuestionLength },
         amount: { type: "number", minimum: 0, maximum: MAX_ASK_AMOUNT },
         urgency: { type: "string", enum: ["low", "normal", "high"] },
@@ -628,7 +629,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     ownerAsks: k.state.asks
       .filter((a) => a.businessId === b.id)
       .slice(-5)
-      .map((a) => ({ id: a.id, topic: a.topic, amount: a.amount, status: a.status, decision: a.decision, note: a.note ? clip(a.note, 200) : undefined })),
+      .map((a) => ({ id: a.id, topic: a.topic, ...(a.billId ? { billId: a.billId, used: a.used === true } : {}), amount: a.amount, status: a.status, decision: a.decision, note: a.note ? clip(a.note, 200) : undefined })),
     reviews: b.reviews.slice(-5),
     customerThreads: b.customerThreads.filter((t) => t.status === "open").slice(-3).map(threadView),
     hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
@@ -843,6 +844,7 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
       return act({
         type: "ask_owner",
         topic: input.topic as TownOwnerTopic,
+        ...(input.billId !== undefined ? { billId: input.billId as string } : {}),
         question: input.question as string,
         ...(input.amount !== undefined ? { amount: input.amount as number } : {}),
         ...(input.urgency !== undefined ? { urgency: input.urgency as "low" | "normal" | "high" } : {}),
@@ -1021,6 +1023,13 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     regularCustomers: regulars.slice(0, 10),
     reviews: b.reviews,
     inbox: (k.state.inbox[b.id] ?? []).slice(-30),
-    pendingAsks: k.state.asks.filter((a) => a.businessId === b.id && a.status === "pending").map((a) => ({ id: a.id, topic: a.topic, question: a.question, amount: a.amount, urgency: a.urgency, askedDay: Math.floor(a.minute / 1440) })),
+    pendingAsks: k.state.asks.filter((a) => a.businessId === b.id && a.status === "pending").map((a) => ({
+      id: a.id, topic: a.topic, question: a.question, amount: a.amount, urgency: a.urgency, askedDay: Math.floor(a.minute / 1440),
+      ...(a.billId ? { billId: a.billId, minutesLeft: Math.max(0, a.minute + k.config.ownerReplyTimeoutMinutes - k.now) } : {}),
+    })),
+    invoiceReviews: k.state.asks.filter(a => a.businessId === b.id && a.billId && a.status === "answered").slice(-20).reverse().map(a => ({
+      id: a.id, billId: a.billId!, amount: a.amount!, decision: a.decision!, note: a.note ?? "",
+      by: a.answeredBy!, minute: a.answeredMinute!, used: a.used === true,
+    })),
   };
 }

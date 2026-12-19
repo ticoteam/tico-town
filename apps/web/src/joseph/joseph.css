@@ -366,6 +366,11 @@ button:focus-visible {
   background: rgba(56, 189, 248, 0.07); border: 1px solid rgba(56, 189, 248, 0.35); margin-bottom: 8px;
   animation: bz-pop 0.35s ease-out;
 }
+.bz-quote { display: grid; gap: 5px; background: rgba(127, 145, 165, .09); border-radius: 8px; padding: 10px; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.bz-quote .jv-pill { justify-self: start; }
+.bz-quote p { margin: 0; }
+.bz-decisions summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 7px 0; }
+.bz-decisions .bz-quote { margin-bottom: 5px; }
 .bz-ask.urgency-high { background: rgba(244, 63, 94, 0.08); border-color: rgba(244, 63, 94, 0.45); }
 .bz-ask p { margin: 0; font-size: 13px; line-height: 1.4; }
 .bz-ask-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

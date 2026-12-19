@@ -17,7 +17,7 @@ roles = [
     (
         "controller",
         "invoices",
-        "bills moreBills receipts notices",
+        "bills moreBills receipts notices paidOrderIds billSummary reviewHistory",
         "pay_bill billId, dispute_bill billId reason",
     ),
     (
@@ -90,6 +90,13 @@ def work(i, n, s, goal, days):
         )
         review["policyHelp"] = (
             "A null policy means no standing orders. Reorder ratios are fractions of capacity including in-transit stock. Use a target above the trigger. Zero disables. Check spoilage, lead times and spending limits."
+        )
+    if "paidOrderIds" in v and any(r[0] == "controller" for r in assigned):
+        review["approvalProcess"] = (
+            "A separate owner review is requested for each unpaid bill requiring approval due by tomorrow. "
+            "Do not submit a direct payment on those. Owner replies release the exact bill automatically. "
+            "Dispute confirmed fraud or overbilling, even above your limit. Check paidOrderIds for duplicates. "
+            "Three overdue bills suspend service. Clear verified overdue and due bills to reopen."
         )
     view["review"] = review
     text = f"""Town Lab, simulated {s["date"]} (day index {s["day"]}). Manage {v["name"]} for this shift. Next check-in in {days} days. {goal}

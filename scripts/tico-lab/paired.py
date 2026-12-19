@@ -1,0 +1,369 @@
+"""Run matched daily shifts in two private Tico Town instances.
+
+The executable adapters are explicit. The Tico wrapper is pinned to a test team.
+The town wrapper invokes review_controller.py over a private channel.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime as dt, timezone
+from pathlib import Path
+import argparse
+import json
+import os
+import subprocess
+import time
+import re
+
+from invoice import owner_job, validate
+from shift import decision, work
+
+
+def now():
+    return dt.now(timezone.utc).isoformat()
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def save(path, value):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value))
+    temp.replace(path)
+
+
+def parallel(fn, items, n=3):
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        return list(pool.map(fn, items))
+
+
+def invoke(cmd, body=None, timeout=80):
+    out = subprocess.run(
+        cmd,
+        input=json.dumps(body) if body is not None else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if out.returncode:
+        if "rate_limited" in (out.stderr + out.stdout):
+            raise TimeoutError("Tico rate limited")
+        raise RuntimeError(
+            f"{Path(cmd[0]).name} failed with code {out.returncode}. Check the private service."
+        )
+    return json.loads(out.stdout)
+
+
+class Trial:
+    def __init__(self, settings):
+        self.c = settings
+        self.root = Path(settings["directory"])
+        self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
+        if settings["reviewed"] not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose review arm")
+        self.seats = settings["roster"]
+        ids = [i for roster in self.seats.values() for i in roster]
+        if len(ids) != len(set(ids)) or any(
+            type(i) is not int or not 1 <= i <= 24 for i in ids
+        ):
+            raise ValueError("Use distinct worker numbers")
+        for arm in ("a", "b"):
+            if len(self.seats[arm]) not in (2, 6, 12):
+                raise ValueError("Unknown team size")
+            if self.reviewed(arm) and len(self.seats[arm + "-owners"]) != 2:
+                raise ValueError("Assign one owner per business")
+
+    def reviewed(self, arm):
+        return self.c["reviewed"] in (arm, "both")
+
+    def town(self, arm, op, **fields):
+        target = self.c["towns"][arm]
+        if not re.fullmatch(r"[a-z0-9-]+", target):
+            raise ValueError("Unexpected town")
+        return invoke([self.c["controller"], target], dict(op=op, **fields), 120)
+
+    def hub(self, *args, body=None):
+        for delay in [0, 30, 60, 90]:
+            time.sleep(delay)
+            try:
+                return invoke(
+                    [self.c["hub"], *args, *(["-"] if body is not None else [])], body
+                )
+            except TimeoutError:
+                if body is not None or delay == 90:
+                    raise
+        raise RuntimeError("Tico unavailable")
+
+    def slug(self, i):
+        return f"town-review-{i:02d}"
+
+    def check(self, i):
+        slug = self.slug(i)
+        bot = self.hub("api", "GET", "bots/" + slug)
+        plan = self.hub("subscription", "show", slug)["subscriptions"]["codex"]
+        if (
+            bot.get("slug") != slug
+            or bot["state"] != "active"
+            or not bot["online"]
+            or bot["harness"] != "codex"
+            or bot["model"] != "gpt-6.2-sol"
+            or bot.get("fallback")
+            or (bot.get("assignment") or {}).get("label") not in self.c["machines"]
+            or plan.get("person") != self.c["payer"]
+            or plan.get("kind") != "plan"
+        ):
+            raise RuntimeError(f"Check placement and Sol subscription on seat {i}")
+        if (
+            bot["queued"]
+            or bot.get("wait")
+            or bot.get("cant_run")
+            or (bot.get("status") or {}).get("state", "idle") != "idle"
+        ):
+            raise RuntimeError(f"Seat {i} busy before dispatch")
+        return "bot:" + bot["id"]
+
+    def setup(self):
+        ids = [x for roster in self.seats.values() for x in roster]
+        bots = parallel(self.check, ids)
+        if len(set(bots)) != len(bots):
+            raise RuntimeError("Seat identity mismatch")
+        for arm in ("a", "b"):
+            h = self.town(arm, "health")
+            print(arm, h["day"], h["minute"], flush=True)
+        print("Verified seats", len(ids), flush=True)
+
+    def messages(self, path, jobs):
+        if not jobs:
+            return {}
+        path.mkdir(exist_ok=True)
+        if not self.c.get("send"):
+            raise RuntimeError("Dry run configuration")
+        new = [i for i in jobs if not (path / f"sent-{i}.json").exists()]
+        checked = dict(zip(new, parallel(self.check, new), strict=True))
+
+        def post(i):
+            dm = self.hub(
+                "api", "POST", "threads/dm", body={"members": ["bot:" + self.slug(i)]}
+            )
+            endpoint = "conversations/" + dm["id"] + "/messages"
+            message = self.hub("api", "POST", endpoint, body={"text": jobs[i]["text"]})[
+                "message"
+            ]
+            save(
+                path / f"sent-{i}.json",
+                dict(
+                    path=endpoint,
+                    bot=checked[i],
+                    seq=message["seq"],
+                    sent=message["created_at"],
+                ),
+            )
+
+        print(
+            now(),
+            path.name,
+            "send",
+            len(new),
+            "resume",
+            len(jobs) - len(new),
+            flush=True,
+        )
+        parallel(post, new)
+
+        def collect(i):
+            sent = read(path / f"sent-{i}.json")
+            rows = self.hub("api", "GET", sent["path"])["messages"]
+            msg = next(
+                (
+                    r
+                    for r in rows
+                    if r["seq"] > sent["seq"]
+                    and r["sender_id"] == sent["bot"]
+                    and r.get("body")
+                    and r.get("run")
+                ),
+                None,
+            )
+            if not msg:
+                return None
+            run = next(
+                (
+                    r
+                    for r in self.hub("run", "list", self.slug(i))
+                    if r["id"] == msg["run"]["run_id"]
+                ),
+                None,
+            )
+            if not run or not run.get("finished_at"):
+                return None
+            if (
+                run["state"] != "completed"
+                or run.get("model") != "gpt-6.2-sol"
+                or run.get("billing") != "subscription"
+            ):
+                raise ValueError("Unverified turn")
+            duration = (
+                dt.fromisoformat(msg["created_at"]) - dt.fromisoformat(sent["sent"])
+            ).total_seconds()
+            record = dict(
+                body=msg["body"],
+                sent=sent["sent"],
+                at=msg["created_at"],
+                ms=round(duration * 1000),
+                **{
+                    k: run.get(k)
+                    for k in (
+                        "model",
+                        "billing",
+                        "started_at",
+                        "finished_at",
+                        "timings",
+                        "session_kind",
+                        "input_tokens",
+                        "cached_tokens",
+                        "output_tokens",
+                    )
+                },
+            )
+            save(path / f"reply-{i}.json", record)
+            return record
+
+        waiting = {i for i in jobs if not (path / f"reply-{i}.json").exists()}
+        deadline = time.monotonic() + self.c.get("timeout", 600)
+        delay = 12
+        while waiting and time.monotonic() < deadline:
+            time.sleep(delay)
+            roster = self.hub("bot", "status", "list")
+            busy = {
+                b["slug"]
+                for b in roster
+                if b.get("queued") or (b.get("status") or {}).get("state") == "running"
+            }
+            ready = [i for i in waiting if self.slug(i) not in busy]
+            for i, res in zip(ready, parallel(collect, ready), strict=True):
+                if res:
+                    waiting.remove(i)
+            if waiting:
+                print(now(), "waiting", sorted(waiting), flush=True)
+            delay = min(40, delay + 8)
+        if waiting:
+            raise TimeoutError(
+                f"Outstanding turns {sorted(waiting)}. Resume from the same receipts."
+            )
+        return {i: read(path / f"reply-{i}.json") for i in jobs}
+
+    def clock(self, arm, day, minute, to):
+        h = self.town(arm, "health")
+        if h["absoluteMinute"] == day * 1440 + to:
+            return
+        result = self.town(arm, "advance", day=day, minute=minute, to=to)
+        if result["absoluteMinute"] != day * 1440 + to:
+            raise ValueError("Clock drift")
+
+    @staticmethod
+    def cached(file, fn):
+        if not file.exists():
+            save(file, fn())
+        return read(file)
+
+    def shift(self, day):
+        d = self.root / str(day)
+        d.mkdir(exist_ok=True)
+        if (d / "complete.json").exists():
+            return
+        print(now(), "shift", day, flush=True)
+        states = {}
+        jobs = {}
+        for a in ("a", "b"):
+            states[a] = self.cached(
+                d / f"state-{a}.json", lambda: self.town(a, "snapshot", day=day)
+            )
+            seats = self.seats[a]
+            for index, i in enumerate(seats, 1):
+                jobs[i] = work(index, len(seats), states[a], self.c["goal"], 1)
+        operators = self.messages(d / "operators", jobs)
+        stats = {}
+        for a in ("a", "b"):
+            turns = [
+                decision(jobs[i], operators[i]["body"], operators[i]["ms"])
+                for i in self.seats[a]
+            ]
+            results = self.cached(
+                d / f"batch-{a}.json", lambda: self.town(a, "act", day=day, turns=turns)
+            )
+            requests = self.cached(
+                d / f"asked-{a}.json", lambda: self.town(a, "ask", day=day, horizon=1)
+            )
+            stats[a] = dict(
+                roles=len(turns),
+                actions=len(results),
+                applied=sum(r["ok"] for r in results),
+                requests=sum(r["ok"] for r in requests),
+            )
+        parallel(lambda a: self.clock(a, day, 0, 60), ["a", "b"], 2)
+        queries = {}
+        for a in ("a", "b"):
+            if not self.reviewed(a):
+                continue
+            pending = self.cached(
+                d / f"pending-{a}.json", lambda: self.town(a, "pending", day=day)
+            )
+            for business, i in zip(
+                states[a]["businesses"], self.seats[a + "-owners"], strict=True
+            ):
+                if business in pending:
+                    queries[i] = owner_job(business, pending[business])
+        owners = self.messages(d / "owners", queries)
+        for a in ("a", "b"):
+            if not self.reviewed(a):
+                continue
+            answers = {
+                queries[i]["businessId"]: validate(queries[i], owners[i]["body"])
+                for i in self.seats[a + "-owners"]
+                if i in queries
+            }
+            if answers:
+                replies = self.cached(
+                    d / f"reviews-{a}.json",
+                    lambda: self.town(a, "answer", day=day, answers=answers),
+                )
+                stats[a].update(
+                    answers=len(replies), paid=sum(r["paid"] for r in replies)
+                )
+        parallel(lambda a: self.clock(a, day, 60, 1440), ["a", "b"], 2)
+        save(d / "complete.json", stats)
+        print(now(), "complete", day, stats, flush=True)
+
+    def run(self):
+        start = time.monotonic()
+        pending = [
+            i
+            for i in range(self.c["start"], self.c["end"])
+            if not (self.root / str(i) / "complete.json").exists()
+        ]
+        for k, day in enumerate(pending):
+            time.sleep(
+                max(0, start + k * self.c.get("cadence", 120) - time.monotonic())
+            )
+            if (self.root / "pause").exists():
+                return
+            self.shift(day)
+        for a in ("a", "b"):
+            save(
+                self.root / f"final-{a}.json",
+                self.town(a, "snapshot", day=self.c["end"], label="final"),
+            )
+        print(now(), "finished", self.c["end"], flush=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("settings", type=Path)
+    parser.add_argument("--inspect", action="store_true")
+    args = parser.parse_args()
+    trial = Trial(read(args.settings))
+    if args.inspect or not trial.c.get("send"):
+        trial.setup()
+    else:
+        trial.run()

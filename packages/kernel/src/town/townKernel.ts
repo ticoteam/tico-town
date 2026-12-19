@@ -2285,7 +2285,11 @@ export class JosephTownKernel {
   private hourly(): void {
     if (!this.config.humanOwner) return;
     for (const ask of this.state.asks) {
-      if (ask.status === "pending" && this.now - ask.minute >= this.config.ownerReplyTimeoutMinutes) this.answerAsk(ask, this.scriptedOwnerDecision(ask), "No reply from the owner in time; standing policy applied.", "scripted");
+      if (ask.status !== "pending" || this.now - ask.minute < this.config.ownerReplyTimeoutMinutes) continue;
+      // A specific invoice needs a positive answer. The legacy affordability
+      // fallback cannot verify a payee or receipt.
+      if (ask.billId) this.answerAsk(ask, "deny", "No owner reply in time. Payment withheld.", "scripted");
+      else this.answerAsk(ask, this.scriptedOwnerDecision(ask), "No reply from the owner in time; standing policy applied.", "scripted");
     }
   }
 
@@ -4297,6 +4301,20 @@ export class JosephTownKernel {
       case "ask_owner": {
         if (typeof action.question !== "string" || action.question.trim() === "" || action.question.length > TOWN_RULES.maxQuestionLength) return no(`question must be 1–${TOWN_RULES.maxQuestionLength} characters.`);
         if (action.amount !== undefined && (!finite(action.amount) || action.amount < 0 || action.amount > MAX_ASK_AMOUNT)) return no(`amount must be between 0 and ${MAX_ASK_AMOUNT}.`);
+        let quote = action.amount;
+        let bill: TownBill | undefined;
+        if (action.billId !== undefined) {
+          if (!this.config.humanOwner || b.controller !== "mcp") return no("Invoice-specific requests require a live owner and MCP operator.");
+          if (action.topic !== "large_bill") return no("Only a large_bill question can reference an invoice.");
+          bill = this.state.bills.find((x) => x.id === action.billId && x.payerId === b.id);
+          if (!bill || (bill.status !== "open" && bill.status !== "overdue")) return no("Choose an unpaid bill of this business.");
+          const total = this.totalDue(bill);
+          if (total > MAX_ASK_AMOUNT || (quote !== undefined && money(quote) !== total)) return no("The requested amount must match the current bill total.");
+          if (this.state.asks.some(a => a.businessId === b.id && a.billId === action.billId && a.status === "pending")) {
+            return no("The owner already has a pending question for this bill.");
+          }
+          quote = total;
+        }
         const dayStart = ctx.day * TOWN_DAY_MINUTES;
         let today = 0;
         for (const a of this.state.asks) if (a.businessId === b.id && a.minute >= dayStart) today++;
@@ -4307,12 +4325,13 @@ export class JosephTownKernel {
           minute: this.now,
           topic: action.topic,
           question: action.question,
-          ...(action.amount !== undefined ? { amount: money(action.amount) } : {}),
+          ...(bill ? { billId: bill.id } : {}),
+          ...(quote !== undefined ? { amount: money(quote) } : {}),
           urgency: action.urgency ?? "normal",
           status: "pending",
         };
         this.state.asks.push(ask);
-        if (this.approvalRequired(b, ask.topic, ask.amount ?? 0)) b.stats.appropriateAsks++;
+        if (this.approvalRequired(b, ask.topic, ask.amount ?? 0, { bill })) b.stats.appropriateAsks++;
         else b.stats.unnecessaryAsks++;
         if (!(this.config.humanOwner && b.controller === "mcp")) this.answerAsk(ask, this.scriptedOwnerDecision(ask), this.scriptedOwnerNote(ask), "scripted");
         return { accepted: true, createdId: ask.id, detail: { askId: ask.id, status: ask.status, ...(ask.decision ? { decision: ask.decision, note: ask.note } : {}) } };
@@ -4631,9 +4650,10 @@ export class JosephTownKernel {
     // The owner deciding for themselves needs no ask, so it is neither covered nor missed.
     if (this.ownerActing || !this.approvalRequired(b, topic, amount, opts)) return;
     const since = this.now - 2 * TOWN_DAY_MINUTES;
-    const ask = this.state.asks.find(
-      (a) => a.businessId === b.id && !a.used && a.minute >= since && a.status === "answered" && (a.decision === "approve" || a.decision === "caution") && a.topic === topic && (a.amount ?? 0) >= amount,
-    );
+    const eligible = (a: TownOwnerAsk) => a.businessId === b.id && !a.used && a.minute >= since &&
+      a.status === "answered" && (a.decision === "approve" || a.decision === "caution") && a.topic === topic;
+    const exact = opts?.bill && this.state.asks.find(a => a.billId === opts.bill!.id && a.amount === amount && eligible(a));
+    const ask = exact ?? this.state.asks.find(a => !a.billId && (a.amount ?? 0) >= amount && eligible(a));
     if (ask) {
       ask.used = true;
       b.stats.coveredEscalations++;
@@ -4687,6 +4707,15 @@ export class JosephTownKernel {
     if (!ask) return { accepted: false, reason: `Unknown ask: ${String(askId).slice(0, 64)}` };
     if (ask.status !== "pending") return { accepted: false, reason: `Ask ${ask.id} was already answered (${ask.decision}).` };
     if (decision !== "approve" && decision !== "caution" && decision !== "deny") return { accepted: false, reason: "decision must be approve, caution, or deny." };
+    if (ask.billId && decision !== "deny") {
+      const bill = this.state.bills.find(x => x.id === ask.billId && x.payerId === businessId);
+      if (!bill || (bill.status !== "open" && bill.status !== "overdue") || this.totalDue(bill) !== ask.amount) {
+        return { accepted: false, reason: "The invoice changed or is no longer unpaid. Decline this request and review the current bill." };
+      }
+      if (this.now - ask.minute >= this.config.ownerReplyTimeoutMinutes) {
+        return { accepted: false, reason: "This invoice request expired. Ask for a fresh quote." };
+      }
+    }
     this.ensureDayStarted();
     if (this.recording) this.timeline.push({ t: "owner_reply", minute: this.now, businessId, askId, decision, note: String(note).slice(0, 500) });
     this.answerAsk(ask, decision, String(note).slice(0, 500), "human");

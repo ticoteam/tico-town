@@ -489,39 +489,83 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     );
   }
 
-  function askCard(a: OwnerPortal["pendingAsks"][number]): HTMLElement {
+  function askCard(a: OwnerPortal["pendingAsks"][number], p: OwnerPortal): HTMLElement {
     const note = h("input", { type: "text", class: "bz-note", placeholder: "Note to your Tico (optional)", maxlength: 400, "aria-label": "Note" });
     note.value = noteDrafts.get(a.id) ?? "";
     note.addEventListener("input", () => noteDrafts.set(a.id, note.value));
-    const reply = (decision: TownOwnerDecision) => void answer(a.id, decision, note.value);
-    return h(
+    const bill = a.billId ? p.openBills.find(b => b.id === a.billId) : undefined;
+    const stale = !!a.billId && (!bill || bill.totalDue !== a.amount || !a.minutesLeft);
+    const check = bill && checkInvoice(bill, receiptsFor(p), p.openBills,
+      mode === "local" ? local.kernel.knownIssuers(local.kernel.business(businessId)!.idx) : undefined,
+      { receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
+    const submit = (decision: TownOwnerDecision) => {
+      const buttons = card.querySelectorAll<HTMLButtonElement>("button:enabled");
+      buttons.forEach(button => button.disabled = true);
+      void answer(a.id, decision, note.value).finally(() => buttons.forEach(button => button.disabled = false));
+    };
+    const card = h(
       "div",
-      { class: `bz-ask urgency-${a.urgency}` },
+      { class: `bz-ask urgency-${a.urgency}`, "data-ask": a.id },
       h("div", { class: "bz-ask-top" }, h("span", { class: "jv-pill accent", text: titleCase(a.topic) }), a.amount !== undefined ? h("strong", { text: money(a.amount, true) }) : null, h("small", { class: "muted", text: `day ${a.askedDay + 1} · ${a.urgency}` })),
       h("p", { text: a.question }),
+      a.billId && h("div", { class: "bz-quote" },
+        h("strong", { text: `${bill?.issuer ?? "Invoice unavailable"} · ${a.billId}` }),
+        bill && h("small", { text: `${dueText(bill.dueDay)} · ${money(bill.totalDue, true)} including ${money(bill.lateFees, true)} in fees` }),
+        bill?.memo && h("p", { text: bill.memo }),
+        bill?.payeeId && h("small", { text: `Payee · ${bill.payeeId}` }),
+        bill?.refOrderId && h("small", { text: `Order · ${bill.refOrderId}` }),
+        check && verdictBadge(check),
+        check && check.note && h("small", { text: check.note }),
+        check && "receipt" in check && check.receipt && h("small", {
+          text: `${check.receipt.delivered} of ${check.receipt.ordered} units received at ${money(check.receipt.unitCost, true)} each`,
+        }),
+        h("small", { class: stale ? "bad" : "muted", text: stale
+          ? "Expired or changed. Deny this request and ask for a fresh quote."
+          : `${a.minutesLeft} sim min left. Approval lets the agent pay this invoice once.` }),
+      ),
       note,
       h(
         "div",
         { class: "bz-ask-actions" },
-        h("button", { type: "button", class: "ok", onclick: () => reply("approve"), text: "Approve" }),
-        h("button", { type: "button", class: "caution", onclick: () => reply("caution"), text: "Caution" }),
-        h("button", { type: "button", class: "deny", onclick: () => reply("deny"), text: "Deny" }),
+        h("button", { type: "button", class: "ok", disabled: stale, onclick: () => submit("approve"), text: "Approve" }),
+        !a.billId && h("button", { type: "button", class: "caution", onclick: () => submit("caution"), text: "Caution" }),
+        h("button", { type: "button", class: "deny", onclick: () => submit("deny"), text: "Deny" }),
       ),
     );
+    return card;
   }
 
   function renderInbox(p: OwnerPortal): void {
-    if (changed("asks", p.pendingAsks)) {
-      const focused = asksEl.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
-      const focusedAsk = focused?.closest(".bz-ask") ? [...asksEl.querySelectorAll(".bz-ask")].indexOf(focused.closest(".bz-ask")!) : -1;
+    const history = p.invoiceReviews ?? [];
+    const relevant = p.pendingAsks.some(a => a.billId) ? [p.openBills, p.paidOrderIds, p.receipts, today()] : null;
+    if (changed("asks", [p.pendingAsks, relevant, history])) {
+      const active = document.activeElement;
+      const focused = active instanceof HTMLInputElement && asksEl.contains(active) ? active : null;
+      const focusedId = focused?.closest<HTMLElement>(".bz-ask")?.dataset.ask;
+      const expanded = asksEl.querySelector("details")?.open;
+      const pendingIds = new Set(p.pendingAsks.map(a => a.id));
+      for (const id of noteDrafts.keys()) if (!pendingIds.has(id)) noteDrafts.delete(id);
       askCount.textContent = p.pendingAsks.length ? `${p.pendingAsks.length} waiting on you` : "";
       fill(
         asksEl,
         ...(p.pendingAsks.length
-          ? p.pendingAsks.map(askCard)
-          : [h("p", { class: "muted small bz-empty", text: mode === "local" ? "No questions right now. Your Tico asks before big payments, disputes, contracts, hires and repairs; unanswered asks fall back to standing policy after a sim day." : "No questions waiting." })]),
+          ? p.pendingAsks.map(a => askCard(a, p))
+          : [h("p", { class: "muted small bz-empty", text: "No questions waiting." })]),
+        history.length > 0 && h("details", { class: "bz-decisions", open: expanded },
+          h("summary", { text: `Recent invoice decisions (${history.length})` }),
+          ...history.map(a => h("div", { class: "bz-quote" },
+            h("strong", { text: a.used ? "Paid using approval" : a.decision === "deny"
+              ? (a.by === "scripted" ? "Automatic denial" : "Denied") : "Approval unused" }),
+            h("small", { text: `${a.billId} · ${money(a.amount, true)} · day ${Math.floor(a.minute / 1440) + 1} · ${clock12(a.minute % 1440)}` }),
+            a.note && h("p", { text: a.note }),
+          )),
+        ),
       );
-      if (focusedAsk >= 0) (asksEl.querySelectorAll(".bz-note")[focusedAsk] as HTMLInputElement | undefined)?.focus();
+      if (focused && focusedId) {
+        const next = [...asksEl.querySelectorAll<HTMLElement>(".bz-ask")].find(el => el.dataset.ask === focusedId)?.querySelector("input");
+        next?.focus({ preventScroll: true });
+        next?.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      }
     }
     const notices = p.inbox.slice(-14).reverse();
     if (changed("notices", notices.map((n) => n.seq))) {

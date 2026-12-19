@@ -68,11 +68,13 @@ export function renderReview(el: HTMLElement, p: OwnerPortal, days: number) {
       },
     }, h("small", { text: title }), h("strong", { class: warn ? "warn" : "", text: value }), h("span", { text: detail }),
       note && h("small", { text: note }));
+  const deadlines = p.pendingAsks.flatMap(a => a.minutesLeft === undefined ? [] : [a.minutesLeft]);
+  const replyHint = deadlines.length ? `Next deadline in ${Math.min(...deadlines)} sim min` : "Awaiting your reply";
   fill(el,
     p.stock && item("Stock on hand", stockLabel(r.cover),
       `${units} ${units === 1 ? "unit" : "units"} now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, reorder(p)),
     item("Bills to check", money(r.amount, true), `${r.due} due · ${r.overdue} past due`, "bz-bills", r.overdue > 0 || r.due >= TOWN_SUSPEND_AT_OVERDUE, billWarning(r)),
     item("Customer replies", String(r.expiring), "Open threads expiring", "bz-customers", r.expiring > 0),
-    item("Agent questions", String(p.pendingAsks.length), "Awaiting your reply", "bz-asks", p.pendingAsks.length > 0),
+    item("Agent questions", String(p.pendingAsks.length), replyHint, "bz-asks", p.pendingAsks.length > 0),
   );
 }
