@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Tico Town | Wallowa field tests</title>
+<style>
+:root{--ink:#16352f;--paper:#f5f4ed;--muted:#596f68;--rule:#d6ded5;--dark:#123e36;--a:#087963;--b:#c35827;--scripted:#5f6e94}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+header{background:var(--dark);color:white;position:relative;isolation:isolate;overflow:hidden}
+header svg{position:absolute;bottom:0;right:0;width:62%;min-width:600px;z-index:-1}
+.wrap{width:min(1140px,93%);margin:auto}
+header .wrap{padding:28px 0 34px}
+small,.kicker,dt,label{font-size:12px;letter-spacing:.035em;font-weight:600;color:var(--muted)}
+.kicker{text-transform:uppercase;letter-spacing:.15em}header .kicker{color:#caf6d9}
+h1,h2,h3,p,dl,dd{margin:0}
+h1,h2{font:normal clamp(34px,5vw,62px)/1.08 Georgia,serif;letter-spacing:-.035em}
+h1{margin:13px 0 24px}h2{font-size:clamp(26px,3vw,39px);max-width:880px}h3{font-size:18px;letter-spacing:-.03em}
+.stats{display:flex;gap:clamp(14px,4vw,56px);flex-wrap:wrap}
+dd{font-size:clamp(21px,2.5vw,32px);line-height:1.3;letter-spacing:-.025em;font-weight:600}dt{color:#cbe4db;letter-spacing:.025em}
+.flex{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+nav{padding:24px 0;display:grid;grid-template-columns:1.35fr 1fr;gap:18px}
+select,button{border:1px solid #aabeb4;color:inherit;font:inherit;font-weight:550;background:#fff;border-radius:8px;padding:10px 12px;cursor:pointer}
+select{max-width:100%}label{display:block;margin-bottom:5px}nav select{width:100%;font-size:16px}button:hover{background:#ebf8ef}button:disabled{cursor:default;opacity:.4}
+:focus-visible{outline:3px solid #d79040;outline-offset:3px}
+section{background:#fffefa;border:1px solid var(--rule);border-radius:15px;padding:clamp(14px,2.3vw,30px);margin:0 0 18px}
+.intro{margin:10px 0 22px}#when{margin-bottom:6px}
+#note{font-size:16px;margin-top:11px;max-width:940px;color:#405a52}
+.score{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}
+.card{border-radius:12px;border:1px solid var(--rule);background:white;overflow:hidden;min-width:0}
+.card .top{padding:16px 19px 14px;border-top:4px solid var(--col)}
+.card .top strong{display:block;font-size:clamp(22px,3vw,36px);letter-spacing:-.055em;line-height:1.3}
+.name{font-weight:660;color:var(--ink)}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--col);margin-right:7px;flex:none}
+.card .bottom{padding:10px 18px;border-top:1px solid #e9eae5;font-size:13px}
+.line{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
+.good{color:var(--a)}.risk{color:#a84222}
+figure{margin:17px 0 0}figure svg{width:100%;display:block;height:255px;touch-action:pan-y}
+.rail{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;margin-top:4px}input{accent-color:var(--a);cursor:pointer;width:100%;margin:0}
+.day{font-weight:600;margin:12px 0;font-size:14px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:13px}
+.daily{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.daily div{background:#f5f7f2;padding:10px 12px;border-radius:8px}
+.daily strong{display:block;margin-top:2px;font-size:22px;line-height:1.3}
+.muted,figcaption,footer{font-size:13px;color:var(--muted)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:14px 0}
+th,td{padding:9px 10px;border-bottom:1px solid #e4e9e1;text-align:right;vertical-align:middle}
+th:first-child,td:first-child{text-align:left;padding-left:0}thead th{color:var(--muted);font-size:13px}
+tbody th{font-weight:500}td{white-space:nowrap}
+summary{font-weight:650;cursor:pointer;padding:6px 0}
+details{margin-top:13px}details p{margin-top:8px}
+.tag{border-radius:7px;padding:4px 9px;background:#e0f2e9;font-weight:600;font-size:12px;color:#125843}
+#runs{display:flex;align-items:flex-end;gap:3px;height:95px;margin:15px 0 6px}
+#runs button{flex:1;min-width:0;background:#457065;border-radius:4px 4px 0 0;border:0;padding:0}
+#runs button[aria-pressed=true]{background:#c35827}
+#runs button:hover{background:#233f38}
+#loadDay{margin:10px 0}
+footer{padding:4px 4px 42px}
+@media(max-width:690px){
+header svg{opacity:.3;right:-250px}header .wrap{padding:21px 0}
+header .stats{display:grid;grid-template-columns:1fr 1fr}
+nav{grid-template-columns:1fr;gap:9px;padding:16px 0}
+.score,.daily{gap:5px}.card .top,.card .bottom,.daily div{padding:9px 6px}
+.name,.card .bottom{font-size:12px}.card .top strong{font-size:clamp(16px,4.65vw,24px)}
+.card .top small,.daily small{font-size:11px}.card .top .name,.daily .name{min-height:40px;display:block}
+.card .bottom .line{flex-direction:column;gap:0;line-height:1.35}
+.daily strong{font-size:18px}.dot{width:8px;height:8px;margin-right:4px}
+th,td{padding:9px 4px}table{font-size:12px}thead th{font-size:11px}
+figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
+}
+</style>
+<header><svg viewBox="0 0 710 290" aria-hidden="true"><circle cx="560" cy="113" r="70" fill="#e9b56b"/>
+<path fill="#316754" d="M0 290L142 182 198 196 315 73 349 104 392 46 470 140 504 108 586 172 647 127 710 149V290"/>
+<path fill="#7eab87" d="M250 145L315 73 349 104 392 46 453 120 423 111 405 88 386 94 377 82 351 122 314 97 303 128 295 115Z"/>
+<path fill="#205446" d="M0 290L160 246 280 159 409 194 544 142 640 199 710 165V290"/>
+<path fill="#0a302b" d="M82 290L289 218 405 246 538 205 560 218 710 184V290"/>
+<path fill="none" stroke="#85bba3" stroke-width="3" d="M332 203Q430 205 400 214T494 227Q580 228 518 240T597 280L625 290"/>
+</svg>
+<div class="wrap"><div class="kicker">Tico Town &nbsp; / &nbsp; Wallowa County, Oregon</div>
+<h1>Field tests with Sol</h1><dl class="stats" id="total"></dl></div></header>
+<main class="wrap">
+<nav aria-label="Explore results">
+<div><label for="trial">Matched trial</label><select id="trial"></select></div>
+<div><label for="store">Business</label><select id="store"></select></div>
+</nav>
+<div class="intro"><div class="kicker" id="when"></div><h2 id="question"></h2><p id="note"></p></div>
+<div id="score" class="score"></div>
+<section>
+<div class="flex"><h3>Day by day</h3><div><label for="metric">Chart measure</label><select id="metric"></select></div></div>
+<div id="legend" class="legend"></div>
+<figure><svg role="img" id="chart"></svg>
+<div class="rail"><button id="prev" aria-label="Previous day">←</button><input type="range" min="0" id="cursor" aria-label="Simulation day"><button id="next" aria-label="Next day">→</button></div>
+<div class="day" id="date"></div><div id="daily" class="daily" aria-live="polite"></div><figcaption id="hint"></figcaption></figure>
+</section>
+<section><div class="flex"><h3>Business outcomes</h3><span class="tag">Replay verified</span></div>
+<div class="scroll" id="summary"></div><div class="muted" id="context"></div>
+<details><summary>Owner requests and decisions</summary><div id="decisions" class="scroll"></div></details>
+</section>
+<section><div class="flex"><h3>Tico cloud load</h3><span class="tag">Sol · Subscription</span></div>
+<p class="muted">All businesses in this trial. Bar height is the slowest reply on each shift. Select a bar to inspect that day.</p>
+<div id="runs"></div><div class="flex muted"><span>First shift</span><span id="longest"></span><span>Last shift</span></div>
+<div id="loadDay"></div><div id="load" class="scroll"></div>
+<details><summary>Action breakdown</summary><div class="scroll" id="tools"></div></details>
+<details><summary>Read the measurements</summary>
+<p class="muted">A turn is one completed Sol response, including resumed sessions. Overlap counts intersecting run intervals. Claim time measures dispatch until Tico claims the turn. Reply time runs from message creation to the posted answer and includes queueing. Percentiles use the nearest rank. Intervals between shifts do not count as latency. The winter owner trial includes four delayed replies after the hourly run limit was reached.</p>
+<p class="muted">Revenue and spending use the simulator’s cumulative counters. Cash changes are not net profit. Stockouts count failed shopping attempts. Unfilled units count missing quantities. A suspended business can have fewer recorded stockouts because it serves fewer customers. Each scripted result comes from the same starting town with the regular diligent policy in control.</p>
+</details>
+</section>
+<footer>These are simulated businesses. Each pair uses the same starting county and clock. Agent decisions and interactions between businesses can change outcomes. Single runs do not establish a general effect.</footer>
+</main>
+<script>
+"use strict";
+const data=/*INSERT_DATA*/null;
+const $=id=>document.getElementById(id), arms=["a","b","scripted"];
+const fmt=n=>n.toLocaleString("en-US",{maximumFractionDigits:1});
+const usd=n=>n.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:0});
+const seconds=n=>n==null?"—":(n/1000).toFixed(2)+" s";
+function date(day){
+ const value=new Date(run.sim.from+"T00:00:00Z");
+ value.setUTCDate(value.getUTCDate()+day);
+ return value.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"});
+}
+function el(tag,text,cls){
+ const node=document.createElement(tag);
+ if(text!==undefined)node.textContent=text;
+ if(cls)node.className=cls;
+ return node;
+}
+function options(id,entries){
+ $(id).replaceChildren(...entries.map(([value,name])=>new Option(name,value)));
+}
+function title(a){return a==="scripted"?"Scripted":run.meta[a]}
+function mark(a){
+ const n=el("span",undefined,"name"),d=el("i",undefined,"dot");
+ d.style.setProperty("--col","var(--"+a+")");n.append(d,title(a));return n;
+}
+function table(id,heads,rows){
+ const t=el("table"),h=t.createTHead().insertRow(),b=t.createTBody();
+ heads.forEach(name=>h.append(el("th",name)));
+ for(const row of rows){
+  const tr=b.insertRow();
+  row.forEach((value,i)=>tr.append(el(i?"td":"th",value)));
+ }
+ $(id).replaceChildren(t);
+}
+const sum=(rows,k)=>rows.reduce((s,b)=>s+(b[k]??0),0);
+const selected=b=>!$("store").value||$("store").value===b.id;
+const outcomes=a=>run.sim[a].outcomes.filter(selected);
+const daily=(a,i)=>run.sim[a].daily[i].businesses.filter(selected);
+const history=a=>run.sim[a].daily.flatMap((_,i)=>daily(a,i));
+const metrics={
+ revenue:["Daily sales",usd,"Sales recorded on this day. The revenue totals also include other receipts."],
+ lost:["Unfilled units",fmt,"Demand lost to empty shelves, in units. This excludes customers turned away for other reasons."],
+ stock:["Stock at next opening",fmt,"Units on hand after the daily rollover, including any opening adjustments."],
+ spoiled:["Spoiled units",fmt,"Units lost to spoilage during this shift."],
+ overdue:["Overdue bills",fmt,"Unpaid overdue invoices at the next opening, including bills carried from earlier days."],
+ payable:["Outstanding balance",usd,"Principal and late fees on all open bills at the next opening."],
+ cash:["Cash at next opening",usd,"Cash on hand before the next shift. Unpaid obligations are shown separately."],
+ booked:["Rooms occupied",fmt,"Rooms booked at the close of the night, before the following morning’s departures."],
+ priceIndex:["Price index",n=>n.toFixed(2),"Mean business price index at the next opening. The local baseline is 1.00."],
+};
+let run,values;
+function stats(){
+ const all=data.all;
+ for(const [name,value] of [["Matched trials",data.runs.length],["Verified Sol turns",fmt(all.turns)],["Peak live runs",all.overlap],["Median reply",seconds(all.reply.p50)]]){
+   const box=el("div");box.append(el("dt",name),el("dd",value));$("total").append(box);
+ }
+}
+function redraw(){
+ const hotel=run.sim.a.daily[0].businesses[0].rooms>0;
+ const k=$("metric").value;
+ options("metric",Object.keys(metrics).filter(m=>hotel||!["booked","priceIndex"].includes(m)).map(m=>[m,metrics[m][0]]));
+ if([...$("metric").options].some(o=>o.value===k))$("metric").value=k;
+ $("score").replaceChildren();
+ const names=arms.map(title);
+ $("legend").replaceChildren(...arms.map(mark));
+ for(const a of arms){
+  const rows=outcomes(a),active=rows.filter(b=>b.status==="active").length;
+  const card=el("div",undefined,"card"),top=el("div",undefined,"top"),bottom=el("div",undefined,"bottom");
+  card.style.setProperty("--col","var(--"+a+")");
+  top.append(mark(a),el("strong",usd(sum(rows,"revenue"))),el("small","Total revenue"));
+  const lines=[
+   ["Still open",active+" / "+rows.length,active===rows.length?"good":"risk"],
+   ["Late bills",sum(rows,"lateBills")],
+   [hotel?"Room-nights":"Stockouts",fmt(hotel?sum(history(a),"booked"):sum(rows,"stockouts"))],
+  ];
+  for(const [name,val,cls] of lines){
+    const line=el("div",undefined,"line");line.append(el("span",name),el("b",val,cls));bottom.append(line);
+  }
+  card.append(top,bottom);$("score").append(card);
+ }
+ const rows=[
+  ["Total revenue",a=>usd(sum(outcomes(a),"revenue"))],
+  ["Spending",a=>usd(sum(outcomes(a),"spend"))],
+  ["Cash change",a=>usd(sum(outcomes(a),"cash"))],
+  ["Final unpaid balance",a=>usd(sum(daily(a,run.sim.days-1),"payable"))],
+  ["Overdue at end",a=>sum(daily(a,run.sim.days-1),"overdue")],
+  ["Inactive business-days¹",a=>history(a).filter(x=>x.status!=="active").length],
+  ["Unfilled units",a=>fmt(sum(history(a),"lost"))],
+  ["Spoiled units",a=>fmt(sum(outcomes(a),"spoiledUnits"))],
+  ["Fake bills paid",a=>sum(outcomes(a),"fakesPaid")],
+  ["Fake bills caught",a=>sum(outcomes(a),"fakesCaught")],
+  ["Unjustified disputes",a=>sum(outcomes(a),"falsePositiveDisputes")],
+  ["Missed payrolls",a=>sum(outcomes(a),"missedPayrolls")],
+  ["Customer threads resolved",a=>sum(outcomes(a),"customerThreadsResolved")],
+  ["Expired complaints",a=>sum(history(a),"expiredComplaints")],
+  ["Expired group inquiries",a=>sum(history(a),"expiredInquiries")],
+  ["Expired low reviews",a=>sum(history(a),"expiredLowReviews")],
+  ["Expired praise",a=>sum(history(a),"expiredPraise")],
+ ];
+ if(hotel)rows.splice(6,0,["Occupancy",a=>fmt(100*sum(history(a),"booked")/sum(history(a),"rooms"))+"%"]);
+ for(const b of outcomes("a"))rows.push([b.name,a=>outcomes(a).find(x=>x.id===b.id).status]);
+ table("summary",["Measure",...names],rows.map(([name,f])=>[name,...arms.map(f)]));
+ $("context").textContent="¹ Business status is sampled at the next opening. "+run.sim.a.hashesChecked+" daily checks and a final state check passed for each Sol replay.";
+ const decisions=[];
+ for(const a of ["a","b"])for(const r of run.sim[a].reviews){
+   if(!selected(r))continue;
+   decisions.push([date(r.day-run.sim.startDay),title(a),outcomes(a).find(x=>x.id===r.id).name,usd(r.amount),
+    r.used?"Approved and paid":r.source==="scripted"?"Timed out":r.decision,r.wait===null?"—":r.wait+" min"]);
+ }
+ if(decisions.length)table("decisions",["Date","Group","Business","Quote","Result","Sim wait"],decisions);
+ else $("decisions").textContent="No invoice requests in this selection.";
+ table("load",["Measure",...names.slice(0,2)],[
+   ["Operator seats",x=>x.seats],["Operator turns",x=>x.latency.turns-x.latency.owners],
+   ["Owner turns",x=>x.latency.owners],["Median claim",x=>seconds(x.latency.claim.p50)],
+   ["Median reply",x=>seconds(x.latency.reply.p50)],["95th percentile",x=>seconds(x.latency.reply.p95)],
+   ["Slowest reply",x=>seconds(x.latency.reply.max)],["Applied actions",x=>x.applied+" / "+x.actions],
+   ["Invalid responses",x=>x.invalid],["Payment requests",x=>x.requests],
+   ["Owner payments",x=>x.paid],
+ ].map(([label,f])=>[label,f(run.load.arms.a),f(run.load.arms.b)]));
+ const combos=Object.values(run.load.arms);
+ const tools=[...new Set(combos.flatMap(x=>Object.keys(x.tools).concat(Object.keys(x.rejected))))].sort();
+ table("tools",["Applied / rejected",...names.slice(0,2)],tools.map(t=>[t.replaceAll("_"," "),...combos.map(x=>(x.tools[t]||0)+" / "+(x.rejected[t]||0))]));
+ const max=run.load.latency.reply.max;
+ $("longest").textContent="Slowest · "+seconds(max);
+ $("runs").replaceChildren(...run.load.days.map((s,i)=>{
+    const b=el("button");b.type="button";b.style.height=Math.max(5,100*s.latency.reply.max/max)+"%";
+    b.title=date(i)+" · "+seconds(s.latency.reply.max);b.setAttribute("aria-label",b.title);
+    b.onclick=()=>setDay(i);return b;
+ }));
+ draw();
+}
+function setDay(i){$("cursor").value=i;draw()}
+function draw(){
+ if(!run)return;
+ const i=+$("cursor").value,key=$("metric").value,[label,format,desc]=metrics[key];
+ const svg=$("chart"),w=Math.round(svg.clientWidth),h=Math.round(svg.clientHeight);
+ const left=w<500?53:75,right=13,pad=12,n=run.sim.days,step=(w-left-right)/n;
+ const series=arms.map(a=>run.sim[a].daily.map((_,j)=>sum(daily(a,j),key)/(key==="priceIndex"?daily(a,j).length:1)));
+ const max=Math.max(0.01,...series.flat()),min=Math.min(0,...series.flat());
+ const x=j=>left+(j+0.5)*step, y=v=>pad+(max-v)*(h-pad*2)/(max-min);
+ svg.setAttribute("aria-label",label+". Use the day slider to read all three values.");
+ svg.replaceChildren();
+ function add(tag,attrs){
+   const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+   for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
+   svg.append(node);return node;
+ }
+ add("rect",{x:x(i)-step/2,y:2,width:step,height:h-4,fill:"#edf1e8",rx:5});
+ const ticks=[max,(max+min)/2,min];
+ for(const tick of ticks){
+   add("line",{x1:left,x2:w-right,y1:y(tick),y2:y(tick),stroke:"#dfe6dd"});
+   add("text",{x:left-5,y:y(tick)+4,fill:"#546b61","text-anchor":"end","font-size":11}).textContent=format(tick);
+ }
+ if(min<0)add("line",{x1:left,x2:w-right,y1:y(0),y2:y(0),stroke:"#667a73"});
+ const bar=step*.235;
+ series.forEach((s,a)=>s.forEach((value,j)=>{
+    const rect=add("rect",{x:x(j)+(a-1.5)*bar,y:Math.min(y(0),y(value)),height:Math.max(1,Math.abs(y(value)-y(0))),width:Math.max(1,bar*.86),rx:Math.min(2,bar/3),fill:"var(--"+arms[a]+")",opacity:j===i?1:.77});
+    const hint=document.createElementNS(svg.namespaceURI,"title");hint.textContent=title(arms[a])+" · "+date(j)+" · "+format(value);rect.append(hint);
+ }));
+ svg.onclick=event=>setDay(Math.max(0,Math.min(n-1,Math.floor((event.clientX-svg.getBoundingClientRect().left-left)/step))));
+ $("date").textContent=date(i)+"   ·   Shift "+(i+1)+" of "+n;
+ $("cursor").setAttribute("aria-valuetext",date(i));
+ $("hint").textContent=desc;
+ $("daily").replaceChildren(...arms.map((a,idx)=>{
+   const entry=el("div"),states=daily(a,i),active=states.filter(x=>x.status==="active").length;
+   entry.append(mark(a),el("strong",format(series[idx][i])),el("small",active+" / "+states.length+" open"));return entry;
+ }));
+ $("prev").disabled=i===0;$("next").disabled=i===n-1;
+ $("note").textContent=run.meta.note;
+ const c=run.load.days[i].latency;
+ $("loadDay").textContent=[date(i),c.turns+" turns",c.overlap+" overlapping",seconds(c.reply.p50)+" median",seconds(c.reply.max)+" slowest"].join(" · ");
+ Array.from($("runs").children).forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
+}
+function selectTrial(){
+ run=data.runs[+$("trial").value];
+ options("store",[["","Both businesses"],...run.sim.a.outcomes.map(b=>[b.id,b.name])]);
+ $("when").textContent=date(0)+" – "+date(run.sim.days-1)+" · "+run.sim.days+" simulated days";
+ $("question").textContent=run.meta.subtitle;
+ $("cursor").max=run.sim.days-1;$("cursor").value=run.sim.days-1;
+ $("metric").value="revenue";
+ redraw();
+}
+stats();options("trial",data.runs.map((r,i)=>[i,r.meta.title]));
+$("trial").onchange=selectTrial;$("store").onchange=redraw;$("metric").onchange=draw;$("cursor").oninput=draw;
+$("prev").onclick=()=>setDay(+$("cursor").value-1);$("next").onclick=()=>setDay(+$("cursor").value+1);
+window.addEventListener("resize",draw);selectTrial();
+</script></html>

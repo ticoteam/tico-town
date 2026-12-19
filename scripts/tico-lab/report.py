@@ -1,0 +1,76 @@
+"""Build an offline comparison from sanitized compare.mjs and measure.py results.
+
+Run with a directory containing trials.json and data/<name>-{load,measured}.json.
+"""
+
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+from measure import latency, read
+
+
+def assemble(directory):
+    manifest = read(directory / "trials.json")
+    runs, timeline, rows = [], [], []
+    for meta in manifest:
+        name = meta["name"]
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            raise ValueError("Use a simple trial name")
+        measured = read(directory / "data" / f"{name}-measured.json")
+        load = read(directory / "data" / f"{name}-load.json")
+        if (not measured["verified"] or load["billing"] != "subscription"
+                or load["model"] != "gpt-6.2-sol" or measured["days"] != len(load["days"])):
+            raise ValueError("Expected a verified subscription trial with all receipts")
+        for arm in ("a", "b", "scripted"):
+            sim = measured[arm]
+            if len(sim["daily"]) != measured["days"]:
+                raise ValueError("Missing daily outcomes")
+            if arm != "scripted":
+                lab = load["arms"][arm]
+                if (lab["requests"] != len(sim["reviews"])
+                        or lab["paid"] != sum(x["used"] for x in sim["reviews"])):
+                    raise ValueError("Invoice receipts disagree with replay")
+            for row in sim["outcomes"]:
+                days = [
+                    next(b for b in s["businesses"] if b["id"] == row["id"])
+                    for s in sim["daily"]
+                ]
+                if [s["day"] for s in sim["daily"]] != [s["day"] for s in load["days"]]:
+                    raise ValueError("Shifts and simulator clocks disagree")
+                rows.append(dict(
+                    trial=name, arm=arm, label=meta[arm] if arm != "scripted" else "Scripted",
+                    start=measured["from"], endExclusive=measured["until"],
+                    **row,
+                    unfilledUnits=round(sum(d["lost"] for d in days), 2),
+                    inactiveAtNextOpening=sum(d["status"] != "active" for d in days),
+                    overdueAtEnd=days[-1]["overdue"], unpaidAtEnd=days[-1]["payable"],
+                    bookedRoomNights=sum(d["booked"] for d in days) if "booked" in days[0] else "",
+                    availableRoomNights=sum(d["rooms"] for d in days) if "rooms" in days[0] else "",
+                    **{k: sum(d[k] for d in days) for k in (
+                        "expiredPraise", "expiredComplaints", "expiredInquiries", "expiredLowReviews"
+                    )},
+                ))
+        timing = load.pop("timings")
+        if latency(timing) != load["latency"]:
+            raise ValueError("Timing summary disagrees with receipts")
+        timeline.extend(timing)
+        runs.append(dict(meta=meta, sim=measured, load=load))
+    return dict(runs=runs, all=latency(timeline)), rows
+
+
+def build(directory):
+    payload, rows = assemble(directory)
+    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
+    text = Path(__file__).with_name("report.html").read_text()
+    (directory / "index.html").write_text(text.replace("/*INSERT_DATA*/null", raw))
+    with (directory / "outcomes.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    print(json.dumps(payload["all"]))
+
+
+if __name__ == "__main__":
+    build(Path(sys.argv[1]))

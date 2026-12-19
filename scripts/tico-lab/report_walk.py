@@ -1,0 +1,57 @@
+"""Run an offline Playwright walkthrough of every trial and business selection."""
+
+from pathlib import Path
+import json
+import sys
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(path, width, browser):
+    page = browser.new_page(viewport=dict(width=width, height=1000), offline=True)
+    page.set_default_timeout(6000)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)[:100]))
+    page.goto(path.resolve().as_uri())
+    expect(page.locator("#score .card")).to_have_count(3)
+    count = page.locator("#trial option").count()
+    if width in (390, 1280):
+        page.screenshot(path=str(path.parent / f"preview-{width}.png"))
+    checks = 0
+    for i in range(count):
+        page.select_option("#trial", index=i)
+        page.locator("#prev").click()
+        page.locator("#next").click()
+        expect(page.locator("#next")).to_be_disabled()
+        for k in range(3):
+            page.select_option("#store", index=k)
+            expect(page.locator("#summary tbody tr")).to_have_count(
+                18 + int(k == 0) + int(page.locator('#metric option[value="booked"]').count() > 0)
+            )
+            for j in range(page.locator("#metric option").count()):
+                page.select_option("#metric", index=j)
+                expect(page.locator("#daily strong")).to_have_count(3)
+                assert page.locator("#chart rect").count() > 3
+                checks += 1
+            page.locator("#runs button").first.click()
+            expect(page.locator("#prev")).to_be_disabled()
+            expect(page.locator("#date")).to_contain_text("Shift 1 of")
+            page.locator("#chart").click()
+            expect(page.locator("#prev")).to_be_enabled()
+            for section in page.locator("summary").all():
+                section.click()
+                assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 1
+                section.click()
+            assert not errors, errors
+            body = page.locator("body").inner_text()
+            for invalid in ("[object Object]", "undefined", "NaN"):
+                assert invalid not in body
+    page.close()
+    print(json.dumps(dict(width=width, trials=count, views=checks, passed=True)), flush=True)
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for width in (390, 1280):
+            check(Path(sys.argv[1]), width, browser)
+        browser.close()
