@@ -1,0 +1,54 @@
+{
+  "trialName": "Summer service records",
+  "goal": "Keep both cafes open through the festival. Verify invoices, plan deliveries, preserve payroll and care for customers. You return tomorrow.",
+  "directory": "/private/town-lab/receipts/trial-one",
+  "start": 195,
+  "end": 210,
+  "cadence": 120,
+  "timeout": 600,
+  "send": false,
+  "towns": {
+    "a": "left",
+    "b": "right"
+  },
+  "hub": "/private/town-lab/hub",
+  "controller": "/private/town-lab/town",
+  "payer": "human:your-account",
+  "machines": [
+    "your-cloud-runner-label"
+  ],
+  "roster": {
+    "a": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "b": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "a-owners": [
+      13,
+      14
+    ],
+    "b-owners": [
+      15,
+      16
+    ]
+  },
+  "reviewed": "both",
+  "demand": "both",
+  "restock": "both",
+  "records": "both",
+  "serviceRecords": "a",
+  "handoff": "neither",
+  "pricing": "neither",
+  "reviewDue": "neither"
+}

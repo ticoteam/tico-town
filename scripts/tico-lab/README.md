@@ -1,5 +1,7 @@
 # Tico Town lab
 
+See [Matched Tico Town experiments](PAIRED.md) for paired cloud shifts, owner reviews, private team handoffs, recovery and the interactive comparison report.
+
 This lab separates three questions.
 
 * Can operators keep a business open through a supply shock?
