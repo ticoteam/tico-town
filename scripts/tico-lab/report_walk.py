@@ -46,6 +46,13 @@ def check(path, width, browser):
                 expect(page.locator("#daily strong")).to_have_count(3)
                 assert page.locator("#chart rect").count() > 3
                 checks += 1
+            page.locator("#auditPanel summary").click()
+            expect(page.locator("#audit tbody tr")).to_have_count(6 if k == 0 else 3)
+            if page.locator("#issue").is_enabled():
+                before = page.locator("#auditDay").inner_text()
+                page.locator("#issue").click()
+                assert page.locator("#auditDay").inner_text() != before
+            page.locator("#auditPanel summary").click()
             page.locator("#runs button").first.click()
             expect(page.locator("#prev")).to_be_disabled()
             expect(page.locator("#date")).to_contain_text("Shift 1 of")

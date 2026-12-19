@@ -39,6 +39,11 @@ def assemble(directory):
                 ]
                 if [s["day"] for s in sim["daily"]] != [s["day"] for s in load["days"]]:
                     raise ValueError("Shifts and simulator clocks disagree")
+                for d in days:
+                    audit = d["audit"]
+                    if (sum(audit["byKind"].values()) != d["overdue"] or
+                            not 0 <= audit["fake"] <= d["overdue"]):
+                        raise ValueError("Inconsistent invoice audit")
                 rows.append(dict(
                     trial=name, arm=arm, label=meta[arm] if arm != "scripted" else "Scripted",
                     start=measured["from"], endExclusive=measured["until"],
@@ -46,6 +51,10 @@ def assemble(directory):
                     unfilledUnits=round(sum(d["lost"] for d in days), 2),
                     inactiveAtNextOpening=sum(d["status"] != "active" for d in days),
                     overdueAtEnd=days[-1]["overdue"], unpaidAtEnd=days[-1]["payable"],
+                    fakeOverdueAtEnd=days[-1]["audit"]["fake"],
+                    overdueFeesAtEnd=days[-1]["audit"]["lateFees"],
+                    openingsWithBrokenEquipment=sum(d["audit"]["broken"] for d in days),
+                    openingsOnHealthHold=sum(d["audit"]["inspectionDaysLeft"] > 0 for d in days),
                     bookedRoomNights=sum(d["booked"] for d in days) if "booked" in days[0] else "",
                     availableRoomNights=sum(d["rooms"] for d in days) if "rooms" in days[0] else "",
                     **{k: sum(d[k] for d in days) for k in (

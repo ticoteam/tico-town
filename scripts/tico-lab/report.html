@@ -42,6 +42,11 @@ figure{margin:17px 0 0}figure svg{width:100%;display:block;height:255px;touch-ac
 .daily strong{display:block;margin-top:2px;font-size:22px;line-height:1.3}
 .muted,figcaption,footer{font-size:13px;color:var(--muted)}
 .scroll{overflow-x:auto}
+#audit table{font-size:13px}
+#audit td{white-space:normal}
+#audit th:first-child{min-width:150px}
+#audit td:nth-child(3){min-width:115px}
+#audit td:nth-child(6){min-width:115px}
 table{border-collapse:collapse;width:100%;font-size:14px;margin:14px 0}
 th,td{padding:9px 10px;border-bottom:1px solid #e4e9e1;text-align:right;vertical-align:middle}
 th:first-child,td:first-child{text-align:left;padding-left:0}thead th{color:var(--muted);font-size:13px}
@@ -104,6 +109,11 @@ figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
 <figure><svg role="img" id="chart"></svg>
 <div class="rail"><button id="prev" aria-label="Previous day">←</button><input type="range" min="0" id="cursor" aria-label="Simulation day"><button id="next" aria-label="Next day">→</button></div>
 <div class="day" id="date"></div><div id="daily" class="daily" aria-live="polite"></div><figcaption id="hint"></figcaption></figure>
+<details id="auditPanel"><summary>Inspect the next opening</summary>
+<div class="flex"><p class="muted" id="auditDay"></p><button id="issue" type="button">Next interruption →</button></div>
+<div class="scroll" id="audit"></div>
+<p class="muted">The simulator suspends service at three overdue bills or during an inspection hold. A business can resolve a suspension after opening. Fraud counts come from replay and were hidden from operators. A bill can remain overdue for several days.</p>
+</details>
 </section>
 <section><div class="flex"><h3>Business outcomes</h3><span class="tag">Replay verified</span></div>
 <div class="scroll" id="summary"></div><div class="muted" id="context"></div>
@@ -272,6 +282,31 @@ for(const [time,change] of spans){
 if(high!==data.all.overlap)throw new Error("Run overlap differs from measured peak");
 const longest=turns.reduce((p,t)=>p.replyMs<t.replyMs?t:p);
 const peakSet=turns.filter(t=>t.started<=peakAt&&t.finished>peakAt);
+function auditOpening(i){
+ const notes=[];
+ for(const arm of arms){
+   for(const b of daily(arm,i)){
+     const a=b.audit;
+     const issues=[];
+     if(a.inspectionDaysLeft)issues.push("Health hold · "+a.inspectionDaysLeft+"d left");
+     if(a.broken)issues.push("Broken equipment");
+     if(a.citations)issues.push(a.citations+" open citation"+(a.citations===1?"":"s"));
+     const kind=Object.entries(a.byKind).map(([name,n])=>n+" × "+name.replaceAll("_"," ")).join(", ");
+     notes.push([title(arm)+" · "+outcomes(arm).find(o=>o.id===b.id).name,b.status,kind||"—",
+       a.fake,usd(a.lateFees),issues.join(" · ")||"—"]);
+   }
+ }
+ table("audit",["Group and business","Status","Overdue by type","Of which fake","Late fees","Service issues"],notes);
+ $("auditDay").textContent="Opening on "+date(i+1);
+ const targets=run.load.days.map((_,n)=>n).filter(n=>
+   arms.some(a=>daily(a,n).some(b=>b.status!=="active"||b.audit.broken||b.audit.inspectionDaysLeft)));
+ const next=targets.find(n=>n>i)??targets[0];
+ const button=$("issue");
+ button.disabled=next===undefined||next===i;
+ button.textContent=next===undefined?"No interruptions":next===i?"Only interruption":
+   (next<i?"First interruption":"Next interruption")+" →";
+ button.onclick=()=>{if(next!==undefined)setDay(next)};
+}
 function paintRuns(){
  const scope=$("scope").value;
  const focus=scope==="slow"?longest:undefined;
@@ -346,6 +381,7 @@ function draw(){
  }));
  $("prev").disabled=i===0;$("next").disabled=i===n-1;
  $("note").textContent=run.meta.note;
+ auditOpening(i);
  paintRuns();
  const c=run.load.days[i].latency;
  $("loadDay").textContent=[date(i),c.turns+" turns",c.overlap+" overlapping",seconds(c.reply.p50)+" median",seconds(c.reply.max)+" slowest"].join(" · ");

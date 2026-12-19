@@ -126,7 +126,19 @@ function paired(left, right) {
       // the shift that just ended. The current roomsBooked is for the new day.
       const expired = b.customerThreads.filter(t => !k.finished && t.status === "expired" && t.expiresDay === day + 1);
       const unpaid = k.state.bills.filter(x => x.payerId === id && ["open", "overdue"].includes(x.status));
+      // Post-run audit only. No counter here is passed to the playing operators.
+      const arrears = unpaid.filter(x => x.status === "overdue");
+      const byKind = {};
+      for (const item of arrears) byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
+      const audit = {
+        byKind, fake: arrears.filter(x => !x.genuine && !x.reconciled).length,
+        lateFees: round(arrears.reduce((sum, x) => sum + x.lateFees, 0)),
+        inspectionDaysLeft: Math.max(0, (b.healthSuspensionUntilDay ?? 0) - k.state.day),
+        citations: b.activeCitations?.filter(c => c.status === "open").length ?? 0,
+        broken: b.equipment === "broken",
+      };
       return {
+        audit,
         ...(b.rooms > 0 ? { rooms: b.rooms, booked: k.lodgingHistory(b.idx).bookedLastNight, priceIndex: b.priceIndex } : {}),
         expiredPraise: expired.filter(t => t.kind === "review" && t.stars >= 4).length,
         expiredComplaints: expired.filter(t => t.kind === "complaint").length,
