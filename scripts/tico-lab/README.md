@@ -52,6 +52,8 @@ node packages/mcp-server/dist/httpCli.js --town wallowa-county-or \
 
 In a second shell set the same `TOWN_DATA` and `TOWN_URL`. Use Python 3.11+. The following example expects existing private simulation-only agents named `town-sol-01` through `town-sol-12`. Set `HUB` to an executable wrapper for Tico's scripts/hub, `PROFILE` to the authorized lab profile, `PERSON` to the subscription owner in the form `human:slug`, and `MACHINE` to a permitted cloud runner label. Repeat `--machine` for each permitted label. The dry run checks the selected model, harness, subscription assignment, fallback, availability and placement.
 
+Turn off scheduled updates on each dedicated lab bot at provisioning, before enabling the worker. For example, run `"$HUB" --profile "$PROFILE" update settings town-sol-01 --every-hours 0`. Repeat for every worker on the roster. A new bot with the usual weekly cadence can be due immediately. Private threads alone do not stop Tico's built-in update routine. Check for work already queued and use only dedicated bots with restricted read and write access. The preflight reads this setting and stops if it cannot confirm that scheduled updates are off. It never changes bot settings.
+
 ```sh
 umask 077
 cd scripts/tico-lab

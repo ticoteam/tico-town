@@ -24,6 +24,21 @@ class MatchedTrialTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Trial(self.settings).run()
 
+    def test_scheduled_updates_must_be_off_before_dispatch(self):
+        trial = Trial(self.settings)
+        slug = trial.slug(1)
+        bot = dict(id="one", slug=slug, state="active", online=True, harness="codex",
+                   model="gpt-6.2-sol", assignment=dict(label="lab"), queued=0)
+        subscription = dict(subscriptions=dict(codex=dict(person="human:owner", kind="plan")))
+        for cadence in ({}, {"every_hours": 168}, {"every_hours": False}, {"every_hours": 0}):
+            with patch.object(trial, "hub", side_effect=[bot, subscription, cadence]) as hub:
+                if type(cadence.get("every_hours")) is int and cadence["every_hours"] == 0:
+                    self.assertEqual(trial.check(1), "bot:one")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "scheduled updates"):
+                        trial.check(1)
+                hub.assert_called_with("api", "GET", "bots/" + slug + "/updates")
+
     def test_resume_checks_trial_identity(self):
         active = dict(self.settings, send=True)
         with patch.object(Trial, "schedule") as schedule:

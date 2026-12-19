@@ -18,6 +18,16 @@ from shift import decision, work
 MODEL = "gpt-6.2-sol"
 
 
+def check_update_schedule(hub, slug):
+    """Only accept simulation workers with scheduled Tico updates disabled."""
+    settings = hub("api", "GET", f"bots/{slug}/updates")
+    hours = settings.get("every_hours")
+    if type(hours) is not int or hours != 0:
+        raise RuntimeError(
+            f"Disable scheduled updates for the dedicated lab bot {slug} before dispatch"
+        )
+
+
 def checked(bot, plan, person, machines, resume=False):
     if (
         bot.get("harness") != "codex"
@@ -86,6 +96,8 @@ def run(args, snapshot):
         bot = hub("api", "GET", "bots/" + slug)
         plan = hub("subscription", "show", slug)["subscriptions"]["codex"]
         checked(bot, plan, args.person, args.machine, args.resume)
+        if not args.resume:
+            check_update_schedule(hub, slug)
         # Use the actual Tico ID to match the reply.
         if not bot.get("id"):
             raise RuntimeError("Missing Tico bot identity")

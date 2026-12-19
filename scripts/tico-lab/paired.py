@@ -15,6 +15,7 @@ import subprocess
 import time
 import re
 
+from dispatch import check_update_schedule
 from invoice import owner_job, validate
 from shift import decision, work
 
@@ -186,6 +187,7 @@ class Trial:
             or (bot.get("status") or {}).get("state", "idle") != "idle"
         ):
             raise RuntimeError(f"Seat {i} busy before dispatch")
+        check_update_schedule(self.hub, slug)
         return "bot:" + bot["id"]
 
     def setup(self):

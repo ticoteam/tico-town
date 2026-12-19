@@ -69,6 +69,8 @@ cp scripts/tico-lab/trial.example.json "$LAB/trial.json"
 
 Replace the example's paths, machine labels and payer. Use a new private receipts directory and a unique trial name. Assign dedicated, private, simulation-only Tico workers named `town-review-01`, `town-review-02` and so on. Each needs Codex with `gpt-6.2-sol`, the selected user's subscription, cloud placement, no fallback and no real operational responsibilities. Give these seats no external integrations. Use distinct seats across overlapping runs.
 
+Turn off scheduled updates on each dedicated lab bot at provisioning, before enabling the worker. For example, run `"$HUB" --profile "$PROFILE" update settings town-review-01 --every-hours 0`. Repeat for every worker on the roster. A new bot with the usual weekly cadence can be due immediately. Private threads alone do not stop Tico's built-in update routine. Check for work already queued and use only dedicated bots with restricted read and write access. The preflight reads this setting and stops if it cannot confirm that scheduled updates are off. It never changes bot settings.
+
 ## Choose the comparison
 
 The first and second entries in a roster control different businesses in snapshot order. Subsequent pairs repeat that order with different portfolios. A roster of two means one generalist per shop. Six splits management and customers, invoices and staffing, stock and claims. Twelve separates all six jobs. Owner rosters have one reviewer per shop. Use `a`, `b`, `both` or `neither` for each switch.

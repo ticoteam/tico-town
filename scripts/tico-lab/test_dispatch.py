@@ -66,6 +66,8 @@ class DispatchTest(unittest.TestCase):
                 v = dict(
                     subscriptions={"codex": dict(kind="plan", person="human:test")}
                 )
+            elif path.endswith("/updates"):
+                v = dict(every_hours=0)
             elif path.startswith("bots/"):
                 v = dict(
                     id=path[-2:],
