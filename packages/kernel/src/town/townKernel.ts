@@ -330,6 +330,8 @@ export class JosephTownKernel {
   private timeline: TownTimelineEntry[] = [];
   private dailyHashes: TownDailyHash[] = [];
   private kpiHistory: TownKpis[] = [];
+  /** End-of-day room counts, derived on replay like KPI history. */
+  private readonly nightsByInn = new Map<number, number[]>();
   /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
   private readonly stockDemand: Uint32Array;
   /** Friday shortfalls derived on replay for reporting, keyed by business index. */
@@ -3713,6 +3715,12 @@ export class JosephTownKernel {
         }
         if (loss >= 1) this.notify(bi, "spoilage", `Spoiled ${money(loss)} unsold units of ${spoiledItems.join(", ") || "local supplies"}. Consider a smaller order or a promotion.`);
       }
+      if (b.rooms > 0) {
+        const nights = this.nightsByInn.get(bi) ?? [];
+        nights.push(b.roomsBooked);
+        if (nights.length > 7) nights.shift();
+        this.nightsByInn.set(bi, nights);
+      }
       b.dailyUnits.push(b.today.units);
       if (b.dailyUnits.length > 14) b.dailyUnits.shift();
       b.dailyStockoutUnits.push(b.today.stockoutUnits);
@@ -4829,6 +4837,20 @@ export class JosephTownKernel {
     }));
     // JSON omits undefined properties without changing the serialized order of the remaining keys.
     return cyrb53(JSON.stringify({ ...this.state, businesses, inbox: undefined }));
+  }
+
+  /** Occupancy uses physical capacity. Bookings at opening are not final occupancy. */
+  lodgingHistory(bi: number) {
+    const nights = this.nightsByInn.get(bi);
+    if (!nights?.length) return undefined;
+    const rooms = this.state.businesses[bi]!.rooms;
+    return {
+      nights: nights.length,
+      bookedLastNight: nights.at(-1)!,
+      occupiedRoomNights: nights.reduce((sum, n) => sum + n, 0),
+      capacityRoomNights: nights.length * rooms,
+      fullNights: nights.filter(n => n >= rooms).length,
+    };
   }
 
   getDailyHashes(): readonly TownDailyHash[] {

@@ -51,7 +51,7 @@ def active(items):
     ]
 
 
-def snapshot(b):
+def snapshot(b, triage=False):
     s = call(b, "get_my_business")["result"]
     o = http("/api/my-business", None, json.loads((D / "tokens.owners").read_text())[b])
     summary = {
@@ -133,8 +133,11 @@ def snapshot(b):
             t["expiresDay"],
         ),
     )
-    summary["customerThreads"] = threads[:15]
-    summary["moreCustomerThreads"] = max(0, len(threads) - 15)
+    if triage:
+        summary["customerThreads"] = threads[:15]
+        summary["moreCustomerThreads"] = max(0, len(threads) - 15)
+    else:
+        summary["customerThreads"] = active(o.get("customerThreads", []))[:10]
     summary["skus"] = [
         {
             k: x.get(k)
@@ -167,7 +170,8 @@ def run(inp):
     if op == "snapshot":
         save_state(inp.get("label", "start"))
         return dict(
-            day=day, date=h["date"], businesses={b: snapshot(b) for b in tokens}
+            day=day, date=h["date"],
+            businesses={b: snapshot(b, triage=inp.get("triage") is True) for b in tokens}
         )
     if inp["day"] != day:
         raise ValueError("stale request")

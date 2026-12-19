@@ -78,3 +78,19 @@ class ShiftTest(unittest.TestCase):
         ]
         job = work(1, 2, self.state, "Audit", 1)
         self.assertIn('"replyBeforeNextShift":["today"]', job["text"])
+
+    def test_lodging_rates_can_be_held_fixed(self):
+        a = self.state["businesses"]["a"]
+        a["rooms"] = dict(total=12, bookedTonight=6, recent=dict(fullNights=3))
+        a["priceIndex"] = 1.12
+        variable = work(1, 2, self.state, "Audit", 1, pricing=True)
+        fixed = work(1, 2, self.state, "Audit", 1, pricing=False)
+        for job in (variable, fixed):
+            self.assertIn('"fullNights":3', job["text"])
+        self.assertIn("set_business_pricing", variable["allowed"])
+        self.assertNotIn("set_business_pricing", fixed["allowed"])
+        result = dict(summary="raise", actions=[
+            dict(name="set_business_pricing", arguments=dict(priceIndex=1.15))
+        ])
+        with self.assertRaises(ValueError):
+            decision(fixed, json.dumps(result), 20)

@@ -747,7 +747,13 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
         p.stock
           ? h("div", { class: "bz-kv" }, h("span", { text: "Stock" }), h("strong", { text: `${count(p.stock.units)} / ${count(p.stock.max)} units` }), h("small", { class: "muted", text: `${money(p.stock.unitCost, true)}/unit from ${p.stock.wholesaler} · ${p.stock.leadDays}d lead` }))
           : h("div", { class: "bz-kv" }, h("span", { text: "Stock" }), h("strong", { text: "No stock (service business)" })),
-        p.rooms ? h("div", { class: "bz-kv" }, h("span", { text: "Rooms tonight" }), h("strong", { text: `${p.rooms.bookedTonight} / ${p.rooms.total} booked` })) : null,
+        p.rooms ? h("div", { class: "bz-kv" }, h("span", { text: "Rooms tonight" }),
+          h("strong", { text: `${p.rooms.bookedTonight} / ${p.rooms.total} booked` }),
+          p.rooms.recent && h("small", { class: "muted bz-occupancy", text: [
+            `${p.rooms.recent.bookedLastNight} last night`,
+            `${Math.round(100 * p.rooms.recent.occupiedRoomNights / p.rooms.recent.capacityRoomNights)}% occupied over ${p.rooms.recent.nights}n`,
+            `${p.rooms.recent.fullNights} full`,
+          ].join(" · ") })) : null,
         h("div", { class: "bz-kv" }, h("span", { text: "Today" }), h("strong", { text: `${count(p.today.visits)} visits · ${money(p.today.revenue)}` }), p.today.stockouts || p.today.turnaways ? h("small", { class: "warn", text: `${p.today.stockouts} stockouts · ${p.today.turnaways} turned away` }) : null),
         p.incomingTrucks.length ? h("div", { class: "bz-kv" }, h("span", { text: "Inbound on OR-82" }), h("strong", { text: p.incomingTrucks.map((t) => `${t.units}u day ${t.arriveDay + 1}${t.snowDelays ? " (snow)" : ""}`).join(" · ") })) : null,
       );

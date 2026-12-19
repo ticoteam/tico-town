@@ -153,6 +153,10 @@ def run(data):
         state = game.run(data)
         for b, v in state["businesses"].items():
             p = portal(b)
+            if p.get("rooms"):
+                v.update(rooms=p["rooms"], priceIndex=p.get("priceIndex"), priceLimits={
+                    key: p["rules"][key] for key in ("minPriceIndex", "maxPriceIndex")
+                })
             v.update(
                 paidOrderIds=p.get("paidOrderIds", []),
                 reviewHistory=p.get("invoiceReviews", [])[:6],

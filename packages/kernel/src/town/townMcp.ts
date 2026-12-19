@@ -579,7 +579,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
       units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0,
       ...(k.replayVersion >= 10 ? { wholesalerCreditHold: k.hasOverdueWholesalerCreditHold(b) } : {}),
     } : null,
-    rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked } : undefined,
+    rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked, recent: k.lodgingHistory(bi) } : undefined,
     skus: skuViews(k, b),
     activeOwnerRules: b.activeOwnerRules ?? [],
     recalledLots: b.skus.flatMap((sku) => sku.lots.flatMap((lot) => lot.recalledDay === undefined ? [] : [{

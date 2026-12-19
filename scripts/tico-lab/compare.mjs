@@ -127,6 +127,7 @@ function paired(left, right) {
       const expired = b.customerThreads.filter(t => t.status === "expired" && t.expiresDay === day);
       const unpaid = k.state.bills.filter(x => x.payerId === id && ["open", "overdue"].includes(x.status));
       return {
+        ...(b.rooms > 0 ? { rooms: b.rooms, booked: b.roomsBooked, priceIndex: b.priceIndex } : {}),
         expiredPraise: expired.filter(t => t.kind === "review" && t.stars >= 4).length,
         expiredComplaints: expired.filter(t => t.kind === "complaint").length,
         expiredInquiries: expired.filter(t => t.kind === "custom_inquiry").length,

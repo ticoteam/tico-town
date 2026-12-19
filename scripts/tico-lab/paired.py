@@ -61,9 +61,15 @@ class Trial:
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         if settings["reviewed"] not in ("a", "b", "both", "neither"):
             raise ValueError("Choose review arm")
+        self.pricing = settings.get("pricing", "neither")
+        if self.pricing not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which teams have pricing authority")
         self.demand = settings.get("demand", "both")
         if self.demand not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which operators see demand data")
+        self.trial_name = settings.get("trialName")
+        if self.trial_name is not None and not re.fullmatch(r"[A-Za-z0-9 -]{1,48}", self.trial_name):
+            raise ValueError("Invalid experiment label")
         self.seats = settings["roster"]
         ids = [i for roster in self.seats.values() for i in roster]
         if len(ids) != len(set(ids)) or any(
@@ -135,6 +141,24 @@ class Trial:
             print(arm, h["day"], h["minute"], flush=True)
         print("Verified seats", len(ids), flush=True)
 
+    def room(self, i):
+        """Keep a role's context across days, never across named trials."""
+        member = "bot:" + self.slug(i)
+        if self.trial_name is None:
+            return self.hub("api", "POST", "threads/dm", body={"members": [member]})["id"]
+        file = self.root / f"room-{i}.json"
+        if not file.exists():
+            room = self.hub(
+                "api", "POST", "threads",
+                body=dict(title=f"Town Lab · {self.trial_name} · {i:02d}",
+                          audience="personal", members=[member]),
+            )
+            save(file, dict(id=room["id"], audience=room.get("audience"), member=member))
+        result = read(file)
+        if result["audience"] != "personal" or result.get("member") != member:
+            raise RuntimeError("Wrong room for this role")
+        return result["id"]
+
     def messages(self, path, jobs):
         if not jobs:
             return {}
@@ -145,10 +169,7 @@ class Trial:
         checked = dict(zip(new, parallel(self.check, new), strict=True))
 
         def post(i):
-            dm = self.hub(
-                "api", "POST", "threads/dm", body={"members": ["bot:" + self.slug(i)]}
-            )
-            endpoint = "conversations/" + dm["id"] + "/messages"
+            endpoint = "conversations/" + self.room(i) + "/messages"
             message = self.hub("api", "POST", endpoint, body={"text": jobs[i]["text"]})[
                 "message"
             ]
@@ -257,7 +278,7 @@ class Trial:
 
     def clock(self, arm, day, minute, to):
         h = self.town(arm, "health")
-        if h["absoluteMinute"] == day * 1440 + to:
+        if h["absoluteMinute"] in (day * 1440 + to, (day + 1) * 1440):
             return
         result = self.town(arm, "advance", day=day, minute=minute, to=to)
         if result["absoluteMinute"] != day * 1440 + to:
@@ -279,21 +300,32 @@ class Trial:
         jobs = {}
         for a in ("a", "b"):
             states[a] = self.cached(
-                d / f"state-{a}.json", lambda: self.town(a, "snapshot", day=day)
+                d / f"state-{a}.json", lambda: self.town(a, "snapshot", day=day, triage=True)
             )
             seats = self.seats[a]
             for index, i in enumerate(seats, 1):
                 jobs[i] = work(
                     index, len(seats), states[a], self.c["goal"], 1,
                     demand=self.demand in (a, "both"),
+                    pricing=self.pricing in (a, "both"),
                 )
         operators = self.messages(d / "operators", jobs)
         stats = {}
         for a in ("a", "b"):
-            turns = [
-                decision(jobs[i], operators[i]["body"], operators[i]["ms"])
-                for i in self.seats[a]
-            ]
+            invalid = []
+            turns = []
+            for i in self.seats[a]:
+                receipt = operators[i]
+                try:
+                    turn = decision(jobs[i], receipt["body"], receipt["ms"])
+                except ValueError:
+                    # Keep the original response. Execute no part of an invalid turn.
+                    invalid.append(i)
+                    turn = decision(
+                        jobs[i], '{"summary":"Invalid operator response. No action taken.","actions":[]}',
+                        receipt["ms"],
+                    )
+                turns.append(turn)
             results = self.cached(
                 d / f"batch-{a}.json", lambda: self.town(a, "act", day=day, turns=turns)
             )
@@ -302,6 +334,7 @@ class Trial:
             )
             stats[a] = dict(
                 roles=len(turns),
+                invalid=invalid,
                 actions=len(results),
                 applied=sum(r["ok"] for r in results),
                 requests=sum(r["ok"] for r in requests),
@@ -323,11 +356,15 @@ class Trial:
         for a in ("a", "b"):
             if not self.reviewed(a):
                 continue
-            answers = {
-                queries[i]["businessId"]: validate(queries[i], owners[i]["body"])
-                for i in self.seats[a + "-owners"]
-                if i in queries
-            }
+            answers = {}
+            for i in self.seats[a + "-owners"]:
+                if i not in queries:
+                    continue
+                try:
+                    answers[queries[i]["businessId"]] = validate(queries[i], owners[i]["body"])
+                except ValueError:
+                    # Leave the request unanswered and let the simulator apply the timeout.
+                    stats[a]["invalid"].append(i)
             if answers:
                 replies = self.cached(
                     d / f"reviews-{a}.json",

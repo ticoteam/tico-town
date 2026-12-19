@@ -35,8 +35,8 @@ roles = [
     (
         "ops-specialist",
         "staff and pricing",
-        "hrRequests skus",
-        "hire_temp_staff count days, manage_staff action=give_raise|give_bonus citizenId amount requestId, run_promotion sku discountPct days",
+        "hrRequests skus rooms priceIndex priceLimits",
+        "hire_temp_staff count days, manage_staff action=give_raise|give_bonus citizenId amount requestId, run_promotion sku discountPct days, set_business_pricing priceIndex",
     ),
     (
         "finance-clerk",
@@ -75,7 +75,7 @@ def outlook(stock, rate, trucks, day, days):
     )
 
 
-def work(i, n, s, goal, days, *, demand=True):
+def work(i, n, s, goal, days, *, demand=True, pricing=True):
     if (
         n not in (2, 6, 12)
         or not 1 <= i <= n
@@ -90,6 +90,8 @@ def work(i, n, s, goal, days, *, demand=True):
     v = s["businesses"][b]
     assigned = roles[(i - 1) // 2 :: n // 2]
     tools = ", ".join(r[-1] for r in assigned)
+    if not pricing:
+        tools = tools.replace(", set_business_pricing priceIndex", "")
     keys = (
         "name cash status standingBudget payrollReserveUsd nextPayrollDay reputation customerConfidence activeOwnerRules last7Days previousRejections".split()
         + (" ".join(r[2] for r in assigned)).split()
@@ -132,6 +134,12 @@ def work(i, n, s, goal, days, *, demand=True):
             "Do not submit a direct payment on those. Owner replies release the exact bill automatically. "
             "Dispute confirmed fraud or overbilling, even above your limit. Check paidOrderIds for duplicates. "
             "Three overdue bills suspend service. Clear verified overdue and due bills to reopen."
+        )
+    if "rooms" in view:
+        review["lodging"] = (
+            "Room capacity cannot be replenished like a product. Check existing bookings and guest commitments. "
+            + ("Set the price index relative to the 1.0 local baseline within limits. Higher rates may reduce bookings."
+               if pricing else "Keep the business price index unchanged.")
         )
     if any(r[0] == "customer-rep" for r in assigned):
         review["replyBeforeNextShift"] = [

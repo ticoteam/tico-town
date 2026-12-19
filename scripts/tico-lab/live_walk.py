@@ -28,11 +28,13 @@ def walk(page, width):
     page.locator("#god-filter").select_option("mcp")
     expect(page.locator("#god-dir button")).to_have_count(2)
     names = []
+    inns = []
     for token in tokens.values():
         info = page.request.get(
             base + "/api/my-business", headers={"Authorization": "Bearer " + token}
         ).json()
         names.append(info["name"])
+        inns.append((info.get("rooms") or {}).get("recent"))
 
     def select(name):
         page.locator("#god-search").fill(name)
@@ -48,6 +50,9 @@ def walk(page, width):
         expect(page.locator("#bz-connect")).to_have_text("Disconnect")
         expect(page.locator("#biz-mode")).to_contain_text(names[i])
         expect(page.locator("#bz-brief")).to_be_visible()
+        if inns[i]:
+            expect(page.locator("#bz-ops-info .bz-occupancy")).to_contain_text("last night")
+            expect(page.locator("#bz-ops-info .bz-occupancy")).to_contain_text("occupied")
         for days in [1, 3, 7, 14]:
             page.locator("#bz-horizon").select_option(str(days))
             expect(page.locator("#bz-brief-items strong")).to_have_count(4)
@@ -63,6 +68,8 @@ def walk(page, width):
         page.locator("#bz-connect").click()
         expect(page.locator("#bz-ai-team")).to_be_empty()
         expect(page.locator("#bz-brief-items")).to_be_empty()
+        expect(page.locator("#bz-asks")).to_be_empty()
+        expect(page.locator("#bz-ops-info")).to_be_empty()
         expect(page.locator("#bz-brief")).to_be_hidden()
     page.locator("#tab-god").click()
     page.locator("#god-search").fill("")
@@ -72,7 +79,7 @@ def walk(page, width):
     page.locator("#god-connect").click()
     expect(page.locator("#god-connect")).to_have_text("Disconnect")
     assert not errors
-    print(json.dumps(dict(width=width, businesses=2, ok=True)), flush=True)
+    print(json.dumps(dict(width=width, businesses=2, occupancy=sum(bool(x) for x in inns), ok=True)), flush=True)
 
 
 if __name__ == "__main__":
