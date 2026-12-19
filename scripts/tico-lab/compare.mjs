@@ -122,12 +122,12 @@ function paired(left, right) {
     const day = k.now / 1440 - 1;
     const businesses = ids.map(id => {
       const b = k.business(id);
-      // At midnight the next day has not yet opened. Attribute expirations to
-      // the day whose opening step actually processed them.
-      const expired = b.customerThreads.filter(t => t.status === "expired" && t.expiresDay === day);
+      // rollDay starts the next day immediately. Opening expirations belong to
+      // the shift that just ended. The current roomsBooked is for the new day.
+      const expired = b.customerThreads.filter(t => !k.finished && t.status === "expired" && t.expiresDay === day + 1);
       const unpaid = k.state.bills.filter(x => x.payerId === id && ["open", "overdue"].includes(x.status));
       return {
-        ...(b.rooms > 0 ? { rooms: b.rooms, booked: b.roomsBooked, priceIndex: b.priceIndex } : {}),
+        ...(b.rooms > 0 ? { rooms: b.rooms, booked: k.lodgingHistory(b.idx).bookedLastNight, priceIndex: b.priceIndex } : {}),
         expiredPraise: expired.filter(t => t.kind === "review" && t.stars >= 4).length,
         expiredComplaints: expired.filter(t => t.kind === "complaint").length,
         expiredInquiries: expired.filter(t => t.kind === "custom_inquiry").length,
