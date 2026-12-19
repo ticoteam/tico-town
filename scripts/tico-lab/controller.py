@@ -168,15 +168,26 @@ def run(inp):
         save_state("end")
         http("/api/tick", dict(days=inp["days"]))
         return http("/health")
-    if op == "act":
+    if op in ("act", "partial"):
         turns = inp["turns"]
-        if len(turns) not in (2, 6, 12):
+        seats = inp["seats"] if op == "partial" else len(turns)
+        if type(seats) is not int or seats not in (2, 6, 12) or not turns:
             raise ValueError("Unexpected number of turns")
+        missing = inp["missing"] if op == "partial" else []
+        if (
+            not isinstance(missing, list)
+            or any(type(i) is not int or not 1 <= i <= seats for i in missing)
+            or len(set(missing)) != len(missing)
+            or len(missing) + len(turns) != seats
+            or (op == "partial" and not missing)
+        ):
+            raise ValueError("Every missing seat must be declared exactly once")
+        available = [i for i in range(1, seats + 1) if i not in missing]
         roster = dict(
             day=day, date=h["date"], businesses={b: dict(name=b) for b in tokens}
         )
-        for i, t in enumerate(turns, 1):
-            job = work(i, len(turns), roster, "Validate", 1)
+        for i, t in zip(available, turns, strict=True):
+            job = work(i, seats, roster, "Validate", 1)
             expected = decision(job, json.dumps(t), t["ms"])
             if t != expected:
                 raise ValueError("Check role, turn order and business scope")
@@ -186,6 +197,8 @@ def run(inp):
         # One controller per town. A partial receipt blocks all accidental retries.
         with receipt.open("x") as out:
             out.write("[]")
+        if missing:
+            (D / f"{day}-missing.json").write_text(json.dumps(missing))
         results = []
         for turn in inp["turns"]:
             b = turn["businessId"]

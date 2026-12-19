@@ -90,3 +90,24 @@ This expects one handoff from scripted to external control after the warmup. The
 * `drills.case(wave, seat)` creates one self-contained rule and a case identifier. Give the operator only the returned `text`. Pass the private case and raw reply to `drills.score`. An eight-wave run with seats 1–12 covers six topics, balanced on either side of each decision boundary. Keep these probes separate from the game.
 * `hub_load.py` is for a disposable Tico server with no enrolled workers. Use an empty data volume and a team name beginning with `Town Lab`. Run inside the server container. The default is twelve waves, rotating 2, 6 and 12 clients. The December run set `WAVES=90 DELAY=54`. The script creates synthetic agents and conversations. It stops on failure and emits one NDJSON timing record per wave. Dispose of the isolated server after collecting results.
 * `town.py` is an optional single-business MCP client. Its sibling file `town-url` must contain the trusted private MCP endpoint. Supply only the matching business's `TOWN_MCP_TOKEN` in the environment. It is independent of the multi-agent controller.
+
+### Closing a shift after a timeout
+
+Pick a response deadline before an experiment. Record the difference between time waiting for subscription capacity, time leased before harness startup and time generating a response. Treat a lease as a worker reservation. The agent may still be waiting to start.
+
+If the deadline passes and some seats have no result, a controller may close the shift with just the verified turns. Check for an incomplete dispatch first. The controller requires explicit missing seats, validates the original role assignments and blocks any subsequent attempts for that simulated day. This example matches the deadline used in the December run. Only use it when seats 6, 10 and 12 are the missing responders.
+
+```python
+import json
+from pathlib import Path
+
+folder = Path("receipts-350")
+seats = range(1, 13)
+missing = [6, 10, 12]
+assert all((folder / f"send-{i}.json").exists() for i in seats)
+assert [i for i in seats if not (folder / f"result-{i}.json").exists()] == missing
+turns = [json.loads((folder / f"result-{i}.json").read_text())["turn"] for i in seats if i not in missing]
+print(json.dumps(dict(op="partial", day=350, seats=12, missing=missing, turns=turns)))
+```
+
+Pass this JSON to `controller.py` in the trusted environment. Retain late replies only for timing analysis. Let queued work drain before reusing those agents. If the plan is saturated, keep the remaining shifts under their standing policies and record the absence of new decisions.

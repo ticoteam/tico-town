@@ -69,3 +69,24 @@ class BatchTest(unittest.TestCase):
                 self.c.run(self.batch)
             self.assertFalse((self.c.D / "10-batch.json").exists())
             call.assert_not_called()
+
+    def test_explicit_absences_preserve_seat_and_close_shift(self):
+        with (
+            patch.object(self.c, "save_state"),
+            patch.object(self.c, "http", return_value=self.state),
+            patch.object(self.c, "call", return_value=dict(ok=True)) as call,
+        ):
+            batch = dict(
+                self.batch, op="partial", seats=2, missing=[1], turns=self.turns[1:]
+            )
+            for bad in [[1, 1], [], [0], [2]]:
+                with self.assertRaises(ValueError):
+                    self.c.run(dict(batch, missing=bad))
+            self.assertFalse(call.called)
+            self.assertEqual([r["agent"] for r in self.c.run(batch)], [2])
+            self.assertEqual(call.call_args.args[0], "b")
+            self.assertEqual(
+                json.loads((self.c.D / "10-missing.json").read_text()), [1]
+            )
+            with self.assertRaises(ValueError):
+                self.c.run(self.batch)
