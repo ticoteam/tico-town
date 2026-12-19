@@ -118,7 +118,7 @@ python3 scripts/tico-lab/report.py "$LAB/report"
 python3 scripts/tico-lab/report_walk.py "$LAB/report/index.html"
 ```
 
-The last step uses Playwright Chromium on the cloud host. Share `index.html` and `outcomes.csv` after reviewing the labels. The comparison checks matching clocks, daily hashes and final replay state. The report cross-checks invoice counts, timing summaries and per-day arrears. It includes simulated company names and run times. Keep raw replays, service logs, credentials, controller settings, receipts, prompts and role replies out of the report. Private messages are never required to read it.
+The last step uses Playwright Chromium on the cloud host. Share `index.html`, `outcomes.csv` and `cloud-load.csv` after reviewing the labels. Each row in the cloud CSV groups turns by role, session type or active lab runs at start. Sum just one dimension to avoid counting the same turns three times. Durations use milliseconds. Add an optional `loadNote` to a trial entry to explain an incident such as a budget hold in the dashboard. The comparison checks matching clocks, daily hashes and final replay state. The report cross-checks invoice counts, timing summaries and per-day arrears. It includes simulated company names and run times. Keep raw replays, service logs, credentials, controller settings, receipts, prompts and role replies out of the report. Private messages are never required to read it.
 
 Inspect activity on the next opening before interpreting sales or shortages. Closed businesses can record very little lost demand. A long delay before claim suggests checking Tico placement and budget holds. A long active turn suggests inspecting the workload. Neither timing alone proves a cause.
 

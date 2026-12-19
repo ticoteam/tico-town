@@ -58,7 +58,8 @@ details{margin-top:13px}details p{margin-top:8px}
 #runs button{flex:1;min-width:0;background:#457065;border-radius:4px 4px 0 0;border:0;padding:0}
 #runs button[aria-pressed=true]{background:#c35827}
 #runs button:hover{background:#233f38}
-#loadDay{margin:10px 0}
+#loadDay,#queueNote{margin:10px 0}
+#groups th:first-child{min-width:100px}#groups thead th{min-width:68px}
 #drillGrid{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 7px}
 #drillGrid button{font-size:14px;padding:8px 13px}
 #drillGrid button[aria-pressed=true]{background:var(--dark);color:white}
@@ -139,9 +140,25 @@ figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
 <div id="load" class="scroll"></div>
 <details><summary>Action breakdown</summary><div class="scroll" id="tools"></div></details>
 <details><summary>Read the measurements</summary>
-<p class="muted">A turn is one completed Sol response, including resumed sessions. Overlap counts intersecting run intervals. Claim time measures dispatch until Tico claims the turn. Reply time runs from message creation to the posted answer and includes queueing. Percentiles use the nearest rank. Intervals between shifts do not count as latency. The winter owner trial includes four delayed replies after the hourly run limit was reached.</p>
+<p class="muted">A turn is one completed Sol response, including resumed sessions. Overlap counts intersecting run intervals. Claim time measures dispatch until Tico claims the turn. Reply time runs from message creation to the posted answer and includes queueing. Percentiles use the nearest rank. Intervals between shifts do not count as latency.</p>
 <p class="muted">Revenue and spending use the simulator’s cumulative counters. Cash changes are not net profit. Stockouts count failed shopping attempts. Unfilled units count missing quantities. A suspended business can have fewer recorded stockouts because it serves fewer customers. Each scripted result comes from the same starting town with the regular diligent policy in control.</p>
 </details>
+</section>
+<section>
+<div class="flex"><div><div class="kicker">Across all matched trials</div>
+<h3>How long did Tico take to respond?</h3></div>
+<div><label for="groupBy">Group turns by</label>
+<select id="groupBy">
+<option value="concurrency">Active runs at start</option>
+<option value="session">Session</option>
+<option value="portfolio">Role</option>
+</select></div></div>
+<p class="muted" id="queueNote"></p>
+<div id="groups" class="scroll" aria-live="polite"></div>
+<p class="muted">Active runs include this turn and any other trial runs active when it started. A long queue can end when fewer runs are active. This sample covers the lab only. Tasks vary by role and shift, so the table cannot establish a capacity limit.</p>
+<details><summary>How to read these times</summary>
+<p class="muted">Claim measures the wait from dispatch until Tico picked up the turn. The count over five seconds uses only turns with a recorded claim time. Run measures start to completion. Reply measures dispatch to the posted answer. Each 95th percentile is calculated separately, so adding the columns can be misleading.</p>
+<div id="loadNotes" class="muted"></div></details>
 </section>
 <section id="drill" hidden>
 <div class="flex"><div><div class="kicker">Separate scripted experiment</div>
@@ -213,6 +230,22 @@ function stats(){
  for(const [name,value] of [["Matched trials",data.runs.length],["Verified Sol turns",fmt(all.turns)],["Peak live runs",all.overlap],["Median reply",seconds(all.reply.p50)]]){
    const box=el("div");box.append(el("dt",name),el("dd",value));$("total").append(box);
  }
+}
+function groupTurns(){
+ const key=$("groupBy").value;
+ const rows=data.groups.filter(r=>r.dimension===key);
+ const all=data.all;
+ if(sum(rows,"turns")!==all.turns)throw new Error("Incomplete turn groups");
+ $("queueNote").textContent=fmt(all.turns)+" turns · "+seconds(all.reply.p95)+" at the 95th percentile · "+
+    fmt(sum(rows,"claimsOver5s"))+" of "+fmt(sum(rows,"claims"))+" recorded claims took over five seconds.";
+ table("groups",[$("groupBy").selectedOptions[0].textContent,"Turns","Claims > 5s","Claim p95","Run p95","Reply median","Reply p95","Slowest reply"],
+   rows.map(r=>[r.group.charAt(0).toUpperCase()+r.group.slice(1),fmt(r.turns),fmt(r.claimsOver5s)+" / "+fmt(r.claims),
+    seconds(r.p95ClaimMs),seconds(r.p95RunMs),seconds(r.medianReplyMs),seconds(r.p95ReplyMs),seconds(r.maxReplyMs)]));
+}
+$("groupBy").onchange=groupTurns;
+groupTurns();
+for(const {meta} of data.runs){
+ if(meta.loadNote)$("loadNotes").append(el("p",meta.title+" · "+meta.loadNote));
 }
 function redraw(){
  const hotel=run.sim.a.daily[0].businesses[0].rooms>0;

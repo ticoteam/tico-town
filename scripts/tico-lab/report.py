@@ -3,16 +3,51 @@
 Run with a directory containing trials.json and data/<name>-{load,measured}.json.
 """
 
+from bisect import bisect_left, bisect_right
 import csv
 import json
 import re
 import sys
 from pathlib import Path
-from measure import latency, read
+from measure import latency, percentile, read
+
+
+def load_groups(timeline):
+    """Compare runs at the instant Tico starts them, including concurrent trials."""
+    starts = sorted(t["started"] for t in timeline)
+    ends = sorted(t["finished"] for t in timeline)
+    sizes = ["One", "2–4", "5–8", "9–12", "13+"]
+    groups = {"concurrency": {label: [] for label in sizes}, "session": {}, "portfolio": {}}
+    for r in timeline:
+        # Half-open intervals include every simultaneous start and exclude every simultaneous end.
+        stamp = r["started"]
+        active = bisect_right(starts, stamp) - bisect_right(ends, stamp)
+        band = sizes[bisect_left([1, 4, 8, 12], active)] if active else "Zero"
+        groups["concurrency"].setdefault(band, []).append(r)
+        for key in ("session", "portfolio"):
+            groups[key].setdefault(r[key], []).append(r)
+    rows = []
+    for dimension, buckets in groups.items():
+        for group, members in buckets.items():
+            if not members:
+                continue
+            claims = [r["claimMs"] for r in members if r["claimMs"] is not None]
+            replies = [r["replyMs"] for r in members]
+            durations = [r["finished"] - r["started"] for r in members]
+            rows.append(dict(
+                dimension=dimension, group=group, turns=len(members),
+                claims=len(claims), claimsOver5s=sum(ms > 5000 for ms in claims),
+                p95ClaimMs=percentile(claims, 95), p95RunMs=percentile(durations, 95),
+                medianReplyMs=percentile(replies, 50), p95ReplyMs=percentile(replies, 95),
+                maxReplyMs=max(replies),
+            ))
+    return rows
 
 
 def assemble(directory):
     manifest = read(directory / "trials.json")
+    if not manifest or len({x["name"] for x in manifest}) != len(manifest):
+        raise ValueError("Expected a nonempty list with distinct trial names")
     runs, timeline, rows = [], [], []
     for meta in manifest:
         name = meta["name"]
@@ -86,7 +121,7 @@ def assemble(directory):
             if (not v["verified"] or len(original) != 2
                     or [(b["id"], b["start"]) for b in v["companies"]] != original):
                 raise ValueError("Mismatched stock experiments")
-    return dict(runs=runs, all=latency(timeline), drills=drills), rows
+    return dict(runs=runs, all=latency(timeline), drills=drills, groups=load_groups(timeline)), rows
 
 
 def build(directory):
@@ -94,10 +129,11 @@ def build(directory):
     raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     text = Path(__file__).with_name("report.html").read_text()
     (directory / "index.html").write_text(text.replace("/*INSERT_DATA*/null", raw))
-    with (directory / "outcomes.csv").open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    for name, records in [("outcomes", rows), ("cloud-load", payload["groups"])]:
+        with (directory / f"{name}.csv").open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(records[0]))
+            writer.writeheader()
+            writer.writerows(records)
     print(json.dumps(payload["all"]))
 
 

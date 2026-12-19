@@ -16,6 +16,13 @@ def check(path, width, browser):
     count = page.locator("#trial option").count()
     if width in (390, 1280):
         page.screenshot(path=str(path.parent / f"preview-{width}.png"))
+    turns = int(page.locator("#total dd").nth(1).inner_text().replace(",", ""))
+    for key in ("portfolio", "session", "concurrency"):
+        page.select_option("#groupBy", key)
+        totals = page.locator("#groups tbody td:first-of-type").all_text_contents()
+        assert sum(int(v.replace(",", "")) for v in totals) == turns
+        assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 1
+        assert "NaN" not in page.locator("#groups").inner_text()
     checks = 0
     for i in range(count):
         page.select_option("#trial", index=i)
