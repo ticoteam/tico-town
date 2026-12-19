@@ -60,6 +60,16 @@ def latency(rows):
     )
 
 
+def portfolio(seats, ordinal, owner):
+    if owner:
+        return "Owner"
+    return {
+        2: ["Generalist"],
+        6: ["Management & customers", "Invoices & staffing", "Stock & claims"],
+        12: ["Management", "Invoices", "Operations", "Customers", "Staffing", "Claims"],
+    }[seats][ordinal // 2]
+
+
 def measure(settings, partial=False):
     root = Path(settings["directory"])
     rows, days = [], []
@@ -90,9 +100,13 @@ def measure(settings, partial=False):
                 tools=dict(Counter(x["tool"] for x in actions if x["ok"])),
                 rejected=dict(Counter(x["tool"] for x in actions if not x["ok"])),
             )
+            businesses = list(read(folder / f"state-{arm}.json")["businesses"])
+            if len(businesses) != 2:
+                raise ValueError("Expected exactly two trial businesses")
             for owner in (False, True):
                 path = folder / ("owners" if owner else "operators")
-                for seat in roster.get(arm + ("-owners" if owner else ""), []):
+                seats = roster.get(arm + ("-owners" if owner else ""), [])
+                for ordinal, seat in enumerate(seats):
                     sent = path / f"sent-{seat}.json"
                     if owner and not sent.exists():
                         continue
@@ -107,6 +121,8 @@ def measure(settings, partial=False):
                     phases = timing.get("phases") or {}
                     rows.append(dict(
                         day=day, arm=arm, owner=owner,
+                        business=businesses[ordinal % 2],
+                        portfolio=portfolio(len(roster[arm]), ordinal, owner),
                         session=response["session_kind"],
                         replyMs=response["ms"], claimMs=timing.get("send_to_claim_ms"),
                         harnessMs=phases.get("harness_started"),

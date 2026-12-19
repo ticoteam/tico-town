@@ -55,6 +55,15 @@ def assemble(directory):
         timing = load.pop("timings")
         if latency(timing) != load["latency"]:
             raise ValueError("Timing summary disagrees with receipts")
+        known = {b["id"] for b in measured["a"]["outcomes"]}
+        if any(r["business"] not in known or not r["sent"] <= r["started"] <= r["finished"]
+               for r in timing):
+            raise ValueError("Invalid shift assignment or run interval")
+        load["intervals"] = [
+            {k: row[k] for k in ("day", "arm", "business", "portfolio", "session",
+                                  "sent", "started", "finished", "replyMs")}
+            for row in timing
+        ]
         timeline.extend(timing)
         runs.append(dict(meta=meta, sim=measured, load=load))
     return dict(runs=runs, all=latency(timeline)), rows

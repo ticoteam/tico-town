@@ -67,6 +67,20 @@ nav{grid-template-columns:1fr;gap:9px;padding:16px 0}
 th,td{padding:9px 4px}table{font-size:12px}thead th{font-size:11px}
 figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
 }
+#timeRange{margin:10px 0 5px}
+.turn-line{display:grid;grid-template-columns:30% minmax(0,1fr) 76px;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--rule);font-size:13px}
+.turn-line.slow{background:#fff1dd}
+.turn-line strong{text-align:right;font-size:14px}
+.operator{font-weight:650}.operator small{display:block;font-size:11px;font-weight:450}
+.turn-rail{height:12px;border-radius:5px;background:#eef2ee;position:relative}
+.turn-rail span{position:absolute;top:0;bottom:0;background:#b4c9bf;border-radius:3px}
+.turn-rail .executing{background:var(--dark)}
+.turn-rail i{position:absolute;background:#e08132;width:3px;top:-4px;bottom:-4px}
+#traceInfo{margin:9px 0}
+@media(max-width:690px){
+.turn-line{grid-template-columns:minmax(0,1fr) 70px;gap:5px}
+.turn-rail{grid-row:2;grid-column:1/-1}
+}
 </style>
 <header><svg viewBox="0 0 710 290" aria-hidden="true"><circle cx="560" cy="113" r="70" fill="#e9b56b"/>
 <path fill="#316754" d="M0 290L142 182 198 196 315 73 349 104 392 46 470 140 504 108 586 172 647 127 710 149V290"/>
@@ -98,7 +112,13 @@ figure svg{height:195px}.flex{gap:8px}#note{font-size:14px}
 <section><div class="flex"><h3>Tico cloud load</h3><span class="tag">Sol · Subscription</span></div>
 <p class="muted">All businesses in this trial. Bar height is the slowest reply on each shift. Select a bar to inspect that day.</p>
 <div id="runs"></div><div class="flex muted"><span>First shift</span><span id="longest"></span><span>Last shift</span></div>
-<div id="loadDay"></div><div id="load" class="scroll"></div>
+<div id="loadDay"></div>
+<details id="tracePanel"><summary>Inspect individual cloud runs</summary>
+<label for="scope">Show turns from</label>
+<select id="scope"><option value="day">Selected shift</option><option value="peak">Peak across all trials</option><option value="slow">Slowest reply across all trials</option></select>
+<div class="muted" id="timeRange"></div>
+<div id="trace" role="group"></div><p id="traceInfo" class="muted"></p></details>
+<div id="load" class="scroll"></div>
 <details><summary>Action breakdown</summary><div class="scroll" id="tools"></div></details>
 <details><summary>Read the measurements</summary>
 <p class="muted">A turn is one completed Sol response, including resumed sessions. Overlap counts intersecting run intervals. Claim time measures dispatch until Tico claims the turn. Reply time runs from message creation to the posted answer and includes queueing. Percentiles use the nearest rank. Intervals between shifts do not count as latency. The winter owner trial includes four delayed replies after the hourly run limit was reached.</p>
@@ -225,7 +245,8 @@ function redraw(){
    ["Median reply",x=>seconds(x.latency.reply.p50)],["95th percentile",x=>seconds(x.latency.reply.p95)],
    ["Slowest reply",x=>seconds(x.latency.reply.max)],["Applied actions",x=>x.applied+" / "+x.actions],
    ["Invalid responses",x=>x.invalid],["Payment requests",x=>x.requests],
-   ["Owner payments",x=>x.paid],
+   ["Owner payments",x=>x.paid],["Peer notes delivered",x=>x.peerNotes||0],
+   ["New sessions",x=>x.latency.sessions.new||0],["Resumed sessions",x=>x.latency.sessions.resumed||0],
  ].map(([label,f])=>[label,f(run.load.arms.a),f(run.load.arms.b)]));
  const combos=Object.values(run.load.arms);
  const tools=[...new Set(combos.flatMap(x=>Object.keys(x.tools).concat(Object.keys(x.rejected))))].sort();
@@ -239,7 +260,55 @@ function redraw(){
  }));
  draw();
 }
-function setDay(i){$("cursor").value=i;draw()}
+const turns=data.runs.flatMap(r=>r.load.intervals.map(t=>({...t,meta:r.meta,
+ businessName:r.sim[t.arm].outcomes.find(o=>o.id===t.business).name
+}))).sort((a,b)=>a.sent-b.sent);
+const spans=turns.flatMap(t=>[[t.started,1],[t.finished,-1]]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+let high=0,active=0,peakAt;
+for(const [time,change] of spans){
+ active+=change;
+ if(active>high){high=active;peakAt=time;}
+}
+if(high!==data.all.overlap)throw new Error("Run overlap differs from measured peak");
+const longest=turns.reduce((p,t)=>p.replyMs<t.replyMs?t:p);
+const peakSet=turns.filter(t=>t.started<=peakAt&&t.finished>peakAt);
+function paintRuns(){
+ const scope=$("scope").value;
+ const focus=scope==="slow"?longest:undefined;
+ const rows=scope==="peak"?peakSet:
+   turns.filter(t=>focus?(t.meta.name===focus.meta.name&&t.day===focus.day):
+     t.meta===run.meta&&t.day===run.load.days[+$("cursor").value].day);
+ const left=Math.min(...rows.map(r=>r.sent)),right=Math.max(...rows.map(r=>r.finished));
+ const percent=ms=>(ms*100/Math.max(1,right-left))+"%";
+ const trialLabels=[...new Set(rows.map(t=>t.meta.title))].join(" + ");
+ const start=new Date(left).toISOString().slice(11,19);
+ $("timeRange").textContent=trialLabels+" · "+start+" UTC · "+seconds(right-left)+" window";
+ $("trace").replaceChildren(...rows.map((t,i)=>{
+   const line=el("div",undefined,"turn-line");
+   const rail=el("div",undefined,"turn-rail");
+   function segment(start,end,kind){
+     const part=el("span",undefined,kind);
+     part.style.left=percent(start-left);part.style.width=percent(end-start);
+     rail.append(part);
+   }
+   segment(t.sent,t.started,"pending");segment(t.started,t.finished,"executing");
+   if(scope==="peak"){
+     const tick=el("i");tick.style.left=percent(peakAt-left);rail.append(tick);
+   }
+   const label=el("div",t.businessName+" · "+t.portfolio,"operator");
+   const sub=el("small",t.meta[t.arm]+" · "+t.session+" · "+seconds(t.started-t.sent)+" waiting");
+   label.append(sub);
+   line.append(label,rail,el("strong",seconds(t.replyMs)));
+   if(t===focus)line.classList.add("slow");
+   return line;
+ }));
+ $("trace").setAttribute("aria-label",rows.length+" Sol runs");
+ $("traceInfo").textContent=scope==="peak"?
+    rows.length+" runs were active at the marked instant. These include every trial in flight at that instant.":
+    rows.length+" turns. Pale bars show time before claim. Dark bars show execution through run completion. The number at right is time to the posted reply.";
+}
+$("scope").onchange=paintRuns;
+function setDay(i){$("cursor").value=i;$("scope").value="day";draw()}
 function draw(){
  if(!run)return;
  const i=+$("cursor").value,key=$("metric").value,[label,format,desc]=metrics[key];
@@ -277,11 +346,13 @@ function draw(){
  }));
  $("prev").disabled=i===0;$("next").disabled=i===n-1;
  $("note").textContent=run.meta.note;
+ paintRuns();
  const c=run.load.days[i].latency;
  $("loadDay").textContent=[date(i),c.turns+" turns",c.overlap+" overlapping",seconds(c.reply.p50)+" median",seconds(c.reply.max)+" slowest"].join(" · ");
  Array.from($("runs").children).forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
 }
 function selectTrial(){
+ $("scope").value="day";
  run=data.runs[+$("trial").value];
  options("store",[["","Both businesses"],...run.sim.a.outcomes.map(b=>[b.id,b.name])]);
  $("when").textContent=date(0)+" – "+date(run.sim.days-1)+" · "+run.sim.days+" simulated days";
@@ -291,7 +362,7 @@ function selectTrial(){
  redraw();
 }
 stats();options("trial",data.runs.map((r,i)=>[i,r.meta.title]));
-$("trial").onchange=selectTrial;$("store").onchange=redraw;$("metric").onchange=draw;$("cursor").oninput=draw;
+$("trial").onchange=selectTrial;$("store").onchange=redraw;$("metric").onchange=draw;$("cursor").oninput=()=>setDay(+$("cursor").value);
 $("prev").onclick=()=>setDay(+$("cursor").value-1);$("next").onclick=()=>setDay(+$("cursor").value+1);
 window.addEventListener("resize",draw);selectTrial();
 </script></html>

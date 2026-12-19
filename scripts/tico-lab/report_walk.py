@@ -19,6 +19,20 @@ def check(path, width, browser):
     checks = 0
     for i in range(count):
         page.select_option("#trial", index=i)
+        page.locator("#tracePanel summary").click()
+        for scope in ("peak", "slow", "day"):
+            page.select_option("#scope", scope)
+            total = page.locator("#trace .turn-line").count()
+            assert total >= 1
+            if scope == "peak":
+                assert total == page.locator(".turn-rail i").count()
+                assert total == int(page.locator("#total dd").nth(2).inner_text())
+            if scope == "slow":
+                expect(page.locator(".turn-line.slow")).to_have_count(1)
+            if scope == "day":
+                assert str(total) + " turns" in page.locator("#loadDay").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 1
+        page.locator("#tracePanel summary").click()
         page.locator("#prev").click()
         page.locator("#next").click()
         expect(page.locator("#next")).to_be_disabled()
