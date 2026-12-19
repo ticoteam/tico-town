@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime as dt, timezone
 from pathlib import Path
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -46,6 +47,8 @@ def invoke(cmd, body=None, timeout=80):
         timeout=timeout,
     )
     if out.returncode:
+        if out.returncode == 255:
+            raise ConnectionError(f"Lost connection to {Path(cmd[0]).name}")
         if "rate_limited" in (out.stderr + out.stdout):
             raise TimeoutError("Tico rate limited")
         raise RuntimeError(
@@ -57,6 +60,20 @@ def invoke(cmd, body=None, timeout=80):
 class Trial:
     def __init__(self, settings):
         self.c = settings
+        if type(settings.get("send", False)) is not bool:
+            raise ValueError("send must be a JSON boolean")
+        if (any(type(settings.get(k)) is not int for k in ("start", "end"))
+                or not 0 <= settings["start"] < settings["end"] <= 1461):
+            raise ValueError("Choose a nonempty date range inside the simulator")
+        for key in ("cadence", "timeout"):
+            if key in settings and (type(settings[key]) is not int or settings[key] <= 0):
+                raise ValueError(f"{key} must be positive seconds")
+        if not settings.get("payer") or not settings.get("machines") or not settings.get("goal"):
+            raise ValueError("Specify a payer, cloud placement and goal")
+        towns = settings["towns"]
+        if (set(towns) != {"a", "b"} or towns["a"] == towns["b"]
+                or not all(re.fullmatch(r"[a-z0-9-]+", x) for x in towns.values())):
+            raise ValueError("Use two distinct private town targets")
         self.root = Path(settings["directory"])
         self.root.mkdir(exist_ok=True, parents=True, mode=0o700)
         if settings["reviewed"] not in ("a", "b", "both", "neither"):
@@ -120,7 +137,16 @@ class Trial:
             fields["reviewDue"] = self.due in (arm, "both")
         if not re.fullmatch(r"[a-z0-9-]+", target):
             raise ValueError("Unexpected town")
-        return invoke([self.c["controller"], target], dict(op=op, **fields), 120)
+        # A lost mutating reply may hide a committed change. Retry reads only.
+        command = [self.c["controller"], target]
+        body = dict(op=op, **fields)
+        try:
+            return invoke(command, body, 120)
+        except ConnectionError:
+            if op not in ("health", "snapshot", "pending"):
+                raise
+            time.sleep(2)
+            return invoke(command, body, 120)
 
     def hub(self, *args, body=None):
         for delay in [0, 30, 60, 90]:
@@ -169,6 +195,10 @@ class Trial:
             raise RuntimeError("Seat identity mismatch")
         for arm in ("a", "b"):
             h = self.town(arm, "health")
+            if not (self.root / str(self.c["start"])).exists() and (
+                h["day"] != self.c["start"] or h["minute"] != 0
+            ):
+                raise ValueError("Expected both fresh towns at the configured midnight")
             print(arm, h["day"], h["minute"], flush=True)
         print("Verified seats", len(ids), flush=True)
 
@@ -410,6 +440,16 @@ class Trial:
         print(now(), "complete", day, stats, flush=True)
 
     def run(self):
+        if self.c.get("send") is not True:
+            raise RuntimeError("Dry run configuration")
+        with (self.root / ".controller.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            recipe = {k: v for k, v in self.c.items() if k not in ("timeout", "cadence", "send")}
+            if self.cached(self.root / "recipe.json", lambda: recipe) != recipe:
+                raise ValueError("The receipt directory belongs to a different trial")
+            self.schedule()
+
+    def schedule(self):
         start = time.monotonic()
         pending = [
             i
