@@ -278,7 +278,8 @@ interface TownApprovalOptions {
 }
 
 export interface ExpenseRecord {
-  source: "temp_booking" | "lease" | "payroll_register" | "lodging_tax_register";
+  source: "temp_booking" | "lease" | "payroll_register" | "lodging_tax_register"
+    | "utility_account" | "permit_register" | "inspection_register";
   day: number;
   payee: string;
   principal: number;
@@ -2100,7 +2101,9 @@ export class JosephTownKernel {
       const leaseBill = this.issueBill(bi, "rent", landlord, rent, 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
       this.linkExpense(leaseBill, "lease", landlord, rent, `${ctx.date.slice(0, 7)} · ${st.address}`);
       const util = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[bi]!]!, hdd, ctx.cpi.utilities);
-      this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
+      const electricBill = this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
+      this.linkExpense(electricBill, "utility_account", "Pacific Power", util,
+        `${prevMonth} · ${st.address} · ${Math.round(hdd)} heating degree-days`);
       if (b.payrollThisMonth > 0) {
         const payee = "Oregon Employment Dept & IRS";
         const tax = b.payrollThisMonth * taxRate;
@@ -2382,8 +2385,10 @@ export class JosephTownKernel {
       const hasOpenPermit = this.state.bills.some((x) => x.payerId === b.id && x.kind === "permit_renewal" && (x.status === "open" || x.status === "overdue"));
       if (!hasOpenPermit) {
         const fee = money(185 + this.streams.adversity.int(131, day, b.idx, 72));
-        this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, fee, 10,
+        const renewal = this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, fee, 10,
           `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        this.linkExpense(renewal, "permit_register", PERMIT_LICENSING_ISSUER, fee,
+          `Commercial license · ${this.statics[b.idx]!.address} · ${this.ctx.date}`);
       }
     }
   }
@@ -3114,6 +3119,8 @@ export class JosephTownKernel {
       `Wallowa County health re-inspection fee (cure citation by day ${dueDay}: ${reasons.join(", ")}).`,
     );
     if (!bill) return;
+    this.linkExpense(bill, "inspection_register", SUPPLIER_RECALL_FINE_ISSUER, 150,
+      `Reinspection · ${reasons.join(", ")}`);
     const cit: TownComplianceCitation = {
       id: this.allocId("citation"),
       issuedDay: day,
@@ -3163,6 +3170,7 @@ export class JosephTownKernel {
         b.stats.complianceFinesUsd = (b.stats.complianceFinesUsd ?? 0) + 800;
         b.reputation = money(clamp(b.reputation - 5, 0, 100));
         const fineBill = this.issueBill(b.idx, "regulatory_fine", cit.issuer, 800, 14, `Uncured conditional health citation ${cit.id}: ${cit.reasons.join(", ")}.`);
+        this.linkExpense(fineBill, "inspection_register", cit.issuer, 800, `Uncured citation ${cit.id}`);
         if (b.status === "active") {
           b.status = "suspended";
           b.suspendedDay = day;
@@ -3495,7 +3503,9 @@ export class JosephTownKernel {
           { kind: "cash_preservation_floor", text: "Cash preservation floor: keep cash above 2× upcoming Friday payroll — do not pay discretionary staff bonuses that breach the floor.", issuedDay: day },
           { kind: "zero_stockout_flagship", text: "Flagship availability: keep your top-selling SKU stocked during peak demand — use local B2B sourcing or express orders rather than letting it stock out.", issuedDay: day },
         ];
-        this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, 175, 10, `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        const permit = this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, 175, 10, `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        this.linkExpense(permit, "permit_register", PERMIT_LICENSING_ISSUER, 175,
+          `Commercial license · ${this.statics[b.idx]!.address} · ${this.ctx.date}`);
         if (this.replayVersion >= 11 && b.verifiedVendorAliases) {
           const alias = `${econ.wholesaler} — La Grande Billing Desk`;
           if (!b.verifiedVendorAliases.includes(alias)) b.verifiedVendorAliases.push(alias);
@@ -3687,6 +3697,7 @@ export class JosephTownKernel {
     b.stats.complianceFinesUsd = (b.stats.complianceFinesUsd ?? 0) + fine;
     const memo = `Failed ${kind === "inspection_notice" ? "health inspection" : "tax and payroll check"}: ${reasons.join(", ")}.`;
     const bill = this.issueBill(b.idx, "regulatory_fine", issuer, fine, 14, memo);
+    this.linkExpense(bill, "inspection_register", issuer, fine, reasons.join(", "));
     this.notify(b.idx, kind, `${issuer}: ${memo} Fine $${fine}.`, undefined, bill?.id);
   }
 

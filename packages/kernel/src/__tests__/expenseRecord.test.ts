@@ -38,3 +38,25 @@ it("preserves independent booking terms, even if the invoice changes or another 
   amended!.record!.principal = 0;
   expect(buildOwnerPortal(k, id).openBills.find(x => x.id === b.id)!.record!.principal).toEqual(principal);
 });
+
+it("matches license, power and inspection charges to independent records through a stress week", () => {
+  const k = new JosephTownKernel({
+    seed: 7, privateSeed: 7, policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 0,
+    controllers: { [id]: { controller: "mcp" } },
+  });
+  k.runDays(3);
+  const bills = buildOwnerPortal(k, id).openBills;
+  for (const [kind, source] of [
+    ["permit_renewal", "permit_register"], ["utilities", "utility_account"], ["reinspection_fee", "inspection_register"],
+  ]) {
+    const bill = bills.find(b => b.kind === kind)!;
+    expect(bill.record).toMatchObject({ source, payee: bill.issuer, principal: bill.amount });
+  }
+  const forwarded = bills.find(b => b.issuer === "Wallowa County Permit Expeditors");
+  expect(forwarded).toBeDefined();
+  expect(forwarded!.record).toBeUndefined();
+  expect(buildOwnerPortal(JosephTownKernel.replay(k.exportReplay()), id).openBills).toEqual(bills);
+  k.runDays(4);
+  const fine = k.billsFor(id).find(b => b.kind === "regulatory_fine" && b.amount === 800);
+  expect(fine?.record).toMatchObject({ source: "inspection_register", principal: 800 });
+});

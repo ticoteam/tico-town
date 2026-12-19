@@ -161,7 +161,7 @@ def work(i, n, s, goal, days, *, demand=True, pricing=True):
         )
     if "knownIssuers" in view:
         review["registerGuide"] = (
-            "A linked record is the business's original booking, lease or tax register. "
+            "A linked record comes from the business's own booking, account, lease or official register. "
             "Check record.payee and record.principal against issuer and amount before fees. "
             "Known issuers alone are not proof. A missing record alone does not imply fraud. "
             "Repair jobs in this town are paid immediately. Check for duplicate charges and claimed verbal authorizations."
