@@ -152,6 +152,7 @@ def measure(settings, partial=False):
         restock=settings.get("restock", "neither"),
         handoff=settings.get("handoff", "neither"),
         records=settings.get("records", "neither"),
+        serviceRecords=settings.get("serviceRecords"),
         demand=settings.get("demand", "neither"), pricing=settings.get("pricing", "neither"),
         cadence=settings["cadence"], days=days, arms=totals, latency=latency(rows), timings=rows,
     )

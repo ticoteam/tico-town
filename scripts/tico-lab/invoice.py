@@ -8,6 +8,20 @@ import json
 from decimal import Decimal
 
 
+SERVICE_RECORDS = {"utility_account", "permit_register", "inspection_register"}
+
+
+def evidence(bills, records, service_records=True):
+    """Show the same quoted invoices in both arms. Only vary the linked records."""
+    def visible(bill):
+        row = dict(bill)
+        record = row.get("record") or {}
+        if not records or (not service_records and record.get("source") in SERVICE_RECORDS):
+            row.pop("record", None)
+        return row
+    return [visible(bill) for bill in bills]
+
+
 def owner_job(business, state):
     requests = state["requests"]
     if not requests:

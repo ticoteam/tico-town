@@ -70,6 +70,9 @@ class Trial:
         self.records = settings.get("records", "neither")
         if self.records not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which teams see operating records")
+        self.services = settings.get("serviceRecords", "both")
+        if self.services not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which teams can inspect utilities, licensing and inspection records")
         self.pricing = settings.get("pricing", "neither")
         if self.pricing not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which teams have pricing authority")
@@ -103,6 +106,7 @@ class Trial:
             fields["fullReceipts"] = True
         if op in ("snapshot", "pending"):
             fields["records"] = self.records in (arm, "both")
+            fields["serviceRecords"] = self.services in (arm, "both")
         if not re.fullmatch(r"[a-z0-9-]+", target):
             raise ValueError("Unexpected town")
         return invoke([self.c["controller"], target], dict(op=op, **fields), 120)

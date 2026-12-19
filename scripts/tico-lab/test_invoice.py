@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from invoice import check_limits, owner_job, validate
+from invoice import check_limits, evidence, owner_job, validate
 
 
 class InvoiceTest(unittest.TestCase):
@@ -52,3 +52,15 @@ class InvoiceTest(unittest.TestCase):
             stale = dict(self.state, pendingAsks=[dict(self.state["pendingAsks"][0], **change)])
             with self.assertRaises(ValueError):
                 check_limits(stale, self.reply[:1])
+
+class EvidenceTest(unittest.TestCase):
+    def test_controls_hide_service_records_without_changing_the_invoices(self):
+        bills = [dict(id=i, issuer="City", record=dict(source=source))
+                 for i, source in enumerate(("lease", "permit_register", "utility_account", "inspection_register"))]
+        bills.append(dict(id=4, issuer="Unlisted"))
+        control = evidence(bills, True, False)
+        self.assertEqual([i for i, b in enumerate(control) if "record" in b], [0])
+        self.assertEqual(evidence(bills, True, True), bills)
+        self.assertEqual(sum("record" in b for b in bills), 4)
+        self.assertTrue(all("record" not in b for b in evidence(bills, False, True)))
+        self.assertEqual(evidence(bills, False), evidence(control, False))
