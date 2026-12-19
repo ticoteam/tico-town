@@ -87,5 +87,42 @@ function compare(file) {
     actual: outcomes(before, snapshot(actual,ids)), scripted: outcomes(before, snapshot(k,ids)),
     recordedActions: log.timeline.filter(e => e.t === "action").map(e => ({minute:e.minute, id:e.actorId, type:e.action.type, owner:!!e.byOwner})) };
 }
+// Fork at a saved checkpoint. Hold all other policies and decisions constant.
+function absence(file, days, mode) {
+  if (!Number.isSafeInteger(days) || days < 1 || days > 90 || !["keep", "off", "buffer", "pay", "buffer-pay"].includes(mode)) {
+    throw new Error("Expected --absence REPLAY DAYS keep|off|buffer|pay|buffer-pay");
+  }
+  const log = JSON.parse(readFileSync(file, "utf8"));
+  const pack = loadTownPackById(log.config.townId);
+  const k = JosephTownKernel.replay(log, pack);
+  const ids = [...new Set(log.timeline.filter(e => e.t === "controller").map(e => e.businessId))]
+    .filter(id => k.business(id)?.controller === "mcp");
+  if (!ids.length) throw new Error("Expected externally managed businesses");
+  const from = k.date, minute = k.now, start = snapshot(k, ids);
+  const policy = ids.map(id => {
+    const prior = k.business(id).standingPolicy;
+    if (!prior) throw new Error("Expected a standing policy at the checkpoint");
+    const next = { ...prior };
+    if (mode === "off" || mode.startsWith("buffer")) {
+      next.autoReorderBelowRatio = mode === "off" ? 0 : 0.45;
+      next.autoReorderTargetRatio = mode === "off" ? 0 : 0.75;
+    }
+    if (mode.endsWith("pay")) {
+      next.autoPayRecurringMaxUsd = 2500;
+      next.autoPayVerifiedWholesaleMaxUsd = 7500;
+    }
+    if (mode !== "keep") {
+      const result = k.applyAction(id, { type: "set_standing_policy", ...next });
+      if (!result.accepted) throw new Error(result.reason || "Policy rejected");
+    }
+    return { id, trigger: next.autoReorderBelowRatio, target: next.autoReorderTargetRatio };
+  });
+  k.runDays(days);
+  if (k.now !== minute + days * 1440) throw new Error("Window exceeds town lifetime");
+  JosephTownKernel.replay(k.exportReplay(), pack);
+  return { from, until: k.date, days, mode, policy, verified: true, outcomes: outcomes(start, snapshot(k, ids)) };
+}
 const [, , arg, scenario, seed, policy] = process.argv;
-console.log(JSON.stringify(arg === "--scenario" ? runPreset(scenario, Number(seed), policy) : compare(arg)));
+const report = arg === "--scenario" ? runPreset(scenario, Number(seed), policy)
+  : arg === "--absence" ? absence(scenario, Number(seed), policy) : compare(arg);
+console.log(JSON.stringify(report));

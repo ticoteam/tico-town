@@ -1,3 +1,4 @@
+import { TOWN_SUSPEND_AT_OVERDUE } from "@tico-town/kernel";
 import { fill, h, money } from "./dom.js";
 import type { OwnerPortal } from "./townSource.js";
 
@@ -6,7 +7,7 @@ type Input = {
   stock: { units: number } | null;
   last7Days: { units: number };
   incomingTrucks: readonly { units: number; arriveDay: number }[];
-  openBills: readonly { totalDue: number; dueDay: number }[];
+  openBills: readonly { totalDue: number; dueDay: number; status?: string; requiresOwnerApproval?: boolean }[];
   customerThreads: readonly { status: string; expiresDay: number }[];
 };
 
@@ -16,23 +17,33 @@ export function shiftReview(p: Input, days: number) {
   const history = Math.min(7, p.day);
   const volume = p.last7Days.units;
   const use = history > 0 && volume > 0 ? volume / history : null;
-  const due = p.openBills.filter(b => b.dueDay < cutoff);
+  const due = p.openBills.filter(b => b.status === "overdue" || b.dueDay < cutoff);
   const inbound = p.incomingTrucks.filter(t => t.arriveDay < cutoff);
   return {
     cover: !p.stock || use === null ? null : p.stock.units / use,
     inbound: inbound.reduce((sum, t) => sum + t.units, 0),
     due: due.length,
-    overdue: due.filter(b => b.dueDay < p.day).length,
+    overdue: due.filter(b => b.status === "overdue" || b.dueDay < p.day).length,
+    approvals: due.filter(b => b.requiresOwnerApproval).length,
     amount: due.reduce((sum, b) => sum + b.totalDue, 0),
     expiring: p.customerThreads.filter(t => t.status === "open" && t.expiresDay < cutoff).length,
   };
+}
+
+export function billWarning(r: ReturnType<typeof shiftReview>) {
+  const limit = TOWN_SUSPEND_AT_OVERDUE;
+  const risk = r.overdue >= limit ? "Suspension threshold reached"
+    : r.overdue === limit - 1 ? "One more late bill risks suspension"
+    : r.due >= limit ? `Suspension risk at ${limit} overdue bills` : "";
+  return [risk, r.approvals ? `${r.approvals} ${r.approvals === 1 ? "needs" : "need"} owner approval` : ""].filter(Boolean).join(" · ");
 }
 
 export function stockLabel(cover: number | null) {
   if (cover === null) return "No sales history";
   if (cover === 0) return "Out of stock";
   if (cover < 0.1) return "<0.1 day";
-  return `${cover.toFixed(1)} days`;
+  const label = cover.toFixed(1);
+  return `${label} ${label === "1.0" ? "day" : "days"}`;
 }
 
 function reorder(p: OwnerPortal): string {
@@ -44,6 +55,7 @@ function reorder(p: OwnerPortal): string {
 
 export function renderReview(el: HTMLElement, p: OwnerPortal, days: number) {
   const r = shiftReview(p, days);
+  const units = Math.round(p.stock?.units ?? 0);
   const item = (title: string, value: string, detail: string, target: string, warn: boolean, note = "") =>
     h("button", {
       type: "button", class: "bz-brief-item",
@@ -58,9 +70,9 @@ export function renderReview(el: HTMLElement, p: OwnerPortal, days: number) {
       note && h("small", { text: note }));
   fill(el,
     p.stock && item("Stock on hand", stockLabel(r.cover),
-      `${Math.round(p.stock.units)} units now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, reorder(p)),
-    item("Bills to check", money(r.amount, true), `${r.due} due · ${r.overdue} past due`, "bz-bills", r.overdue > 0),
+      `${units} ${units === 1 ? "unit" : "units"} now · ${Math.round(r.inbound)} due in`, "bz-ops-info", r.cover !== null && r.cover < days, reorder(p)),
+    item("Bills to check", money(r.amount, true), `${r.due} due · ${r.overdue} past due`, "bz-bills", r.overdue > 0 || r.due >= TOWN_SUSPEND_AT_OVERDUE, billWarning(r)),
     item("Customer replies", String(r.expiring), "Open threads expiring", "bz-customers", r.expiring > 0),
-    item("Owner decisions", String(p.pendingAsks.length), "Waiting for your reply", "bz-asks", p.pendingAsks.length > 0),
+    item("Agent questions", String(p.pendingAsks.length), "Awaiting your reply", "bz-asks", p.pendingAsks.length > 0),
   );
 }

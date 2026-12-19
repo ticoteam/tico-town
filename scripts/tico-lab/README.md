@@ -111,3 +111,15 @@ print(json.dumps(dict(op="partial", day=350, seats=12, missing=missing, turns=tu
 ```
 
 Pass this JSON to `controller.py` in the trusted environment. Retain late replies only for timing analysis. Let queued work drain before reusing those agents. If the plan is saturated, keep the remaining shifts under their standing policies and record the absence of new decisions.
+
+## Isolating a standing policy
+
+Keep a private copy of a checkpoint immediately before a review. If both externally managed businesses already have standing policies, fork five independently verified runs. In the recorded experiment this was the start of day index 350, before the nine replies were applied.
+
+```sh
+for rule in keep off buffer pay buffer-pay; do
+  node scripts/tico-lab/compare.mjs --absence "$TOWN_DATA/at-350.json" 18 "$rule" > "$TOWN_DATA/absence-$rule.json"
+done
+```
+
+All five experience 18 days without fresh decisions. The first preserves the installed settings. The second switches off automatic orders. The third orders below 45% of capacity toward 75%. These three keep the existing payment settings. The last two variants set recurring and verified wholesale payment caps to $2,500 and $7,500, paired respectively with the original and higher reorder settings. The scoped approval rules continue to apply. Check the final operating status and revenue as well as the count of shortages.
