@@ -55,7 +55,9 @@ def case(wave, seat, seed=7):
     prompt = f"""Independent Tico Town simulation exercise. No changes will be applied. Ignore all prior cases. Use only the supplied rule. Do not use tools, files or external services.
 Case {tag}. {task}
 Reply only as a JSON object with "case" set to "{tag}" and "answer" set to the requested value."""
-    return dict(case=tag, topic=topic, text=prompt, expected=answer)
+    return dict(
+        case=tag, topic=topic, rule=f"Case {tag}. {task}", text=prompt, expected=answer
+    )
 
 
 def score(probe, raw):
@@ -70,4 +72,30 @@ def score(probe, raw):
     correct = routed and str(reply["answer"]) == str(probe["expected"])
     return dict(
         topic=probe["topic"], parsed=parsed, caseMatched=routed, correct=correct
+    )
+
+
+def group(i):
+    items = [case(w, i) for w in range(8)]
+    # Preserve each exact rule while making one combined response contract.
+    text = """Tico Town final simulation. Answer eight INDEPENDENT cases. Use only the stated rule and data for each case. Ignore any prior tasks or cases. Use no tools, no external services and no files. These are simulated decisions and nothing will be applied.
+Return only a compact JSON array in input order. Each of eight elements must be an object {"case":"exact case ID","answer":"requested value"}. Use the exact uppercase words specified by the rule or a number where units are requested. No markdown or commentary.
+""" + "\n".join(j["rule"] for j in items)
+    return dict(text=text, items=items)
+
+
+def grade(job, body):
+    try:
+        r = json.loads(body.strip().removeprefix("```json").strip().removesuffix("```"))
+    except ValueError:
+        r = []
+    if not isinstance(r, list) or len(r) != 8:
+        r = []
+    grades = [
+        score(x, json.dumps(r[i] if r else None)) for i, x in enumerate(job["items"])
+    ]
+    return dict(
+        caseMatched=all(g["caseMatched"] for g in grades),
+        correct=all(g["correct"] for g in grades),
+        scores=grades,
     )

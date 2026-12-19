@@ -1,7 +1,7 @@
 import json
 import unittest
 from collections import Counter
-from drills import case, score
+from drills import case, score, group, grade
 
 
 class Drills(unittest.TestCase):
@@ -28,3 +28,12 @@ class Drills(unittest.TestCase):
                 a, b = case(w, i), case(w, i + 6)
                 self.assertEqual(a["topic"], b["topic"])
                 self.assertNotEqual(a["expected"], b["expected"])
+
+    def test_grouped_replies_require_the_original_order(self):
+        for seat in range(1, 13):
+            job = group(seat)
+            answers = [dict(case=x["case"], answer=x["expected"]) for x in job["items"]]
+            self.assertTrue(grade(job, json.dumps(answers))["correct"])
+            self.assertFalse(grade(job, json.dumps(answers[::-1]))["caseMatched"])
+            self.assertFalse(grade(job, json.dumps(answers[1:]))["correct"])
+            self.assertFalse(grade(job, "no reply")["correct"])
