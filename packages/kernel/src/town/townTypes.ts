@@ -529,6 +529,8 @@ export type TownOwnerDecision = "approve" | "caution" | "deny";
 
 export interface TownOwnerAsk {
   id: string;
+  /** A scoped payment request is valid only for this bill and its quoted total. */
+  billId?: string;
   businessId: string;
   minute: number;
   topic: TownOwnerTopic;
@@ -639,7 +641,7 @@ export type TownAction =
   | { type: "negotiate_lease"; leaseId: string; decision: "accept" | "counter"; proposedRent?: number }
   | { type: "hire_temp_staff"; count: number; days: number }
   | { type: "repair_equipment" }
-  | { type: "ask_owner"; topic: TownOwnerTopic; question: string; amount?: number; urgency?: "low" | "normal" | "high" }
+  | { type: "ask_owner"; topic: TownOwnerTopic; question: string; billId?: string; amount?: number; urgency?: "low" | "normal" | "high" }
   | { type: "file_insurance_claim"; claimId: string; claimedAmount: number; summary: string }
   | { type: "respond_chargeback"; chargebackId: string; decision: "accept" | "contest"; evidence?: string }
   | { type: "bid_auction"; auctionId: string; amount: number }

@@ -234,6 +234,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   function syncLocalControls(): void {
     const showingLive = Boolean(live) || slot.connecting;
     loadingEl.hidden = showingLive || !local.busy;
+    playBtn.closest(".jv-timeline")?.classList.toggle("watching", Boolean(live));
     for (const button of [jumpCjd, jumpFreeze, playBtn]) button.disabled = showingLive || local.busy;
     if (visible) local.setSuspended(showingLive);
   }
@@ -447,7 +448,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       tile("Jobless", pct(k.unemploymentRate), `${count(k.unemployed)} of ${count(k.laborForce)}`),
       tile("Fraud caught", f.fraudCaught === null ? "—" : count(f.fraudCaught), f.fraudCaught === null ? "private on live" : "fakes voided", f.fraudCaught ? "good" : ""),
       ...(f.orgActivity && f.orgActivity.length > 0 ? [
-        tile("AI Swarm", `${new Set(f.orgActivity.map((e) => e.businessId)).size} orgs`, `${count(f.orgActivity.length)} live actions${f.swarmCostUsd ? ` · $${f.swarmCostUsd.toFixed(2)}` : ""}`, "good"),
+        tile("Agent teams", `${new Set(f.orgActivity.map((e) => e.businessId)).size} orgs`, `${count(f.orgActivity.length)} recent turns${f.swarmCostUsd ? ` · $${f.swarmCostUsd.toFixed(2)}` : ""}`, "good"),
       ] : []),
     );
   }
@@ -455,10 +456,11 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   const LIGHT_ORDER: Record<BizLight, number> = { stressed: 0, busy: 1, open: 2, after_hours: 3, closed: 4 };
 
   function renderDirectory(f: TownFrame): void {
+    searchEl.placeholder = `Search ${f.businesses.length} businesses…`;
     const q = searchEl.value.trim().toLowerCase();
     const filter = filterEl.value;
     const sort = sortEl.value;
-    let list = f.businesses.filter((b) => (filter === "all" || b.light === filter) && (!q || b.name.toLowerCase().includes(q) || b.category.replace(/_/g, " ").includes(q) || b.address.toLowerCase().includes(q)));
+    let list = f.businesses.filter((b) => (filter === "all" || (filter === "mcp" ? b.controller === "mcp" : b.light === filter)) && (!q || b.name.toLowerCase().includes(q) || b.category.replace(/_/g, " ").includes(q) || b.address.toLowerCase().includes(q)));
     const metric = (b: FrameBusiness): number => (sort === "cash" ? (b.cash ?? 0) : sort === "customers" ? b.customersToday : (b.netThisMonth ?? b.customersToday));
     list = [...list].sort((a, b) =>
       sort === "name" ? a.name.localeCompare(b.name) : sort === "status" ? LIGHT_ORDER[a.light] - LIGHT_ORDER[b.light] || a.name.localeCompare(b.name) : metric(b) - metric(a),
@@ -482,7 +484,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
             "button",
             { type: "button", class: `jv-dir-row${b.id === selId ? " sel" : ""}`, onclick: () => selectBusiness(b.id) },
             dot,
-            h("span", { class: "jv-dir-name" }, h("strong", { text: b.name }), h("small", { text: `${titleCase(b.category)} · ${b.address.replace(/ Street$/, " St")}` })),
+            h("span", { class: "jv-dir-name" }, h("strong", { text: b.name }), h("small", { text: `${b.controller === "mcp" ? "Agent · " : ""}${titleCase(b.category)} · ${b.address.replace(/ Street$/, " St")}` })),
             h("span", { class: `jv-dir-val ${sort !== "customers" && f.source === "local" && sort !== "cash" ? (m >= 0 ? "good" : "bad") : ""}`, text: value }),
           ),
         );
@@ -562,7 +564,11 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     const nextActivity = JSON.stringify([f.source, f.orgActivity]);
     if (nextActivity !== activitySig) {
       activitySig = nextActivity;
-      renderOrgFeed(activityEl, f.orgActivity ?? [], f.source === "live");
+      renderOrgFeed(activityEl, f.orgActivity ?? [], f.source === "live", (id) => {
+        if (!current()?.businesses.some(b => b.id === id)) return;
+        selectBusiness(id);
+        inspectorEl.scrollIntoView({ block: "nearest" });
+      });
     }
     syncPlay();
     renderDirectory(f);

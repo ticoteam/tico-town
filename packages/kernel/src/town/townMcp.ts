@@ -5,8 +5,9 @@ import { MAX_ASK_AMOUNT } from "../market/finance.js";
 import { TOWN_ESCALATE_AT, TOWN_RULES, type JosephTownKernel } from "./townKernel.js";
 import { availableForLocal, skuDiscount } from "./townCatalog.js";
 import { CUSTOMER_RESOLUTIONS, CUSTOMER_STATUSES, type TownCustomerThread } from "./townInteractions.js";
+import { planRestock } from "./townReplenishment.js";
 import { STAFF_ACTIONS } from "./townHr.js";
-import type { TownAction, TownActionResult, TownBill, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
+import type { TownAction, TownActionResult, TownBusinessState, TownOwnerTopic, TownReceivable } from "./townTypes.js";
 
 /**
  * Tico-compatible MCP tools for Joseph's independent businesses. Every tool acts as the caller's
@@ -221,6 +222,7 @@ export const TOWN_MCP_TOOLS: McpToolDefinition[] = [
       type: "object",
       properties: {
         topic: { type: "string", enum: OWNER_TOPICS },
+        billId: id("Optional for large_bill with a live owner and MCP operator. Binds approval to this business's unpaid invoice and exact total. Omit amount to use the current total."),
         question: { type: "string", minLength: 1, maxLength: TOWN_RULES.maxQuestionLength },
         amount: { type: "number", minimum: 0, maximum: MAX_ASK_AMOUNT },
         urgency: { type: "string", enum: ["low", "normal", "high"] },
@@ -347,7 +349,7 @@ function pageLimit(raw: unknown, fallback: number, max: number): number {
 }
 
 /** Owner view of a bill: no `genuine`. */
-export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored">) {
+export function ownerBillView(k: JosephTownKernel, b: ReturnType<JosephTownKernel["billsFor"]>[number]) {
   return {
     id: b.id,
     issuer: b.issuer,
@@ -363,6 +365,7 @@ export function ownerBillView(k: JosephTownKernel, b: Omit<TownBill, "genuine" |
     ...(k.policyMode === "scoped" && (b.status === "open" || b.status === "overdue") ? {
       requiresOwnerApproval: k.approvalRequired(k.business(b.payerId)!, "large_bill", k.totalDue(b), { bill: b }),
     } : {}),
+    ...(b.record ? { record: b.record } : {}),
     ...(b.reconciled ? { reconciled: true } : {}),
     memo: b.memo,
   };
@@ -578,7 +581,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
       units: Math.floor(b.inventory), max: b.inventoryMax, unitCost: k.unitCost(bi), wholesaler: econ.wholesaler, leadDays: econ.leadDays, perishable: econ.perishableDailyRate > 0,
       ...(k.replayVersion >= 10 ? { wholesalerCreditHold: k.hasOverdueWholesalerCreditHold(b) } : {}),
     } : null,
-    rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked } : undefined,
+    rooms: b.rooms > 0 ? { total: b.rooms, bookedTonight: b.roomsBooked, recent: k.lodgingHistory(bi) } : undefined,
     skus: skuViews(k, b),
     activeOwnerRules: b.activeOwnerRules ?? [],
     recalledLots: b.skus.flatMap((sku) => sku.lots.flatMap((lot) => lot.recalledDay === undefined ? [] : [{
@@ -608,7 +611,14 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
       apr: round(k.dayContext().cpi.primeRate + 0.03),
     },
     today: { visits: b.today.visits, sales: b.today.sales, revenue: b.today.revenue, stockouts: b.today.stockouts, turnaways: b.today.turnaways },
-    last7Days: { revenue: round(b.dailyRevenue.slice(-7).reduce((s, v) => s + v, 0)), units: round(b.dailyUnits.slice(-7).reduce((s, v) => s + v, 0)) },
+    // Sales alone understate demand after an empty-shelf day. Only include completed
+    // days, and count an unfilled order once even if several products were tried.
+    last7Days: {
+      revenue: round(b.dailyRevenue.slice(-7).reduce((s, v) => s + v, 0)),
+      units: round(b.dailyUnits.slice(-7).reduce((s, v) => s + v, 0)),
+      stockoutUnits: round(b.dailyStockoutUnits.slice(-7).reduce((s, v) => s + v, 0)),
+      ...(b.recentSpoiledUnits ? { spoiledUnits: round(b.recentSpoiledUnits.slice(-7).reduce((s, v) => s + v, 0)) } : {}),
+    },
     pnl: { thisMonth: b.month, recentMonths: pnl },
     bills: {
       unpaid: unpaid.length,
@@ -628,7 +638,7 @@ function businessOverview(k: JosephTownKernel, businessId: string) {
     ownerAsks: k.state.asks
       .filter((a) => a.businessId === b.id)
       .slice(-5)
-      .map((a) => ({ id: a.id, topic: a.topic, amount: a.amount, status: a.status, decision: a.decision, note: a.note ? clip(a.note, 200) : undefined })),
+      .map((a) => ({ id: a.id, topic: a.topic, ...(a.billId ? { billId: a.billId, used: a.used === true } : {}), amount: a.amount, status: a.status, decision: a.decision, note: a.note ? clip(a.note, 200) : undefined })),
     reviews: b.reviews.slice(-5),
     customerThreads: b.customerThreads.filter((t) => t.status === "open").slice(-3).map(threadView),
     hrRequests: b.hrRequests.filter((r) => r.status === "open").slice(-3),
@@ -843,6 +853,7 @@ function routeTownTool(k: JosephTownKernel, businessId: string, toolName: string
       return act({
         type: "ask_owner",
         topic: input.topic as TownOwnerTopic,
+        ...(input.billId !== undefined ? { billId: input.billId as string } : {}),
         question: input.question as string,
         ...(input.amount !== undefined ? { amount: input.amount as number } : {}),
         ...(input.urgency !== undefined ? { urgency: input.urgency as "low" | "normal" | "high" } : {}),
@@ -1015,12 +1026,25 @@ export function buildOwnerPortal(k: JosephTownKernel, businessId: string) {
     // The fraud workbench needs every receipt an open bill cites (no MCP size cap over HTTP).
     receipts: visibleReceipts(b.receipts, open).map(receiptView),
     openBills: open.map((x) => ownerBillView(k, x)),
+    lateFeeTerms: { principalRate: TOWN_RULES.lateFeeRate, minimumUsd: TOWN_RULES.lateFeeMinimum,
+      repeatDays: TOWN_RULES.lateFeePeriodDays },
+    knownIssuers: k.knownIssuers(bi),
+    legacyInvoiceTolerance: k.replayVersion === 2,
+    restockPlan: planRestock(k, bi),
     /** Orders an open bill cites that an earlier bill already paid: a second invoice for them is a duplicate. */
     paidOrderIds: [...new Set(bills.filter((x) => x.status === "paid" && x.refOrderId && openRefs.has(x.refOrderId)).map((x) => x.refOrderId!))],
     receivablesList: k.state.receivables.filter((r) => r.businessId === b.id).map(ownerReceivableView),
     regularCustomers: regulars.slice(0, 10),
     reviews: b.reviews,
     inbox: (k.state.inbox[b.id] ?? []).slice(-30),
-    pendingAsks: k.state.asks.filter((a) => a.businessId === b.id && a.status === "pending").map((a) => ({ id: a.id, topic: a.topic, question: a.question, amount: a.amount, urgency: a.urgency, askedDay: Math.floor(a.minute / 1440) })),
+    pendingAsks: k.state.asks.filter((a) => a.businessId === b.id && a.status === "pending").map((a) => ({
+      id: a.id, topic: a.topic, question: a.question, amount: a.amount, urgency: a.urgency, askedDay: Math.floor(a.minute / 1440),
+      ...(a.billId ? { billId: a.billId, minutesLeft: Math.max(0, a.minute + k.config.ownerReplyTimeoutMinutes - k.now) } : {}),
+    })),
+    invoiceReviews: k.state.asks.filter(a => a.businessId === b.id && a.billId && a.status === "answered").slice(-20).reverse().map(a => ({
+      id: a.id, billId: a.billId!, amount: a.amount!, decision: a.decision!, note: a.note ?? "",
+      by: a.answeredBy!, minute: a.answeredMinute!, used: a.used === true,
+      ...(k.paidAtReview(a) ? { paidAtReview: true } : {}),
+    })),
   };
 }

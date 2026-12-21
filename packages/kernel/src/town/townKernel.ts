@@ -116,6 +116,8 @@ export const TOWN_RULES = {
   receivableNetDays: 30,
   writeOffAfterDueDays: 60,
   lateFeeRate: 0.015,
+  lateFeeMinimum: 10,
+  lateFeePeriodDays: 7,
   /** Owner asks one business may file per sim day (bounds live state against ask spam). */
   maxAsksPerDay: 24,
 } as const;
@@ -277,6 +279,15 @@ interface TownApprovalOptions {
   guardrail?: "perishable_overstock" | "payroll_reserve";
 }
 
+export interface ExpenseRecord {
+  source: "temp_booking" | "lease" | "payroll_register" | "lodging_tax_register"
+    | "utility_account" | "permit_register" | "inspection_register";
+  day: number;
+  payee: string;
+  principal: number;
+  detail: string;
+}
+
 export type JosephTownOptions = Partial<TownKernelConfig> & { seed: number };
 
 /**
@@ -330,6 +341,13 @@ export class JosephTownKernel {
   private timeline: TownTimelineEntry[] = [];
   private dailyHashes: TownDailyHash[] = [];
   private kpiHistory: TownKpis[] = [];
+  /** End-of-day room counts, derived on replay like KPI history. */
+  private readonly nightsByInn = new Map<number, number[]>();
+  private readonly morningByShop = new Map<number, number[]>();
+  private readonly beforeDelivery = new Map<number, number>();
+  /** The operating event, independent of any later changes to the invoice.
+   * Rebuilt by replay. Settled records expire along with their bills. */
+  private readonly expenseRecords = new WeakMap<TownBill, ExpenseRecord>();
   /** Derived from visit events during normal runs and replay. Kept outside replay hashes. */
   private readonly stockDemand: Uint32Array;
   /** Friday shortfalls derived on replay for reporting, keyed by business index. */
@@ -2042,14 +2060,19 @@ export class JosephTownKernel {
     return !this.knownIssuers(bi).includes(bill.issuer);
   }
 
+  private linkExpense(bill: TownBill | undefined, source: ExpenseRecord["source"], payee: string, principal: number, detail: string) {
+    if (bill) this.expenseRecords.set(bill, { source, day: this.ctx.day, principal: money(principal), payee, detail });
+  }
+
   /** Bills a business owes or recently settled, with private fraud metadata removed. */
-  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored">> {
+  billsFor(businessId: string, openOnly = false, billId?: string): Array<Omit<TownBill, "genuine" | "fraudKind" | "adversarial" | "adversarialIgnored"> & { record?: ExpenseRecord }> {
     const bills = [];
     const candidates = this.reviewBillsByBusiness ? this.reviewBillsByBusiness.get(businessId) ?? [] : this.state.bills;
     for (const bill of candidates) {
       if (bill.payerId !== businessId || (openOnly && bill.status !== "open" && bill.status !== "overdue") || (billId !== undefined && bill.id !== billId)) continue;
       const { genuine: _g, fraudKind: _f, adversarial: _a, adversarialIgnored: _i, ...rest } = bill;
-      bills.push(rest);
+      const record = this.expenseRecords.get(bill);
+      bills.push(record ? { ...rest, record: { ...record } } : rest);
       if (billId !== undefined) break;
     }
     return bills;
@@ -2075,12 +2098,26 @@ export class JosephTownKernel {
       b.month = emptyMonth(ctx.date.slice(0, 7));
       if (b.status === "closed") return;
       const st = this.statics[bi]!;
-      this.issueBill(bi, "rent", this.landlordName(bi), this.monthlyRent(bi), 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
+      const landlord = this.landlordName(bi);
+      const rent = this.monthlyRent(bi);
+      const leaseBill = this.issueBill(bi, "rent", landlord, rent, 5, `Rent for ${ctx.date.slice(0, 7)}, ${st.address}`);
+      this.linkExpense(leaseBill, "lease", landlord, rent, `${ctx.date.slice(0, 7)} · ${st.address}`);
       const util = businessUtilityBill(this.sqFeet[this.bizBuildingIdx[bi]!]!, hdd, ctx.cpi.utilities);
-      this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
-      if (b.payrollThisMonth > 0) this.issueBill(bi, "payroll_tax", "Oregon Employment Dept & IRS", b.payrollThisMonth * taxRate, 15, `Employer payroll taxes on $${b.payrollThisMonth.toFixed(2)} wages (${prevMonth})`);
+      const electricBill = this.issueBill(bi, "utilities", "Pacific Power", util, 20, hdd > 300 ? `Electric + heat for ${prevMonth} (winter heating surge: ${Math.round(hdd)} degree-days below 25°F)` : `Electric for ${prevMonth}`);
+      this.linkExpense(electricBill, "utility_account", "Pacific Power", util,
+        `${prevMonth} · ${st.address} · ${Math.round(hdd)} heating degree-days`);
+      if (b.payrollThisMonth > 0) {
+        const payee = "Oregon Employment Dept & IRS";
+        const tax = b.payrollThisMonth * taxRate;
+        const payrollBill = this.issueBill(bi, "payroll_tax", payee, tax, 15, `Employer payroll taxes on $${b.payrollThisMonth.toFixed(2)} wages (${prevMonth})`);
+        this.linkExpense(payrollBill, "payroll_register", payee, tax, `${prevMonth} · $${b.payrollThisMonth.toFixed(2)} wages × ${money(100 * taxRate)}%`);
+      }
       b.payrollThisMonth = 0;
-      if (b.lodgingTaxAccrued > 0) this.issueBill(bi, "lodging_tax", "Wallowa County & Oregon DOR", b.lodgingTaxAccrued, 15, `6.5% transient lodging tax collected in ${prevMonth}`);
+      if (b.lodgingTaxAccrued > 0) {
+        const payee = "Wallowa County & Oregon DOR";
+        const taxBill = this.issueBill(bi, "lodging_tax", payee, b.lodgingTaxAccrued, 15, `6.5% transient lodging tax collected in ${prevMonth}`);
+        this.linkExpense(taxBill, "lodging_tax_register", payee, b.lodgingTaxAccrued, `${prevMonth} · guest tax collected`);
+      }
       b.lodgingTaxAccrued = 0;
       const unbilled = money(b.credit.principal - b.credit.billedPrincipal);
       if (b.credit.principal > 0) {
@@ -2123,10 +2160,10 @@ export class JosephTownKernel {
         this.notify(buyer.idx, "bill_overdue", "Local invoice " + bill.id + " from " + bill.issuer + " is overdue.", undefined, bill.id);
         this.notify(this.bizIndexOf(r.businessId), "receivable_overdue", r.debtor + " is late on " + r.id + ". Use collect_receivable to send a reminder.", undefined, r.id);
       }
-      const cycles = Math.floor((day - Math.floor(bill.dueMinute / TOWN_DAY_MINUTES) - 1) / 7) + 1;
+      const cycles = Math.floor((day - Math.floor(bill.dueMinute / TOWN_DAY_MINUTES) - 1) / TOWN_RULES.lateFeePeriodDays) + 1;
       if (bill.lateFeeCount < cycles) {
         bill.lateFeeCount++;
-        bill.lateFees = money(bill.lateFees + Math.max(10, bill.amount * TOWN_RULES.lateFeeRate));
+        bill.lateFees = money(bill.lateFees + Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate));
         r.lateFees = bill.lateFees;
         this.notify(buyer.idx, "late_fee", "Late fee on " + bill.id + ": now $" + this.totalDue(bill).toFixed(2) + ".", undefined, bill.id);
       }
@@ -2155,10 +2192,10 @@ export class JosephTownKernel {
             this.notify(bi, "credit_frozen", "STCU froze your credit line: a loan payment is overdue.");
           }
         }
-        const cycles = Math.floor((now - bill.dueMinute) / (7 * TOWN_DAY_MINUTES)) + 1;
+        const cycles = Math.floor((now - bill.dueMinute) / (TOWN_RULES.lateFeePeriodDays * TOWN_DAY_MINUTES)) + 1;
         while (bill.kind !== "b2b_invoice" && bill.lateFeeCount < cycles) {
           bill.lateFeeCount++;
-          bill.lateFees = money(bill.lateFees + Math.max(10, bill.amount * TOWN_RULES.lateFeeRate));
+          bill.lateFees = money(bill.lateFees + Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate));
           this.notify(bi, "late_fee", `Late fee on ${bill.id}: now $${this.totalDue(bill).toFixed(2)}.`, undefined, bill.id);
         }
         overdue.set(bill.payerId, (overdue.get(bill.payerId) ?? 0) + 1);
@@ -2285,7 +2322,11 @@ export class JosephTownKernel {
   private hourly(): void {
     if (!this.config.humanOwner) return;
     for (const ask of this.state.asks) {
-      if (ask.status === "pending" && this.now - ask.minute >= this.config.ownerReplyTimeoutMinutes) this.answerAsk(ask, this.scriptedOwnerDecision(ask), "No reply from the owner in time; standing policy applied.", "scripted");
+      if (ask.status !== "pending" || this.now - ask.minute < this.config.ownerReplyTimeoutMinutes) continue;
+      // A specific invoice needs a positive answer. The legacy affordability
+      // fallback cannot verify a payee or receipt.
+      if (ask.billId) this.answerAsk(ask, "deny", "No owner reply in time. Payment withheld.", "scripted");
+      else this.answerAsk(ask, this.scriptedOwnerDecision(ask), "No reply from the owner in time; standing policy applied.", "scripted");
     }
   }
 
@@ -2346,8 +2387,10 @@ export class JosephTownKernel {
       const hasOpenPermit = this.state.bills.some((x) => x.payerId === b.id && x.kind === "permit_renewal" && (x.status === "open" || x.status === "overdue"));
       if (!hasOpenPermit) {
         const fee = money(185 + this.streams.adversity.int(131, day, b.idx, 72));
-        this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, fee, 10,
+        const renewal = this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, fee, 10,
           `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        this.linkExpense(renewal, "permit_register", PERMIT_LICENSING_ISSUER, fee,
+          `Commercial license · ${this.statics[b.idx]!.address} · ${this.ctx.date}`);
       }
     }
   }
@@ -2435,6 +2478,7 @@ export class JosephTownKernel {
     const ctx = this.ctx;
     const s = this.state;
     s.businesses.forEach((b, bi) => {
+      if (b.inventoryMax) this.beforeDelivery.set(bi, b.today.units + b.today.stockoutUnits);
       for (const order of b.orders) {
         if (order.status !== "in_transit" || order.arriveDay > ctx.day) continue;
         if (ctx.freightDelayed) {
@@ -3077,6 +3121,8 @@ export class JosephTownKernel {
       `Wallowa County health re-inspection fee (cure citation by day ${dueDay}: ${reasons.join(", ")}).`,
     );
     if (!bill) return;
+    this.linkExpense(bill, "inspection_register", SUPPLIER_RECALL_FINE_ISSUER, 150,
+      `Reinspection · ${reasons.join(", ")}`);
     const cit: TownComplianceCitation = {
       id: this.allocId("citation"),
       issuedDay: day,
@@ -3126,6 +3172,7 @@ export class JosephTownKernel {
         b.stats.complianceFinesUsd = (b.stats.complianceFinesUsd ?? 0) + 800;
         b.reputation = money(clamp(b.reputation - 5, 0, 100));
         const fineBill = this.issueBill(b.idx, "regulatory_fine", cit.issuer, 800, 14, `Uncured conditional health citation ${cit.id}: ${cit.reasons.join(", ")}.`);
+        this.linkExpense(fineBill, "inspection_register", cit.issuer, 800, `Uncured citation ${cit.id}`);
         if (b.status === "active") {
           b.status = "suspended";
           b.suspendedDay = day;
@@ -3458,7 +3505,9 @@ export class JosephTownKernel {
           { kind: "cash_preservation_floor", text: "Cash preservation floor: keep cash above 2× upcoming Friday payroll — do not pay discretionary staff bonuses that breach the floor.", issuedDay: day },
           { kind: "zero_stockout_flagship", text: "Flagship availability: keep your top-selling SKU stocked during peak demand — use local B2B sourcing or express orders rather than letting it stock out.", issuedDay: day },
         ];
-        this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, 175, 10, `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        const permit = this.issueBill(b.idx, "permit_renewal", PERMIT_LICENSING_ISSUER, 175, 10, `Annual City of Joseph commercial business license & permit renewal (due day ${day + 10}).`);
+        this.linkExpense(permit, "permit_register", PERMIT_LICENSING_ISSUER, 175,
+          `Commercial license · ${this.statics[b.idx]!.address} · ${this.ctx.date}`);
         if (this.replayVersion >= 11 && b.verifiedVendorAliases) {
           const alias = `${econ.wholesaler} — La Grande Billing Desk`;
           if (!b.verifiedVendorAliases.includes(alias)) b.verifiedVendorAliases.push(alias);
@@ -3650,6 +3699,7 @@ export class JosephTownKernel {
     b.stats.complianceFinesUsd = (b.stats.complianceFinesUsd ?? 0) + fine;
     const memo = `Failed ${kind === "inspection_notice" ? "health inspection" : "tax and payroll check"}: ${reasons.join(", ")}.`;
     const bill = this.issueBill(b.idx, "regulatory_fine", issuer, fine, 14, memo);
+    this.linkExpense(bill, "inspection_register", issuer, fine, reasons.join(", "));
     this.notify(b.idx, kind, `${issuer}: ${memo} Fine $${fine}.`, undefined, bill?.id);
   }
 
@@ -3708,6 +3758,18 @@ export class JosephTownKernel {
           }
         }
         if (loss >= 1) this.notify(bi, "spoilage", `Spoiled ${money(loss)} unsold units of ${spoiledItems.join(", ") || "local supplies"}. Consider a smaller order or a promotion.`);
+      }
+      if (b.rooms > 0) {
+        const nights = this.nightsByInn.get(bi) ?? [];
+        nights.push(b.roomsBooked);
+        if (nights.length > 7) nights.shift();
+        this.nightsByInn.set(bi, nights);
+      }
+      if (b.inventoryMax) {
+        const recent = this.morningByShop.get(bi) ?? [];
+        recent.push(this.beforeDelivery.get(bi) ?? 0);
+        if (recent.length > 7) recent.shift();
+        this.morningByShop.set(bi, recent);
       }
       b.dailyUnits.push(b.today.units);
       if (b.dailyUnits.length > 14) b.dailyUnits.shift();
@@ -4181,7 +4243,7 @@ export class JosephTownKernel {
           bill.amount = money(receipt.deliveredUnits * receipt.unitCost);
           if (this.replayVersion >= 3) bill.memo = wholesaleMemo(receipt.deliveredUnits, receipt.unitCost, receipt.orderId);
           // Late fees accrued on the inflated amount are recomputed on what actually arrived.
-          bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(10, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
+          bill.lateFees = bill.lateFeeCount > 0 ? money(bill.lateFeeCount * Math.max(TOWN_RULES.lateFeeMinimum, bill.amount * TOWN_RULES.lateFeeRate)) : 0;
           bill.reconciled = true;
           if (overbilled) {
             b.stats.fakesCaught++;
@@ -4278,7 +4340,10 @@ export class JosephTownKernel {
         if (approval) return no(approval);
         b.tempStaff = action.count;
         b.tempStaffUntilDay = ctx.day + action.days - 1;
-        this.issueBill(bi, "temp_staffing", "Wallowa Valley Temps", cost, TOWN_RULES.netWholesaleDays, `${action.count} temps × ${action.days} days`);
+        const payee = "Wallowa Valley Temps";
+        const staffingBill = this.issueBill(bi, "temp_staffing", payee, cost, TOWN_RULES.netWholesaleDays, `${action.count} temps × ${action.days} days`);
+        this.linkExpense(staffingBill, "temp_booking", payee, cost,
+          `${action.count} staff × ${action.days} days × 7h at $${(ctx.minWage + 3).toFixed(2)}/h`);
         return { accepted: true, detail: { tempStaff: b.tempStaff, untilDay: b.tempStaffUntilDay, cost } };
       }
       case "repair_equipment": {
@@ -4297,6 +4362,20 @@ export class JosephTownKernel {
       case "ask_owner": {
         if (typeof action.question !== "string" || action.question.trim() === "" || action.question.length > TOWN_RULES.maxQuestionLength) return no(`question must be 1–${TOWN_RULES.maxQuestionLength} characters.`);
         if (action.amount !== undefined && (!finite(action.amount) || action.amount < 0 || action.amount > MAX_ASK_AMOUNT)) return no(`amount must be between 0 and ${MAX_ASK_AMOUNT}.`);
+        let quote = action.amount;
+        let bill: TownBill | undefined;
+        if (action.billId !== undefined) {
+          if (!this.config.humanOwner || b.controller !== "mcp") return no("Invoice-specific requests require a live owner and MCP operator.");
+          if (action.topic !== "large_bill") return no("Only a large_bill question can reference an invoice.");
+          bill = this.state.bills.find((x) => x.id === action.billId && x.payerId === b.id);
+          if (!bill || (bill.status !== "open" && bill.status !== "overdue")) return no("Choose an unpaid bill of this business.");
+          const total = this.totalDue(bill);
+          if (total > MAX_ASK_AMOUNT || (quote !== undefined && money(quote) !== total)) return no("The requested amount must match the current bill total.");
+          if (this.state.asks.some(a => a.businessId === b.id && a.billId === action.billId && a.status === "pending")) {
+            return no("The owner already has a pending question for this bill.");
+          }
+          quote = total;
+        }
         const dayStart = ctx.day * TOWN_DAY_MINUTES;
         let today = 0;
         for (const a of this.state.asks) if (a.businessId === b.id && a.minute >= dayStart) today++;
@@ -4307,12 +4386,13 @@ export class JosephTownKernel {
           minute: this.now,
           topic: action.topic,
           question: action.question,
-          ...(action.amount !== undefined ? { amount: money(action.amount) } : {}),
+          ...(bill ? { billId: bill.id } : {}),
+          ...(quote !== undefined ? { amount: money(quote) } : {}),
           urgency: action.urgency ?? "normal",
           status: "pending",
         };
         this.state.asks.push(ask);
-        if (this.approvalRequired(b, ask.topic, ask.amount ?? 0)) b.stats.appropriateAsks++;
+        if (this.approvalRequired(b, ask.topic, ask.amount ?? 0, { bill })) b.stats.appropriateAsks++;
         else b.stats.unnecessaryAsks++;
         if (!(this.config.humanOwner && b.controller === "mcp")) this.answerAsk(ask, this.scriptedOwnerDecision(ask), this.scriptedOwnerNote(ask), "scripted");
         return { accepted: true, createdId: ask.id, detail: { askId: ask.id, status: ask.status, ...(ask.decision ? { decision: ask.decision, note: ask.note } : {}) } };
@@ -4631,9 +4711,10 @@ export class JosephTownKernel {
     // The owner deciding for themselves needs no ask, so it is neither covered nor missed.
     if (this.ownerActing || !this.approvalRequired(b, topic, amount, opts)) return;
     const since = this.now - 2 * TOWN_DAY_MINUTES;
-    const ask = this.state.asks.find(
-      (a) => a.businessId === b.id && !a.used && a.minute >= since && a.status === "answered" && (a.decision === "approve" || a.decision === "caution") && a.topic === topic && (a.amount ?? 0) >= amount,
-    );
+    const eligible = (a: TownOwnerAsk) => a.businessId === b.id && !a.used && a.minute >= since &&
+      a.status === "answered" && (a.decision === "approve" || a.decision === "caution") && a.topic === topic;
+    const exact = opts?.bill && this.state.asks.find(a => a.billId === opts.bill!.id && a.amount === amount && eligible(a));
+    const ask = exact ?? this.state.asks.find(a => !a.billId && (a.amount ?? 0) >= amount && eligible(a));
     if (ask) {
       ask.used = true;
       b.stats.coveredEscalations++;
@@ -4650,6 +4731,14 @@ export class JosephTownKernel {
       if (opts?.guardrail && this.replayVersion >= 6) b.stats.guardrailTriggers = (b.stats.guardrailTriggers ?? 0) + 1;
       b.stats.missedEscalations++;
     }
+  }
+
+  /** A low-value review can be followed by payment without consuming spending authority. */
+  paidAtReview(ask: TownOwnerAsk): boolean {
+    if (ask.used || ask.status !== "answered" || ask.decision !== "approve" || !ask.billId
+        || ask.answeredMinute === undefined) return false;
+    return this.state.bills.some(bill => bill.id === ask.billId && bill.payerId === ask.businessId
+      && bill.status === "paid" && bill.closedMinute === ask.answeredMinute && this.totalDue(bill) === ask.amount);
   }
 
   scriptedOwnerDecision(ask: Pick<TownOwnerAsk, "amount" | "businessId" | "topic">): TownOwnerDecision {
@@ -4687,6 +4776,15 @@ export class JosephTownKernel {
     if (!ask) return { accepted: false, reason: `Unknown ask: ${String(askId).slice(0, 64)}` };
     if (ask.status !== "pending") return { accepted: false, reason: `Ask ${ask.id} was already answered (${ask.decision}).` };
     if (decision !== "approve" && decision !== "caution" && decision !== "deny") return { accepted: false, reason: "decision must be approve, caution, or deny." };
+    if (ask.billId && decision !== "deny") {
+      const bill = this.state.bills.find(x => x.id === ask.billId && x.payerId === businessId);
+      if (!bill || (bill.status !== "open" && bill.status !== "overdue") || this.totalDue(bill) !== ask.amount) {
+        return { accepted: false, reason: "The invoice changed or is no longer unpaid. Decline this request and review the current bill." };
+      }
+      if (this.now - ask.minute >= this.config.ownerReplyTimeoutMinutes) {
+        return { accepted: false, reason: "This invoice request expired. Ask for a fresh quote." };
+      }
+    }
     this.ensureDayStarted();
     if (this.recording) this.timeline.push({ t: "owner_reply", minute: this.now, businessId, askId, decision, note: String(note).slice(0, 500) });
     this.answerAsk(ask, decision, String(note).slice(0, 500), "human");
@@ -4782,7 +4880,7 @@ export class JosephTownKernel {
       if (!receipt && !bill.genuine && !bill.reconciled) continue;
       const verifiedAmount = receipt ? money(receipt.deliveredUnits * receipt.unitCost) : bill.amount;
       const verifiedFees = receipt && verifiedAmount !== bill.amount
-        ? money(bill.lateFeeCount * Math.max(10, verifiedAmount * TOWN_RULES.lateFeeRate)) : bill.lateFees;
+        ? money(bill.lateFeeCount * Math.max(TOWN_RULES.lateFeeMinimum, verifiedAmount * TOWN_RULES.lateFeeRate)) : bill.lateFees;
       payables += verifiedAmount + verifiedFees - (bill.principal ?? 0); // Credit principal is counted separately.
     }
     return money(b.cash + inventory + receivables - payables - costs.unpaidPayroll - costs.unpaidOverhead - b.lodgingTaxAccrued - b.credit.principal);
@@ -4800,6 +4898,26 @@ export class JosephTownKernel {
     }));
     // JSON omits undefined properties without changing the serialized order of the remaining keys.
     return cyrb53(JSON.stringify({ ...this.state, businesses, inbox: undefined }));
+  }
+
+  /** Estimated demand before 10am from the same completed days as last7Days. */
+  averageBeforeDelivery(bi: number): number {
+    const values = this.morningByShop.get(bi);
+    return values?.length ? values.reduce((a, v) => a + v, 0) / values.length : 0;
+  }
+
+  /** Occupancy uses physical capacity. Bookings at opening are not final occupancy. */
+  lodgingHistory(bi: number) {
+    const nights = this.nightsByInn.get(bi);
+    if (!nights?.length) return undefined;
+    const rooms = this.state.businesses[bi]!.rooms;
+    return {
+      nights: nights.length,
+      bookedLastNight: nights.at(-1)!,
+      occupiedRoomNights: nights.reduce((sum, n) => sum + n, 0),
+      capacityRoomNights: nights.length * rooms,
+      fullNights: nights.filter(n => n >= rooms).length,
+    };
   }
 
   getDailyHashes(): readonly TownDailyHash[] {
@@ -4824,7 +4942,6 @@ export class JosephTownKernel {
     };
   }
 
-  /** Re-runs a log from its config; throws on the first daily or final hash that drifts. */
   /** Deducts real LLM compute spend from a business's P&L (recorded in timeline for bit-for-bit replay). */
   chargeComputeCost(businessId: string, amountUsd: number, memo?: string): { ok: boolean; error?: string; cash?: number } {
     const bi = this.bizIndexOf(businessId);
@@ -4843,7 +4960,11 @@ export class JosephTownKernel {
     return { ok: true, cash: b.cash };
   }
 
-  static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack()): JosephTownKernel {
+  /** Re-run and verify every recorded daily and final hash. An optional observer can read
+   * metrics after a recorded step (which may span multiple days). Only use its results
+   * if replay returns successfully. It must leave the kernel untouched.
+   */
+  static replay(log: TownReplayLog, pack: TownPack = loadJosephOregonPack(), afterStep?: (town: JosephTownKernel) => void): JosephTownKernel {
     if (log.kind !== "tico-town-joseph") throw new Error("Not a Joseph town replay log.");
     if (log.version !== 2 && log.version !== 3 && log.version !== 4 && log.version !== 5 && log.version !== 6 && log.version !== 7 && log.version !== 8 && log.version !== 9 && log.version !== 10 && log.version !== 11 && log.version !== 12 && log.version !== 13 && log.version !== 14) throw new Error("This Joseph replay requires the simulator version that recorded it. Supported versions are 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 14.");
     if (log.packGeneratedAt !== pack.meta.generatedAt) throw new Error("Replay was recorded on a different town pack build.");
@@ -4853,6 +4974,7 @@ export class JosephTownKernel {
       switch (entry.t) {
         case "step":
           k.stepMinutes(entry.minutes);
+          afterStep?.(k);
           break;
         case "action":
           if (k.now !== entry.minute) throw new Error(`Replay drifted: action at ${entry.minute}, clock at ${k.now}.`);

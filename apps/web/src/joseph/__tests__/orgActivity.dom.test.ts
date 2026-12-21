@@ -36,3 +36,31 @@ it.each(charts)("renders %s chart and role labels as text in both org panels", (
     for (const [, label] of roles) expect(panel.textContent).toContain(label);
   }
 });
+
+it("selects the business behind a turn and shows reply time without owner notes", () => {
+  const feed = document.createElement("ul");
+  const inspect = vi.fn();
+  const entry: PrivateOrgActivity = {
+    id: 1, role: "controller", businessId: "old-towns-cafe", businessName: "Old Towns Cafe",
+    model: "gpt-6.2-sol", day: 333, summary: "Paid a bill", handoff: "Private details",
+    toolsCalled: ["pay_bill"], latencyMs: 12345,
+  };
+  renderOrgFeed(feed, [entry], true, inspect);
+  feed.querySelector("button")!.click();
+  expect(inspect).toHaveBeenCalledWith(entry.businessId);
+  expect(feed.textContent).toContain("12.3 s");
+  expect(feed.textContent).not.toContain("Private details");
+  expect(readOrgActivity([{ ...entry, latencyMs: -1 }], 1)).toEqual([]);
+});
+
+it("dates an older handoff separately from the most recent shift", () => {
+  const team = document.createElement("ul");
+  const entry: PrivateOrgActivity = {
+    id: 5, role: "ops-lead", businessId: "cheyenne-cafe", businessName: "Cafe",
+    model: "gpt-6.2-sol", day: 183, summary: "Checked truck", toolsCalled: [], latencyMs: 8,
+  };
+  renderAiTeam(team, [entry, { ...entry, id: 4, handoff: "Delivery pending", day: 181 }]);
+  expect(team.querySelector(".jv-ai-heading")?.textContent).toContain("Day 184");
+  expect(team.querySelector(".bz-ai-handoff")?.textContent).toContain("Ops handoff · Day 182");
+  expect(team.textContent).toContain("Checked truck");
+});

@@ -25,7 +25,7 @@ export function readOrgActivity(value: unknown, limit: number): PrivateOrgActivi
   return value.slice(0, limit).filter((entry): entry is PrivateOrgActivity => {
     if (!entry || typeof entry !== "object") return false;
     const a = entry as Record<string, unknown>;
-    return Number.isSafeInteger(a.id) && Number.isSafeInteger(a.day) && typeof a.latencyMs === "number" &&
+    return Number.isSafeInteger(a.id) && Number.isSafeInteger(a.day) && typeof a.latencyMs === "number" && Number.isFinite(a.latencyMs) && a.latencyMs >= 0 &&
       typeof a.businessId === "string" && typeof a.businessName === "string" && typeof a.model === "string" &&
       typeof a.summary === "string" && (ORG_ROLES as readonly unknown[]).includes(a.role) &&
       Array.isArray(a.toolsCalled) && a.toolsCalled.length <= 32 && a.toolsCalled.every((tool) => typeof tool === "string") &&
@@ -34,14 +34,20 @@ export function readOrgActivity(value: unknown, limit: number): PrivateOrgActivi
   });
 }
 
-export function renderOrgFeed(list: HTMLElement, activity: readonly PublicOrgActivity[], live: boolean): void {
+function duration(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+export function renderOrgFeed(list: HTMLElement, activity: readonly PublicOrgActivity[], live: boolean, inspect?: (id: string) => void): void {
   if (!activity.length) {
-    fill(list, h("li", { class: "muted", text: live ? "Waiting for AI team activity." : "Connect to a live Joseph town to see AI activity." }));
+    fill(list, h("li", { class: "muted", text: live ? "Waiting for AI team activity." : "Connect to a live town to see agent activity." }));
     return;
   }
   fill(list, ...activity.map((entry) => h("li", { class: "jv-ai-entry" },
-    h("div", { class: "jv-ai-heading" }, h("strong", { text: entry.businessName }), h("span", { class: "muted", text: `Day ${entry.day + 1}` })),
-    h("div", { class: "jv-ai-meta" }, h("span", { class: "jv-ai-role", text: `${ROLE_LABELS[entry.role]} · ${entry.model}` }), chartBadge(entry.orgChart)),
+    h("div", { class: "jv-ai-heading" }, inspect
+      ? h("button", { type: "button", class: "jv-inspect-agent", text: entry.businessName, onclick: () => inspect(entry.businessId) })
+      : h("strong", { text: entry.businessName }), h("span", { class: "muted", text: `Day ${entry.day + 1}` })),
+    h("div", { class: "jv-ai-meta" }, h("span", { class: "jv-ai-role", text: `${ROLE_LABELS[entry.role]} · ${entry.model}` }), chartBadge(entry.orgChart), h("span", { class: "muted", text: duration(entry.latencyMs) })),
     h("span", { text: entry.summary }),
   )));
 }
@@ -56,9 +62,9 @@ export function renderAiTeam(list: HTMLElement, activity: readonly PrivateOrgAct
     const tools = [...new Set(updates.filter((entry) => entry.day === latest.day).flatMap((entry) => entry.toolsCalled))];
     return [h("li", { class: "bz-ai-role" },
       h("div", { class: "jv-ai-heading" }, h("strong", { text: ROLE_LABELS[role] }), h("span", { class: "muted", text: `Day ${latest.day + 1}` })),
-      h("div", { class: "jv-ai-meta" }, h("span", { class: "jv-ai-role", text: latest.model }), chartBadge(latest.orgChart)),
+      h("div", { class: "jv-ai-meta" }, h("span", { class: "jv-ai-role", text: latest.model }), chartBadge(latest.orgChart), h("span", { class: "muted", text: duration(latest.latencyMs) })),
       !latestHandoff || latestHandoff.id !== latest.id ? h("p", { text: latest.summary }) : null,
-      latestHandoff ? h("div", { class: "bz-ai-handoff" }, h("span", { class: "muted", text: HANDOFF_LABELS[role] ?? "Team handoff" }), h("p", { text: latestHandoff.handoff })) : null,
+      latestHandoff ? h("div", { class: "bz-ai-handoff" }, h("span", { class: "muted", text: `${HANDOFF_LABELS[role] ?? "Team handoff"} · Day ${latestHandoff.day + 1}` }), h("p", { text: latestHandoff.handoff })) : null,
       tools.length ? h("p", { class: "muted bz-ai-tools", text: tools.map(titleCase).join(" · ") }) : null,
     )];
   });

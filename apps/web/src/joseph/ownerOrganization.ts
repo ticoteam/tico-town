@@ -43,7 +43,9 @@ const THREAD_REPLIES: Record<TownCustomerResolution, [label: string, defaultMess
 };
 
 export function customerCards(p: OwnerPortal, canAct: boolean, active: boolean, act: Act): HTMLElement[] {
-  const threads = (p.customerThreads ?? []).filter((t) => t.status === "open").reverse();
+  const threads = (p.customerThreads ?? []).filter(t => t.status === "open");
+  const praise = (t: typeof threads[number]) => Number(t.kind === "review" && (t.stars ?? 0) >= 4);
+  threads.sort((a, b) => praise(a) - praise(b) || a.expiresDay - b.expiresDay);
   return threads.map((t) => {
     const inquiry = t.kind === "custom_inquiry";
     const positiveReview = t.kind === "review" && (t.stars ?? 0) >= 4;
@@ -54,7 +56,7 @@ export function customerCards(p: OwnerPortal, canAct: boolean, active: boolean, 
     return h("li", { class: "bz-org-item", "data-thread": t.id },
       h("div", { class: "bz-org-title" }, h("strong", { text: t.customerName }), h("small", { class: "muted", text: t.stars ? `${t.stars}★ review` : inquiry ? "Group inquiry" : "Complaint" })),
       h("p", { text: t.message }),
-      h("small", { class: "muted", text: `Reply within ${Math.max(0, t.expiresDay - p.day)}d${t.inquiry ? ` · ${money(t.inquiry.amount, true)} quote` : ""}` }),
+      h("small", { class: "muted", text: `${t.expiresDay <= p.day + 1 ? "Last day to reply" : "Reply within " + (t.expiresDay - p.day) + "d"}${t.inquiry ? ` · ${money(t.inquiry.amount, true)} quote` : ""}` }),
       reply,
       h("div", { class: "bz-row" }, ...resolutions.map((resolution) => {
         const [label, fallback] = THREAD_REPLIES[resolution];
