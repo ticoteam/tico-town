@@ -1,0 +1,78 @@
+#cafe-shift {
+  --pine: #1e5141;
+  --cream: #fffaf0;
+  --rust: #9e442c;
+  --hairline: #d8d7c9;
+  margin: 28px 0 24px;
+  background: #efeee4;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  color: #172221;
+  font: 500 15px/1.4 "Research Inter", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+#cafe-shift * { box-sizing: border-box }
+.shift-rules, .shift-desk { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 28px }
+.shift-rules fieldset { min-width: 0; padding: 0; margin: 0; border: 0 }
+.shift-rules legend { font: inherit; font-weight: 650; padding: 0; margin: 0 0 10px }
+.shift-rules fieldset div { display: flex; background: #fffef9; border: 1px solid #b8bbae; border-radius: 7px; padding: 3px }
+.shift-rules label { flex: 1 0 auto; position: relative; cursor: pointer }
+.shift-rules input { position: absolute; opacity: 0; cursor: pointer; width: 100%; height: 100%; margin: 0 }
+.shift-rules span {
+  display: flex; justify-content: center; align-items: center; min-height: 42px;
+  font-size: 14px; font-weight: 580; padding: 0 5px; border-radius: 4px;
+}
+.shift-rules label:hover span { background: #edf2e7 }
+.shift-rules input:checked + span { background: var(--pine); color: white }
+.shift-rules input:focus-visible + span { outline: 3px solid #1978b4; outline-offset: 2px }
+.shift-desk { padding-top: 0 }
+.shift-ledger, .shift-shop { padding: 24px; border-radius: 6px }
+.shift-ledger { background: #fffef9; border: 1px solid var(--hairline) }
+.shift-label { font: 670 12px/1.5 "Research Inter",system-ui,sans-serif; letter-spacing: .09em; text-transform: uppercase }
+.shift-ledger .shift-label { color: #546158 }
+.shift-ledger ul { margin: 12px 0; padding: 0; list-style: none }
+.shift-ledger li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--hairline) }
+.shift-ledger small { display: block; font-size: 12px; color: #58655c; margin-top: 2px }
+.shift-ledger b { color: var(--rust); min-width: 42px; text-align: right; font-size: 14px }
+.shift-ledger b[data-paid=true] { color: var(--pine) }
+.shift-sum { display: flex; justify-content: space-between; padding-top: 14px; border-top: 1px dashed #a5ad9e }
+.shift-shop {
+  --store: #703e30;
+  position: relative; overflow: hidden;
+  background: var(--store); color: var(--cream);
+  text-align: center; display: grid; justify-items: center; align-content: center; gap: 13px;
+  padding-top: 60px;
+}
+.shift-shop[data-open=true] { --store: #194c40 }
+.shift-shop::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 38px;
+  background: repeating-linear-gradient(90deg, var(--cream) 0 5%, transparent 5% 10%);
+  mask: radial-gradient(circle at top, #000 99%, transparent) bottom / 5% 12px repeat-x, linear-gradient(#000 0 0) top / 100% calc(100% - 11px) no-repeat;
+}
+.shift-shop strong {
+  font: italic 46px/1 Georgia,serif; letter-spacing: -.035em;
+  background: var(--cream); color: var(--store); padding: 12px 26px 16px;
+  outline: 1px solid currentColor; outline-offset: -5px; border-radius: 6px;
+  transform: rotate(-3deg); margin: 10px 0 15px;
+}
+.shift-score { font-weight: 640 }
+.shift-why { max-width: 35ch; font-size: 14px; line-height: 1.5; text-wrap: pretty }
+@container (max-width: 760px) {
+  .shift-rules, .shift-desk { grid-template-columns: minmax(0,1fr); gap: 16px; padding: 16px }
+  .shift-desk { padding-top: 0 }
+}
+@container (max-width: 380px) {
+  .shift-rules span { font-size: 12px; padding: 0 3px }
+  .shift-ledger, .shift-shop { padding-inline: 12px; font-size: 13px }
+  .shift-ledger li { gap: 5px }
+  .shift-ledger b { font-size: 13px; min-width: 30px }
+  .shift-shop strong { font-size: 36px }
+}
+@media print { #cafe-shift { display: none } }
+@container (max-width: 760px) {
+  .shift-shop { order: -1; gap: 8px; padding-block: 37px 18px }
+  .shift-shop::before { height: 24px }
+  .shift-shop strong { font-size: 32px; margin: 4px 0 7px; padding: 8px 20px 11px }
+  .shift-why { font-size: 13px; min-height: 3em }
+}

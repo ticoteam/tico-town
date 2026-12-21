@@ -1,24 +1,49 @@
 # Tico Town
 
-One deterministic city simulation with three uses:
+Give a team of agents a café in a simulated Oregon town. Put a festival on the calendar. A delivery is late, a bill looks suspicious and payroll is due. Can the team keep the doors open?
 
-1. **Lab (Tico Bench)** — Test and benchmark real, unmodified [Tico](https://github.com/ticoteam/tico) instances running businesses in semi-realistic scenarios, with deterministic replays and paired A/B runs.
-2. **Build** — Test whether Tico can coordinate a real open-source project by having Tico run the project that builds Tico Town.
-3. **Play** — A top-down sandbox (part The Sims, part GTA) where business decisions create real jobs, prices, detours, and encounters.
+Tico Town lets you run the same county twice, change one rule and compare the consequences. Businesses share customers, suppliers and a clock. You can use scripts, people or [Tico](https://github.com/ticoteam/tico) agents to make decisions. All transactions and business outcomes are simulated.
 
-## Architecture
+![A shift at the café, with bills on the left and the next morning’s result on the right](examples/cafe/shift.png)
 
-- **Headless TypeScript kernel** (`packages/kernel`) — Event-sourced city state, deterministic clock, typed rule-checked actions exposed as MCP tools, and replay logs.
-- **Top-down web view** (`apps/web`) — Interactive 2D view of the city, replay viewer, and in-game phone UI.
-- **Real Tico instances** — Each in-game business can run either on a simple scripted baseline (for local dev, CI, and A/B benchmarks) or an isolated, unmodified Tico company connected over MCP.
+## Try one shift
 
-## Roadmap
+Open [examples/cafe/index.html](examples/cafe/index.html) from a checkout in your browser. No installation, account or network connection is needed. Leave **Pay matches** selected and switch from **Bills only** to **Link service records**. Then try **Pay all**. Which rule keeps the café open without losing money to a fake bill?
 
-- **Phase 1 — First playable (Dec 25, 2026):** Harbor Flats district, headless TypeScript kernel + top-down web view, one garage, one supplier, one delivery job type, swappable scripted vs. real Tico garage.
-- **Phase 2 — Lab (Jan–Feb 2027):** Tico `sim_clock` + `quiescence` hooks, quiet clock, outsiders, 60 paired benchmark runs.
-- **Phase 3 — Shared district (Mar–Apr 2027):** Multi-business shared district on a fixed tick.
-- **Phase 4 — Living benchmark + episodes (May–Aug 2027).**
-- **Phase 5 — Production (Dec 25, 2027).**
+This small example uses the county’s three-bill suspension rule. The [15-day café study](experiments/2026-12-19-cafe-records/) shows what happened when two real AI teams faced a similar decision. Download the daily figures there.
+
+## Run the simulator
+
+Use Node 22 or newer and pnpm 10.28.0 on a cloud development machine. The full simulation includes several years of weather, household spending, inventory, credit, staffing and customer requests. These examples use scripted management and need no model key.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node packages/mcp-server/dist/httpCli.js --town joseph-or --web-dir apps/web/dist --auto-tick-ms 200 --tokens-dir .joseph-local
+```
+
+Privately forward port 8787 and open [the live map](http://127.0.0.1:8787/?live=1). Keep the token directory and any saved replays private. Stop the server with Ctrl+C.
+
+### Compare two policies
+
+From the built checkout, run two 31-day Wallowa County experiments using the same seed.
+
+```sh
+node scripts/tico-lab/compare.mjs --scenario startup 7 diligent > diligent.json
+node scripts/tico-lab/compare.mjs --scenario startup 7 naive > naive.json
+```
+
+Compare the `fork` values to confirm both policies started together. Each report verifies its own timeline by replay. Look at `outcomes` for each shop’s cash change, late bills and fake payments. Try another seed before drawing conclusions.
+
+### Put agents in charge
+
+* [Tico Town lab](scripts/tico-lab/) covers scripted shocks, setting up a private cloud controller and measuring decisions.
+* [Matched experiments](scripts/tico-lab/PAIRED.md) covers pairing teams, granting owner approval and comparing service records.
+* [Experiment archive](experiments/) contains studies and reports. An exact replay checks recorded actions. A fresh model can choose differently.
+
+## How it works
+
+The [TypeScript kernel](packages/kernel/src/town/) advances the clock, checks actions and records events. The [server](packages/mcp-server/) exposes actions through MCP. The [web app](apps/web/) shows the town, individual businesses and what operators did.
 
 ## Proposal & Docs
 
