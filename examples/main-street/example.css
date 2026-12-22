@@ -1,0 +1,28 @@
+:root {--ink:#172721;--muted:#57655a;--accent:#2e6b4f;--accent-ink:white;--line:#dfe3db;--line2:#cdd3ca;--card:white;--surface:#f4f5f0;--soft:#3a4540}
+* {box-sizing:border-box}
+body {margin:5vw auto;padding:0 5vw;max-width:1180px;background:#fbfbf8;font:17px/1.55 system-ui,sans-serif;color:var(--ink)}
+h1,h2 {margin:0 0 16px;line-height:1.05;letter-spacing:-.055em;font-weight:600}
+h1 em {font-family:Georgia,serif;color:var(--accent)}
+h2 {font-size:38px}
+.r-tag {font-size:13px;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+a {color:var(--accent)}
+.lab-head {max-width:960px;margin:42px 0 36px}
+.lab-head .r-sub {max-width:720px}
+.lab-head h1 {font-size:clamp(42px,5.3vw,75px)}
+.lab-section {border-top:1px solid var(--line2);padding:40px 0}
+.lab-section p {max-width:750px}
+.lab-table {overflow-x:auto;margin:20px 0 16px}
+.lab-table table {border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;font-size:15px}
+.lab-table td,.lab-table th {border-bottom:1px solid var(--line);padding:11px 13px}
+.lab-table th {font-weight:580}
+.lab-table th:first-child,.lab-table td:first-child {text-align:left;padding-left:2px}
+.lab-table thead {color:var(--muted);font-size:13px}
+.lab-table tr:last-child td {border-bottom:0}
+.lab-table tr:hover td {background:var(--surface)}
+.lab-tool {display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:16px 0}
+.lab-tool label {font-size:13px;color:var(--soft);font-weight:560;display:grid;gap:6px;min-width:0}
+.lab-tool select,.lab-tool button,.lab-action {border:1px solid var(--line2);background:var(--card);color:var(--ink);border-radius:6px;padding:9px 12px;font:550 15px/1.35 "Research Inter",sans-serif;cursor:pointer;min-height:42px;min-width:0;max-width:100%}
+.lab-tool .go,.lab-action[aria-pressed=true] {background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.lab-tool button:disabled {opacity:.5;cursor:default}
+.lab-note,.lab-section .lab-note,.essay .lab-note {color:var(--muted);font:450 14px/1.55 "Research Inter",sans-serif}
+.lab-section summary {cursor:pointer;color:var(--accent);font-weight:560}

@@ -14,6 +14,12 @@ Open [examples/cafe/index.html](examples/cafe/index.html) from a checkout in you
 
 This small example uses the county’s three-bill suspension rule. The [15-day café study](experiments/2026-12-19-cafe-records/) shows what happened when two real AI teams faced a similar decision. Download the daily figures there.
 
+## Run a week on Main Street
+
+Open [examples/main-street/index.html](examples/main-street/index.html) directly, or [play online](https://tico.dev/research/town-lab). Pick either storefront. Save the first path, rewind to the festival and change one order. Try a blizzard, a supply shortage or a labor dispute. The ledger compares two teams on identical demand. Change a role to see who sends the order and how often.
+
+The example runs without a server or a model. Download a week to share the settings, messages and all 28 daily ledgers (seven days × two teams × two shops). Replaying a file recomputes every entry and rejects mismatches. These rules are an illustration, separate from the county kernel and the recorded [agent decisions](studies/winter/).
+
 ## Run the simulator
 
 Use Node 22 or newer and pnpm 10.28.0 on a cloud development machine. The full simulation includes several years of weather, household spending, inventory, credit, staffing and customer requests. These examples use scripted management and need no model key.

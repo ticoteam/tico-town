@@ -26,4 +26,9 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tico-lab
       - name: Check a scripted county run and replay
         run: node scripts/tico-lab/compare.mjs --scenario startup 7 diligent > "$RUNNER_TEMP/town.json"
+      - name: Verify the published winter pilot and parse Main Street
+        run: |
+          node --check examples/main-street/street.js
+          python3 studies/winter/score.py studies/winter/turns.json "$RUNNER_TEMP/winter.json"
+          python3 studies/winter/check.py "$RUNNER_TEMP/winter.json"
       - run: pnpm test
