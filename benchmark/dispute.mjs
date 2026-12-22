@@ -43,7 +43,7 @@ for (const seed of [7,19,83]) {
     const replay=JosephTownKernel.replay(log,pack);
     assert.equal(replay.exportReplay().finalHash,log.finalHash);
     assert.ok(events.some(e=>e.permit && (!dispute||e.outcome==='written_off')));
-    reports.push({config,dispute,fork:fork.finalHash,hash:log.finalHash,verified:true,events,openings});
+    reports.push({config,dispute,fork:fork.finalHash,hash:log.finalHash,verified:true,replay:log,events,openings});
   }
 }
 writeFileSync(process.argv[2],JSON.stringify(reports)+'\n');

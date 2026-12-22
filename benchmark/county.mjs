@@ -6,7 +6,7 @@ const reports=[];
 for(const seed of [7,19,83]) {
   let fork;
   for(const policy of ['diligent','naive','unattended']) {
-    const r=JSON.parse(execFileSync(process.execPath,['scripts/tico-lab/compare.mjs','--scenario','startup',String(seed),policy]));
+    const r=JSON.parse(execFileSync(process.execPath,['scripts/tico-lab/compare.mjs','--scenario','startup',String(seed),policy,'--public-replay']));
     assert.ok(r.verified && r.outcomes.length===12 && r.days===31 && r.fork);
     fork ??= r.fork;
     assert.equal(r.fork,fork);

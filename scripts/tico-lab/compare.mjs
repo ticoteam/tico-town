@@ -64,7 +64,8 @@ function runPreset(name, seed, policy) {
   k.runDays(days);
   const log = k.exportReplay();
   JosephTownKernel.replay(log, pack);
-  return { name, seed, policy, from, until: k.date, days, fork, verified: true, outcomes: outcomes(initial, snapshot(k, idList)) };
+  return { name, seed, policy, from, until: k.date, days, fork, verified: true,
+    ...(process.argv[6] === "--public-replay" ? { replay: log } : {}), outcomes: outcomes(initial, snapshot(k, idList)) };
 }
 function compare(file) {
   const log = JSON.parse(readFileSync(file, "utf8"));

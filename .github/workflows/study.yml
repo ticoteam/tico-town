@@ -1,0 +1,21 @@
+name: Winter study replay
+on:
+  push:
+    branches: [research/town-benchmark, main]
+    paths: ['studies/winter/**', '.github/workflows/study.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 studies/winter/score.py studies/winter/turns.json study.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winter
+          path: study.json
