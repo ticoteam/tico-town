@@ -17,6 +17,13 @@ URL = "http://127.0.0.1:8765/api/v2/"
 TOKEN = Path("/data/local-owner.token").read_text().strip()
 
 
+class Refused(RuntimeError):
+    def __init__(self, error):
+        self.code = error.code
+        self.wait = max(1, min(120, int(error.headers.get("Retry-After", "1"))))
+        super().__init__(f"HTTP {error.code}")
+
+
 def api(path, body=None, key=None):
     request = urllib.request.Request(
         URL + path,
@@ -31,9 +38,7 @@ def api(path, body=None, key=None):
         with urllib.request.urlopen(request, timeout=20) as r:
             return json.load(r)
     except urllib.error.HTTPError as err:
-        raise RuntimeError(
-            f"{path}: HTTP {err.code}: {err.read(160).decode()}"
-        ) from None
+        raise Refused(err) from None
 
 
 def seats():
@@ -58,7 +63,7 @@ def seats():
         yield api("threads/dm", {"members": ["bot:" + slug]})["id"]
 
 
-def exercise(ids, index, wave, barrier):
+def exercise(ids, index, wave, barrier, request=api):
     path = "conversations/" + ids[index] + "/messages"
     tag = f"{index + 1:02d}/{wave}/{uuid.uuid4().hex[:8]}"
     message = {
@@ -69,11 +74,11 @@ def exercise(ids, index, wave, barrier):
     key = str(uuid.uuid4())
     barrier.wait(timeout=30)
     start = time.monotonic()
-    first = api(path, message, key)["message"]
+    first = request(path, message, key)["message"]
     wrote = time.monotonic()
-    again = api(path, message, key)["message"]
+    again = request(path, message, key)["message"]
     retried = time.monotonic()
-    page = api(path)["messages"]
+    page = request(path)["messages"]
     read = time.monotonic()
     assert first["id"] == again["id"], "Retry created another message"
     assert sum(tag in m["body"] for m in page) == 1, "Write not visible exactly once"
