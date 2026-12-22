@@ -47,6 +47,11 @@ jobs:
       - name: Run and replay nine counties
         if: success() || failure()
         run: node benchmark/county.mjs results/county.json
+      - name: Branch the festival and verify every day
+        if: success() || failure()
+        run: node benchmark/dispute.mjs results/dispute.json
+      - name: Score the release
+        run: python3 benchmark/summary.py results "$GITHUB_RUN_ID"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
