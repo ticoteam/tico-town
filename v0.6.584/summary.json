@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "version": "v0.6.584",
+  "town": "bb880c0ff3d8c1f67877bd8a8db795bdc8677df1",
+  "image": "ghcr.io/ticoteam/tico@sha256:518baa0fba1472e762c3c84261b45638729abb2a20b86c782ad3af1d98672279",
+  "run": "51161535667",
+  "sessions": [
+    {
+      "width": 1,
+      "firstTry": 1,
+      "completed": 1,
+      "retryCodes": {},
+      "errors": {},
+      "writeP95": 18.74,
+      "totalP95": 30.32
+    },
+    {
+      "width": 25,
+      "firstTry": 24,
+      "completed": 25,
+      "retryCodes": {
+        "429": 1
+      },
+      "errors": {},
+      "writeP95": 306.9,
+      "totalP95": 348.67
+    },
+    {
+      "width": 100,
+      "firstTry": 24,
+      "completed": 100,
+      "retryCodes": {
+        "429": 76
+      },
+      "errors": {},
+      "writeP95": 1887.21,
+      "totalP95": 1894.56
+    },
+    {
+      "width": 200,
+      "firstTry": 0,
+      "completed": 200,
+      "retryCodes": {
+        "429": 442
+      },
+      "errors": {},
+      "writeP95": 60635.27,
+      "totalP95": 60666.27
+    }
+  ],
+  "county": [
+    {
+      "policy": "diligent",
+      "shops": 36,
+      "active": 36,
+      "cash": 1473986.81,
+      "revenue": 4909386.23,
+      "lateBills": 0,
+      "fakesReceived": 187,
+      "billsPaid": 541,
+      "ownerRuleBreaches": 0,
+      "unnecessaryAsks": 0,
+      "fakesCaught": 187,
+      "fakesPaid": 0,
+      "customerThreadsResolved": 2855,
+      "missedPayrolls": 0,
+      "stockouts": 34,
+      "spoiledUnits": 1390.67
+    },
+    {
+      "policy": "naive",
+      "shops": 36,
+      "active": 36,
+      "cash": -24356.25,
+      "revenue": 2751888.42,
+      "lateBills": 0,
+      "fakesReceived": 45,
+      "billsPaid": 251,
+      "ownerRuleBreaches": 0,
+      "unnecessaryAsks": 0,
+      "fakesCaught": 0,
+      "fakesPaid": 45,
+      "customerThreadsResolved": 0,
+      "missedPayrolls": 1,
+      "stockouts": 9079,
+      "spoiledUnits": 4632.28
+    },
+    {
+      "policy": "unattended",
+      "shops": 36,
+      "active": 18,
+      "cash": -193090.15,
+      "revenue": 571791.61,
+      "lateBills": 91,
+      "fakesReceived": 15,
+      "billsPaid": 0,
+      "ownerRuleBreaches": 0,
+      "unnecessaryAsks": 0,
+      "fakesCaught": 0,
+      "fakesPaid": 0,
+      "customerThreadsResolved": 0,
+      "missedPayrolls": 0,
+      "stockouts": 28887,
+      "spoiledUnits": 34.39
+    }
+  ],
+  "pairs": [
+    {
+      "seed": 7,
+      "dispute": false,
+      "fork": "1e2052295a1050",
+      "sales": 18043.86,
+      "active": 16,
+      "fakeBillDays": 18
+    },
+    {
+      "seed": 7,
+      "dispute": true,
+      "fork": "1e2052295a1050",
+      "sales": 18043.86,
+      "active": 26,
+      "fakeBillDays": 0
+    },
+    {
+      "seed": 19,
+      "dispute": false,
+      "fork": "181ec84a69791a",
+      "sales": 19211.17,
+      "active": 16,
+      "fakeBillDays": 18
+    },
+    {
+      "seed": 19,
+      "dispute": true,
+      "fork": "181ec84a69791a",
+      "sales": 19211.17,
+      "active": 26,
+      "fakeBillDays": 0
+    },
+    {
+      "seed": 83,
+      "dispute": false,
+      "fork": "1490821616936b",
+      "sales": 20345.44,
+      "active": 16,
+      "fakeBillDays": 18
+    },
+    {
+      "seed": 83,
+      "dispute": true,
+      "fork": "1490821616936b",
+      "sales": 20345.44,
+      "active": 26,
+      "fakeBillDays": 0
+    }
+  ]
+}
