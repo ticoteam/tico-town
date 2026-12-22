@@ -1,0 +1,55 @@
+name: Tico Town benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Tico release tag (empty selects latest)
+        type: string
+  push:
+    branches: [research/town-benchmark]
+    paths: ['benchmark/**', '.github/workflows/benchmark.yml']
+  schedule:
+    - cron: '17 6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: town-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=40gb:gp3:125mbs:3000iops
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select released Tico server
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          tag="${REQUESTED:-$(gh api repos/ticoteam/tico/releases/latest --jq .tag_name)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          mkdir results
+          echo "$tag" > results/version
+          git rev-parse HEAD > results/town
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tico-town/kernel build
+      - name: Isolated Tico, up to 200 concurrent sessions
+        run: bash benchmark/sessions.sh "${{ steps.release.outputs.version }}" results/sessions.json
+      - name: Run and replay nine counties
+        if: success() || failure()
+        run: node benchmark/county.mjs results/county.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: town-results
+          path: results
+          retention-days: 30
