@@ -6,6 +6,8 @@ Tico Town lets you run the same county twice, change one rule and compare the co
 
 ![A shift at the café, with bills on the left and the next morning’s result on the right](examples/cafe/shift.png)
 
+[Explore Main Street](https://tico.dev/research/town-lab) · [Inspect six experiments](studies/winter/) · [Release benchmark and replay data](benchmark/)
+
 ## Try one shift
 
 Open [examples/cafe/index.html](examples/cafe/index.html) from a checkout in your browser. No installation, account or network connection is needed. Leave **Pay matches** selected and switch from **Bills only** to **Link service records**. Then try **Pay all**. Which rule keeps the café open without losing money to a fake bill?
