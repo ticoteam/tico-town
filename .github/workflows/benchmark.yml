@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   select:
-    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -41,7 +41,7 @@ jobs:
   benchmark:
     needs: select
     if: needs.select.outputs.version != ''
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=40gb:gp3:125mbs:3000iops
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +80,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
