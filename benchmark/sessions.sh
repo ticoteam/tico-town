@@ -9,7 +9,7 @@ container=$(docker run -d --network none --cpus 4 --memory 8g \
   "$image" server --initialize-empty)
 trap 'docker rm -fv "$container" >/dev/null' EXIT
 for i in {1..75}; do
-  if docker exec "$container" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8765/health",timeout=2)' 2>/dev/null; then break; fi
+  if docker exec "$container" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8765/healthz",timeout=2)' 2>/dev/null; then break; fi
   if [[ "$i" == 75 ]]; then echo "Isolated server did not start"; exit 1; fi
   sleep 2
 done
