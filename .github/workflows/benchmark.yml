@@ -1,0 +1,95 @@
+name: Tico Town benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Tico release tag (empty selects latest)
+        type: string
+  push:
+    branches: [research/town-benchmark, main]
+    paths: ['benchmark/**', 'scripts/tico-lab/compare.mjs', 'scripts/tico-lab/hub_load.py', '.github/workflows/benchmark.yml']
+  schedule:
+    - cron: '17 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: town-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  select:
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          tag="${REQUESTED:-$(gh api repos/ticoteam/tico/releases/latest --jq .tag_name)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            gh api 'repos/ticoteam/tico/releases?per_page=50' --jq '.[] | select(.draft==false and .prerelease==false) | .tag_name' > tags
+            if gh api repos/ticoteam/tico-town/contents/index.json?ref=benchmark-results --jq .content > current; then
+              base64 -d current | jq -r '.[].version' > done
+              # Only collect from the first benchmarked release forward.
+              tag=$(python3 -c 'from pathlib import Path; import re; done=set(Path("done").read_text().split()); upcoming=[tuple(map(int,t[1:].split("."))) for t in Path("tags").read_text().split() if re.fullmatch(r"v\d+\.\d+\.\d+",t) and t not in done]; print(next(("v"+".".join(map(str,x)) for x in sorted(upcoming) if x>=(0,6,581)), ""))')
+            fi
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+  benchmark:
+    needs: select
+    if: needs.select.outputs.version != ''
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/volume=40gb:gp3:125mbs:3000iops
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir results
+          echo "${{ needs.select.outputs.version }}" > results/version
+          git rev-parse HEAD > results/town
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tico-town/kernel build
+      - name: Isolated Tico, up to 200 concurrent sessions
+        run: bash benchmark/sessions.sh "${{ needs.select.outputs.version }}" results/sessions.json
+      - name: Run and replay nine counties
+        if: success() || failure()
+        run: node benchmark/county.mjs results/county.json
+      - name: Branch the festival and verify every day
+        if: success() || failure()
+        run: node benchmark/dispute.mjs results/dispute.json
+      - name: Score the release
+        run: python3 benchmark/summary.py results "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: town-results
+          path: results
+          retention-days: 30
+  publish:
+    needs: benchmark
+    if: github.repository == 'ticoteam/tico-town' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: town-results
+          path: results
+      - run: python3 benchmark/publish.py
+        env:
+          GH_TOKEN: ${{ github.token }}
