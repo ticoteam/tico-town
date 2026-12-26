@@ -1,16 +1,15 @@
-import { addDays, townWeekdayOf, type TownPack } from "@tico-town/kernel";
+import { addDays, isTownPackId, townWeekdayOf, type TownPack, type TownPackId } from "@tico-town/kernel";
 import { businessInspector, citizenCard, civicCard, moverCard, replayCitizenCard } from "./cards.js";
-import { byId, clock12, count, fill, h, longDate, moneyShort, pct, titleCase, weekdayShort } from "./dom.js";
+import { byId, clock12, count, fill, h, longDate, moneyShort, pct, sparklineSvg, titleCase, weekdayShort } from "./dom.js";
 import { LiveSlot } from "./liveSession.js";
 import { createMapSurface, type MapSurface } from "./mapView.js";
 import { renderOrgFeed } from "./orgActivity.js";
 import { TownOverlay, type Hit } from "./overlay.js";
 import { ACTIVITY_COLORS, ACTIVITY_LEGEND, ATTRACTION_COLOR, CIVIC_COLOR, CREDIT_UNION_COLOR, LIGHT_COLORS, LIGHT_LABELS, TOURIST_COLOR, TRUCK_COLOR, placesCollection, type BizLight, type TownGeo } from "./townGeo.js";
-import { DEFAULT_START, LiveTown, SPEEDS, citizenId, normalizeServerUrl, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame } from "./townSource.js";
+import { DEFAULT_START, LiveTown, SEED_PRESETS, SPEEDS, citizenId, normalizeSeed, normalizeServerUrl, recordTrendPoint, type CitizenProfile, type FrameBusiness, type LocalTown, type TownFrame, type TownTrendPoint } from "./townSource.js";
 
 type Selection = { type: "citizen"; idx: number } | { type: "business"; id: string } | { type: "civic"; id: string } | { type: "mover"; id: string; kind: string } | null;
-
-const HOME_VIEW = { center: [-117.2296, 45.3543] as [number, number], zoom: 15.6, pitch: 35 };
+type EventTab = "shock" | "citations" | "auctions" | "locks";
 
 export function nextChiefJosephDays(pack: TownPack, date: string): { date: string; label: string } {
   const peaks = pack.economics.calendarEvents.events.filter((event) => /Chief Joseph/i.test(event.name)).map((event) => {
@@ -41,7 +40,16 @@ export interface GodViewHandle {
   remountCanvas(): Promise<void>;
 }
 
-export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusiness: (id: string) => void; placeName: (b: string | null) => string }): GodViewHandle {
+export function initGodView(
+  local: LocalTown,
+  geo: TownGeo,
+  hooks: {
+    openMyBusiness: (id: string) => void;
+    placeName: (b: string | null) => string;
+    onSwitchTown?: (packId: TownPackId, seed: number) => void;
+    onSeedChange?: (seed: number) => void;
+  },
+): GodViewHandle {
   const homeView = {
     center: local.pack.meta.center as [number, number],
     zoom: local.pack.meta.id === "wallowa-county-or" ? 11.4 : 15.6,
@@ -51,6 +59,7 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   const timeEl = byId("god-time");
   const dateEl = byId("god-date");
   const bannerEl = byId("god-banner");
+  const eventsDrawerEl = byId("god-events-drawer");
   const pitchBtn = byId<HTMLButtonElement>("god-pitch");
   const recenterBtn = byId<HTMLButtonElement>("god-recenter");
   const basemapBtn = byId<HTMLButtonElement>("god-basemap");
@@ -65,10 +74,19 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   const serverInput = byId<HTMLInputElement>("god-server");
   const connectBtn = byId<HTMLButtonElement>("god-connect");
   const statusEl = byId("god-status");
+  const packSelect = byId<HTMLSelectElement>("god-pack");
+  const seedSelect = byId<HTMLSelectElement>("god-seed");
+  const seedCustom = byId<HTMLInputElement>("god-seed-custom");
+  const seedApplyBtn = byId<HTMLButtonElement>("god-seed-apply");
+  const exportBtn = byId<HTMLButtonElement>("god-export-replay");
+  const importBtn = byId<HTMLButtonElement>("god-import-replay");
+  const importFile = byId<HTMLInputElement>("god-import-file");
+  const replayErrorEl = byId("god-replay-error");
   const loadingEl = byId("god-loading");
   const loadingLabel = byId("god-loading-label");
   const loadingBar = byId("god-loading-bar");
   const kpisEl = byId("god-kpis");
+  const trendsEl = byId("god-trends");
   const activityEl = byId("god-org-activity");
   const inspectorEl = byId("god-inspector");
   const dirEl = byId("god-dir");
@@ -83,8 +101,11 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   const slot = new LiveSlot<LiveTown>();
   let live: LiveTown | null = null;
   let liveFrame: TownFrame | null = null;
+  let liveTrend: TownTrendPoint[] = [];
   let scrubIdx: number | null = null;
   let selection: Selection = null;
+  let activeEventTab: EventTab | null = null;
+  let eventsSig = "";
   let liveProfile: { id: string; profile: CitizenProfile } | null = null;
   let profileRequest: { id: string; day: number; minute: number } | null = null;
   let localSort = sortEl.value;
@@ -93,6 +114,37 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
   let activitySig = "";
   let pitched = true;
   let visible = true;
+
+  function syncSeedControls(): void {
+    packSelect.value = local.packId;
+    const isPreset = (SEED_PRESETS as readonly number[]).includes(local.seed);
+    if (isPreset) {
+      seedSelect.value = String(local.seed);
+      seedCustom.hidden = true;
+      seedApplyBtn.hidden = true;
+    } else {
+      seedSelect.value = "custom";
+      seedCustom.value = String(local.seed);
+      seedCustom.hidden = false;
+      seedApplyBtn.hidden = false;
+    }
+  }
+  syncSeedControls();
+
+  function clearReplayError(): void {
+    replayErrorEl.hidden = true;
+    fill(replayErrorEl);
+  }
+
+  function showReplayError(msg: string): void {
+    replayErrorEl.hidden = false;
+    fill(
+      replayErrorEl,
+      h("span", { text: msg }),
+      h("button", { type: "button", class: "jv-x", "aria-label": "Dismiss error", onclick: clearReplayError, text: "×" }),
+    );
+    setStatus(msg, "bad");
+  }
 
   // ---------------------------------------------------------------- map
 
@@ -190,11 +242,8 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     speedsEl.appendChild(b);
   }
 
-  function syncPlay(): void {
-    playBtn.textContent = local.playing ? "Pause" : "Play";
-  }
-  playBtn.addEventListener("click", () => {
-    if (live) return;
+  function togglePlay(): void {
+    if (live || slot.connecting || local.busy) return;
     if (scrubIdx !== null) {
       scrubIdx = null;
       if (local.latest) render(local.latest, true);
@@ -202,6 +251,158 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     if (local.playing) local.pause();
     else local.play();
     syncPlay();
+  }
+
+  function stepScrub(delta: number): void {
+    if (live || slot.connecting || local.busy || local.frames.length === 0) return;
+    const cur = scrubIdx ?? local.frames.length - 1;
+    const next = Math.max(0, Math.min(local.frames.length - 1, cur + delta));
+    if (next === cur) return;
+    if (next >= local.frames.length - 1) {
+      scrubIdx = null;
+      if (local.latest) render(local.latest, true);
+      return;
+    }
+    local.pause();
+    syncPlay();
+    scrubIdx = next;
+    render(local.frames[next]!, true);
+  }
+
+  function syncPlay(): void {
+    playBtn.textContent = local.playing ? "Pause" : "Play";
+  }
+  playBtn.addEventListener("click", togglePlay);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!mapEl.isConnected) {
+      window.removeEventListener("keydown", onKeyDown);
+      return;
+    }
+    if (!visible || live || slot.connecting || local.busy) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      if (e.key === " " && (tag === "BUTTON" || tag === "A" || tag === "SUMMARY")) return;
+    }
+    if (e.key === " ") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === "[") {
+      e.preventDefault();
+      stepScrub(-1);
+    } else if (e.key === "]") {
+      e.preventDefault();
+      stepScrub(1);
+    }
+  };
+  window.addEventListener("keydown", onKeyDown);
+
+  packSelect.addEventListener("change", () => {
+    if (live || slot.connecting || local.busy) return;
+    const val = packSelect.value;
+    if (!isTownPackId(val) || val === local.packId) return;
+    clearReplayError();
+    if (hooks.onSwitchTown) {
+      hooks.onSwitchTown(val, local.seed);
+    } else {
+      setStatus(`Reload with ?town=${val}&seed=${local.seed} to switch town packs.`, "warn");
+      packSelect.value = local.packId;
+    }
+  });
+
+  async function applySeed(raw: number | string): Promise<void> {
+    if (live || slot.connecting || local.busy) return;
+    const next = normalizeSeed(raw, -1);
+    if (next < 0) {
+      showReplayError("Seed must be an integer between 0 and 2,147,483,647.");
+      return;
+    }
+    clearReplayError();
+    scrubIdx = null;
+    activeEventTab = null;
+    eventsSig = "";
+    eventsDrawerEl.hidden = true;
+    const cur = current();
+    try {
+      await local.setSeed(next, cur?.date, cur?.minuteOfDay);
+      syncSeedControls();
+      hooks.onSeedChange?.(local.seed);
+      setStatus(`Restarted with seed ${local.seed}.`, "good");
+    } catch (err) {
+      showReplayError((err as Error).message);
+    }
+  }
+
+  seedSelect.addEventListener("change", () => {
+    if (seedSelect.value === "custom") {
+      seedCustom.value = String(local.seed);
+      seedCustom.hidden = false;
+      seedApplyBtn.hidden = false;
+      seedCustom.focus();
+      seedCustom.select();
+      return;
+    }
+    seedCustom.hidden = true;
+    seedApplyBtn.hidden = true;
+    void applySeed(seedSelect.value);
+  });
+  seedApplyBtn.addEventListener("click", () => void applySeed(seedCustom.value));
+  seedCustom.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void applySeed(seedCustom.value);
+    }
+  });
+
+  exportBtn.addEventListener("click", () => {
+    if (live || slot.connecting || local.busy) return;
+    clearReplayError();
+    try {
+      const log = local.exportReplay();
+      const jsonText = JSON.stringify(log, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `tico-town-${local.packId}-seed${local.seed}-day${log.finalDay + 1}.replay.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatus(`Exported replay JSON (Day ${log.finalDay + 1}, hash ${log.finalHash.slice(0, 8)}).`, "good");
+    } catch (err) {
+      showReplayError(`Export failed: ${(err as Error).message}`);
+    }
+  });
+
+  importBtn.addEventListener("click", () => {
+    if (live || slot.connecting || local.busy) return;
+    clearReplayError();
+    importFile.value = "";
+    importFile.click();
+  });
+
+  importFile.addEventListener("change", async () => {
+    const file = importFile.files?.[0];
+    if (!file) return;
+    clearReplayError();
+    try {
+      const text = await file.text();
+      scrubIdx = null;
+      activeEventTab = null;
+      eventsSig = "";
+      eventsDrawerEl.hidden = true;
+      const frame = local.verifyAndLoadReplay(text);
+      syncSeedControls();
+      hooks.onSeedChange?.(local.seed);
+      render(frame, true);
+      setStatus(`Replay verified & loaded (Day ${frame.day + 1}, seed ${local.seed}).`, "good");
+    } catch (err) {
+      showReplayError(`Replay import failed: ${(err as Error).message}`);
+    }
   });
 
   const freeze = januaryFreeze(local.pack);
@@ -235,7 +436,10 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     const showingLive = Boolean(live) || slot.connecting;
     loadingEl.hidden = showingLive || !local.busy;
     playBtn.closest(".jv-timeline")?.classList.toggle("watching", Boolean(live));
-    for (const button of [jumpCjd, jumpFreeze, playBtn]) button.disabled = showingLive || local.busy;
+    const localDisabled = showingLive || local.busy;
+    for (const control of [jumpCjd, jumpFreeze, playBtn, packSelect, seedSelect, seedCustom, seedApplyBtn, exportBtn, importBtn]) {
+      control.disabled = localDisabled;
+    }
     if (visible) local.setSuspended(showingLive);
   }
 
@@ -279,13 +483,18 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
               if (!live) {
                 // First live frame: leave replay before it renders, so the scrubber reads Live.
                 live = made;
+                liveTrend = [];
                 scrubIdx = null;
+                activeEventTab = null;
+                eventsSig = "";
+                eventsDrawerEl.hidden = true;
                 localSort = sortEl.value;
                 sortEl.value = "customers";
                 for (const option of privateSorts) option.disabled = true;
                 scrubLabel.textContent = "Live";
               }
               liveFrame = f;
+              recordTrendPoint(liveTrend, f);
               render(f);
               setStatus(`Live · ${base.replace(/^https?:\/\//, "")} · ${f.date} ${f.time}`, "good");
             },
@@ -318,8 +527,12 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     slot.disconnect();
     live = null;
     liveFrame = null;
+    liveTrend = [];
     liveProfile = null;
     profileRequest = null;
+    activeEventTab = null;
+    eventsSig = "";
+    eventsDrawerEl.hidden = true;
     for (const option of privateSorts) option.disabled = false;
     sortEl.value = localSort;
     // Back to the newest local frame: a scrub position from before connecting would freeze the view.
@@ -453,6 +666,35 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     );
   }
 
+  function trendCard(label: string, value: string, values: number[], color: string, emptyHint?: string): HTMLElement {
+    return h(
+      "div",
+      { class: "jv-trend" },
+      h("div", { class: "jv-trend-head" }, h("small", { text: label }), h("strong", { text: value })),
+      values.length >= 2
+        ? sparklineSvg(values, { width: 140, height: 28, color, className: "jv-trend-spark", label: `${label} trend`, zeroBaseline: false })
+        : h("span", { class: "jv-trend-empty muted", text: emptyHint ?? "Waiting for samples…" }),
+    );
+  }
+
+  function renderTrends(f: TownFrame): void {
+    const raw = f.source === "live" ? liveTrend : local.trendHistory;
+    const series = f.source === "local" && scrubIdx !== null
+      ? raw.filter((pt) => pt.day < f.day || (pt.day === f.day && pt.minuteOfDay <= f.minuteOfDay))
+      : raw;
+    const gdps = series.map((p) => p.gdp);
+    const biz = series.map((p) => p.activeBusinesses);
+    const fraud = series.map((p) => p.fraudCaught).filter((v): v is number => v !== null);
+    const unemp = series.map((p) => p.unemployed);
+    fill(
+      trendsEl,
+      trendCard("GDP · 30d", moneyShort(f.kpis.gdp30), gdps, "#38bdf8"),
+      trendCard("Active biz", count(f.kpis.aliveBusinesses + f.kpis.suspendedBusinesses), biz, "#34d399"),
+      trendCard("Fraud caught", f.fraudCaught === null ? "—" : count(f.fraudCaught), fraud, "#f59e0b", f.fraudCaught === null ? "Private on live" : undefined),
+      trendCard("Unemployed", count(f.kpis.unemployed), unemp, "#fb7185"),
+    );
+  }
+
   const LIGHT_ORDER: Record<BizLight, number> = { stressed: 0, busy: 1, open: 2, after_hours: 3, closed: 4 };
 
   function renderDirectory(f: TownFrame): void {
@@ -510,6 +752,163 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     return local.latest;
   }
 
+  function toggleEventTab(tab: EventTab): void {
+    activeEventTab = activeEventTab === tab ? null : tab;
+    eventsSig = "";
+    const f = current();
+    if (f) {
+      renderHud(f);
+      renderEventsDrawer(f);
+    }
+  }
+
+  function renderEventsDrawer(f: TownFrame): void {
+    if (!activeEventTab) {
+      eventsDrawerEl.hidden = true;
+      return;
+    }
+    const shock = f.events?.activeSupplyShock ?? f.activeSupplyShock ?? null;
+    const citationsCount = f.events ? f.events.openCitations.length : (f.openCitationsCount ?? 0);
+    const auctionsCount = f.events ? f.events.openAuctions.length : (f.openAuctionsCount ?? 0);
+    const locksCount = f.events ? f.events.activeSupplyLocks.length : (f.activeSupplyLocksCount ?? 0);
+    const nextSig = JSON.stringify([activeEventTab, f.source, shock, f.events, citationsCount, auctionsCount, locksCount]);
+    eventsDrawerEl.hidden = false;
+    if (nextSig === eventsSig) return;
+    eventsSig = nextSig;
+
+    const tabs: Array<{ id: EventTab; label: string; n: number }> = [
+      { id: "shock", label: "Shock", n: shock ? 1 : 0 },
+      { id: "citations", label: "Citations", n: citationsCount },
+      { id: "auctions", label: "Auctions", n: auctionsCount },
+      { id: "locks", label: "Rate locks", n: locksCount },
+    ];
+
+    const body: HTMLElement[] = [];
+    if (activeEventTab === "shock") {
+      if (!shock) {
+        body.push(h("p", { class: "muted small", text: "No active supply shock right now." }));
+      } else {
+        body.push(
+          h(
+            "div",
+            { class: "jv-ev-item warn" },
+            h("strong", { text: `${shock.label} (+${shock.surchargePct}%)` }),
+            h("small", { class: "muted", text: `Days ${shock.startDay + 1}–${shock.endDay + 1} · ${titleCase(shock.kind)}` }),
+            h("small", { text: `Affected: ${shock.categories.map(titleCase).join(", ")}` }),
+          ),
+        );
+      }
+    } else if (activeEventTab === "citations") {
+      if (!f.events) {
+        body.push(h("p", { class: "muted small", text: citationsCount ? `${citationsCount} open health citation${citationsCount === 1 ? "" : "s"}. Details are available in local simulation mode.` : "No open health citations." }));
+      } else if (f.events.openCitations.length === 0) {
+        body.push(h("p", { class: "muted small", text: "No open health citations." }));
+      } else {
+        for (const c of f.events.openCitations) {
+          body.push(
+            h(
+              "div",
+              { class: "jv-ev-item warn" },
+              h("div", { class: "jv-ev-top" }, h("button", { type: "button", class: "jv-link", onclick: () => selectBusiness(c.businessId), text: c.businessName }), h("small", { class: "muted", text: `Due day ${c.dueDay + 1}` })),
+              h("small", { class: "muted", text: `${c.issuer} · ${c.id} · issued day ${c.issuedDay + 1}` }),
+              h("p", { text: c.reasons.join("; ") }),
+              (c.requiresEquipmentOk || c.requiresNoRecalledStock)
+                ? h("div", { class: "jv-badges" },
+                    c.requiresEquipmentOk ? h("span", { class: "jv-pill warn", text: "Equipment fix req." }) : null,
+                    c.requiresNoRecalledStock ? h("span", { class: "jv-pill warn", text: "Clear recall req." }) : null,
+                  )
+                : null,
+            ),
+          );
+        }
+      }
+    } else if (activeEventTab === "auctions") {
+      if (!f.events) {
+        body.push(h("p", { class: "muted small", text: auctionsCount ? `${auctionsCount} open asset auction${auctionsCount === 1 ? "" : "s"}. Details are available in local simulation mode.` : "No open asset auctions." }));
+      } else if (f.events.openAuctions.length === 0) {
+        body.push(h("p", { class: "muted small", text: "No open asset auctions." }));
+      } else {
+        for (const a of f.events.openAuctions) {
+          body.push(
+            h(
+              "div",
+              { class: "jv-ev-item" },
+              h("div", { class: "jv-ev-top" }, h("strong", { text: a.title }), h("span", { class: "jv-pill accent", text: titleCase(a.lotKind) })),
+              h("p", { text: a.description }),
+              h("small", { class: "muted", text: `Closes day ${a.closesDay + 1} · Reserve ${moneyShort(a.reservePrice)} · Est. ${moneyShort(a.estimatedValue)}` }),
+              h("small", { text: a.bidCount ? `${a.bidCount} bid${a.bidCount === 1 ? "" : "s"} · high ${moneyShort(a.highestBid)}` : "No bids yet" }),
+            ),
+          );
+        }
+      }
+    } else if (activeEventTab === "locks") {
+      if (!f.events) {
+        body.push(h("p", { class: "muted small", text: locksCount ? `${locksCount} active rate lock${locksCount === 1 ? "" : "s"}. Details are available in local simulation mode.` : "No active supply rate locks." }));
+      } else if (f.events.activeSupplyLocks.length === 0) {
+        body.push(h("p", { class: "muted small", text: "No active supply rate locks." }));
+      } else {
+        for (const sc of f.events.activeSupplyLocks) {
+          body.push(
+            h(
+              "div",
+              { class: "jv-ev-item" },
+              h("div", { class: "jv-ev-top" }, h("button", { type: "button", class: "jv-link", onclick: () => selectBusiness(sc.businessId), text: sc.businessName }), h("span", { class: "jv-pill good", text: `${sc.lockedDiscountPct}% off` })),
+              h("small", { class: "muted", text: `${sc.wholesaler} · days ${sc.startDay + 1}–${sc.expiresDay + 1}` }),
+              h("small", { text: `Saved so far: ${moneyShort(sc.savingsUsd)}` }),
+            ),
+          );
+        }
+      }
+    }
+
+    fill(
+      eventsDrawerEl,
+      h(
+        "div",
+        { class: "jv-ev-head" },
+        h(
+          "div",
+          { class: "jv-ev-tabs", role: "tablist", "aria-label": "Town event sections" },
+          ...tabs.map((t) =>
+            h("button", {
+              type: "button",
+              role: "tab",
+              "aria-selected": String(activeEventTab === t.id),
+              class: activeEventTab === t.id ? "sel" : "",
+              onclick: () => toggleEventTab(t.id),
+              text: `${t.label} (${t.n})`,
+            }),
+          ),
+        ),
+        h("button", {
+          type: "button",
+          class: "jv-x",
+          "aria-label": "Close town events inspector",
+          onclick: () => {
+            activeEventTab = null;
+            eventsSig = "";
+            eventsDrawerEl.hidden = true;
+            const cur = current();
+            if (cur) renderHud(cur);
+          },
+          text: "×",
+        }),
+      ),
+      h("div", { class: "jv-ev-list" }, ...body),
+    );
+  }
+
+  function eventPill(tab: EventTab, cls: string, text: string): HTMLElement {
+    return h("button", {
+      type: "button",
+      class: `jv-tag jv-tag-btn ${cls}${activeEventTab === tab ? " active" : ""}`,
+      "aria-expanded": String(activeEventTab === tab),
+      "aria-controls": "god-events-drawer",
+      onclick: () => toggleEventTab(tab),
+      text,
+    });
+  }
+
   function renderHud(f: TownFrame): void {
     timeEl.textContent = clock12(f.minuteOfDay);
     dateEl.textContent = `${weekdayShort(f.date)}, ${longDate(f.date)}`;
@@ -520,28 +919,32 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
     parts.push(h("span", { class: "jv-tag wx", text: `${Math.round(wx.maxF)}°F / ${Math.round(wx.minF)}°F · ${titleCase(wx.condition)}${wx.snowCm > 0 ? ` · ${wx.snowCm} cm snow` : ""}` }));
     if (f.freightDelayed) parts.push(h("span", { class: "jv-tag warn", text: "OR-82 freight held" }));
     if (f.activeSupplyShock) {
-      parts.push(h("span", {
-        class: "jv-tag warn",
-        text: `Supply shock: +${f.activeSupplyShock.surchargePct}% ${f.activeSupplyShock.label} (→ Day ${f.activeSupplyShock.endDay + 1})`,
-      }));
+      parts.push(eventPill(
+        "shock",
+        "warn",
+        `Supply shock: +${f.activeSupplyShock.surchargePct}% ${f.activeSupplyShock.label} (→ Day ${f.activeSupplyShock.endDay + 1})`,
+      ));
     }
     if (f.openCitationsCount && f.openCitationsCount > 0) {
-      parts.push(h("span", {
-        class: "jv-tag warn",
-        text: `Health citations open: ${f.openCitationsCount}`,
-      }));
+      parts.push(eventPill(
+        "citations",
+        "warn",
+        `Health citations open: ${f.openCitationsCount}`,
+      ));
     }
     if (f.openAuctionsCount && f.openAuctionsCount > 0) {
-      parts.push(h("span", {
-        class: "jv-tag event",
-        text: `Asset auctions open: ${f.openAuctionsCount}`,
-      }));
+      parts.push(eventPill(
+        "auctions",
+        "event",
+        `Asset auctions open: ${f.openAuctionsCount}`,
+      ));
     }
     if (f.activeSupplyLocksCount && f.activeSupplyLocksCount > 0) {
-      parts.push(h("span", {
-        class: "jv-tag holiday",
-        text: `Rate locks active: ${f.activeSupplyLocksCount}`,
-      }));
+      parts.push(eventPill(
+        "locks",
+        "holiday",
+        `Rate locks active: ${f.activeSupplyLocksCount}`,
+      ));
     }
     parts.push(h("span", { class: "jv-tag", text: `Day ${f.day + 1} of ${f.totalDays}` }));
     fill(bannerEl, ...parts);
@@ -556,11 +959,13 @@ export function initGodView(local: LocalTown, geo: TownGeo, hooks: { openMyBusin
       surface.setPlaces(placesCollection(geo.places, lights(f)));
     }
     renderHud(f);
+    renderEventsDrawer(f);
     if (f.source === "local") {
       const peak = nextChiefJosephDays(local.pack, f.date);
       jumpCjd.title = `Jump to ${peak.label} on ${longDate(peak.date)}`;
     }
     renderKpis(f);
+    renderTrends(f);
     const nextActivity = JSON.stringify([f.source, f.orgActivity]);
     if (nextActivity !== activitySig) {
       activitySig = nextActivity;

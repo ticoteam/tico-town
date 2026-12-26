@@ -32,6 +32,7 @@
             <span id="god-date" class="jv-date">Loading Joseph, Oregon…</span>
           </div>
           <div id="god-banner" class="jv-banner"></div>
+          <div id="god-events-drawer" class="jv-events-drawer" role="region" aria-label="Town events inspector" hidden></div>
         </div>
 
         <div class="jv-mapctl" role="group" aria-label="Map controls">
@@ -63,6 +64,32 @@
             <button id="god-connect" type="button">Connect</button>
             <span id="god-status" class="jv-status" role="status">Local simulation</span>
           </div>
+          <div class="jv-tl-row jv-local-ctl">
+            <label class="jv-ctl-pair">
+              <span>Pack</span>
+              <select id="god-pack" aria-label="Town pack">
+                <option value="joseph-or">Joseph, OR</option>
+                <option value="wallowa-county-or">Wallowa County, OR</option>
+              </select>
+            </label>
+            <label class="jv-ctl-pair">
+              <span>Seed</span>
+              <select id="god-seed" aria-label="Simulation seed">
+                <option value="1">1</option>
+                <option value="7">7</option>
+                <option value="19">19</option>
+                <option value="83">83</option>
+                <option value="custom">Custom…</option>
+              </select>
+            </label>
+            <input id="god-seed-custom" class="jv-seed-custom" type="number" min="0" max="2147483647" step="1" placeholder="Seed int" aria-label="Custom seed integer" hidden />
+            <button id="god-seed-apply" type="button" hidden>Apply</button>
+            <span class="jv-sep"></span>
+            <button id="god-export-replay" type="button">Export Replay</button>
+            <button id="god-import-replay" type="button">Import Replay</button>
+            <input id="god-import-file" type="file" accept=".json,application/json" hidden />
+          </div>
+          <div id="god-replay-error" class="jv-replay-error" role="alert" hidden></div>
         </div>
 
         <div id="god-loading" class="jv-loading">
@@ -76,6 +103,7 @@
 
       <aside class="jv-side">
         <section class="jv-kpis" id="god-kpis" aria-label="Town telemetry"></section>
+        <section class="jv-trends" id="god-trends" aria-label="Town trends"></section>
         <section class="jv-ai-feed" aria-labelledby="god-org-heading">
           <h2 id="god-org-heading">Agent activity</h2>
           <ul id="god-org-activity" class="jv-ai-list" aria-label="Recent AI decisions"></ul>

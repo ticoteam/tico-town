@@ -11,6 +11,8 @@ from pathlib import Path
 import argparse
 import json
 
+from paired import DEFAULT_MODEL, resolve_seat_config, validate_seat_config
+
 
 def read(path):
     return json.loads(path.read_text())
@@ -71,6 +73,7 @@ def portfolio(seats, ordinal, owner):
 
 
 def measure(settings, partial=False):
+    validate_seat_config(settings)
     root = Path(settings["directory"])
     rows, days = [], []
     totals = {}
@@ -112,9 +115,15 @@ def measure(settings, partial=False):
                     if owner and not sent.exists():
                         continue
                     response = read(path / f"reply-{seat}.json")
+                    cfg = resolve_seat_config(settings, seat)
                     if (
-                        response["model"] != "gpt-6.2-sol"
+                        response["model"] != cfg["model"]
                         or response["billing"] != "subscription"
+                        or response.get("fallback") is not None
+                        or (
+                            response.get("harness") is not None
+                            and response.get("harness") != cfg["harness"]
+                        )
                         or read(sent)["sent"] != response["sent"]
                     ):
                         raise ValueError("Unverified receipt")
@@ -124,6 +133,8 @@ def measure(settings, partial=False):
                         day=day, arm=arm, owner=owner,
                         business=businesses[ordinal % 2],
                         portfolio=portfolio(len(roster[arm]), ordinal, owner),
+                        model=response["model"],
+                        harness=response.get("harness") or cfg["harness"],
                         session=response["session_kind"],
                         replyMs=response["ms"], claimMs=timing.get("send_to_claim_ms"),
                         harnessMs=phases.get("harness_started"),
@@ -139,8 +150,25 @@ def measure(settings, partial=False):
         days.append(dict(day=day, shifts=shifts, latency=latency(turns)))
     for arm in ("a", "b"):
         shifts = [d["shifts"][arm] for d in days]
+        op_seats = list(roster[arm])
+        owner_seats = (
+            list(roster.get(arm + "-owners", []))
+            if settings.get("reviewed") in (arm, "both")
+            else []
+        )
+        arm_seats = op_seats + owner_seats
+        op_models = sorted({resolve_seat_config(settings, s)["model"] for s in op_seats})
+        owner_models = sorted({resolve_seat_config(settings, s)["model"] for s in owner_seats})
+        arm_models = sorted({resolve_seat_config(settings, s)["model"] for s in arm_seats})
+        arm_harnesses = sorted({resolve_seat_config(settings, s)["harness"] for s in arm_seats})
         totals[arm] = dict(
             seats=len(roster[arm]),
+            model=arm_models[0] if len(arm_models) == 1 else "mixed",
+            harness=arm_harnesses[0] if len(arm_harnesses) == 1 else "mixed",
+            models=arm_models,
+            harnesses=arm_harnesses,
+            operatorModels=op_models,
+            ownerModels=owner_models,
             latency=latency([r for r in rows if r["arm"] == arm]),
             **{k: sum(s[k] for s in shifts) for k in (
                 "actions", "applied", "invalid", "requests", "requestErrors",
@@ -148,8 +176,15 @@ def measure(settings, partial=False):
             )},
             **{k: dict(sum((Counter(s[k]) for s in shifts), Counter())) for k in ("tools", "rejected")},
         )
+    all_models = sorted({m for arm in ("a", "b") for m in totals[arm]["models"]})
+    all_harnesses = sorted({h for arm in ("a", "b") for h in totals[arm]["harnesses"]})
+    top_model = (
+        all_models[0] if len(all_models) == 1 else ("mixed" if all_models else DEFAULT_MODEL)
+    )
+    top_harness = all_harnesses[0] if len(all_harnesses) == 1 else "mixed"
     return dict(
-        model="gpt-6.2-sol", billing="subscription", reviewed=settings["reviewed"],
+        model=top_model, harness=top_harness, models=all_models, harnesses=all_harnesses,
+        billing="subscription", reviewed=settings["reviewed"],
         restock=settings.get("restock", "neither"),
         handoff=settings.get("handoff", "neither"),
         records=settings.get("records", "neither"),

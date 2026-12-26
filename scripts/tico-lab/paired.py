@@ -19,6 +19,114 @@ from dispatch import check_update_schedule
 from invoice import owner_job, validate
 from shift import decision, work
 
+VALID_HARNESSES = ("codex", "antigravity", "claude")
+DEFAULT_HARNESS = "codex"
+DEFAULT_MODEL = "gpt-6.2-sol"
+SEAT_CONFIG_KEYS = frozenset(
+    {"slug", "profile", "harness", "model", "payer", "plan", "machines"}
+)
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+SEAT_KEY_RE = re.compile(r"[1-9][0-9]*")
+UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _validate_seat_fields(entry, label, allow_none_profile=False):
+    if type(entry) is not dict:
+        raise ValueError(f"{label} must be a JSON object")
+    unknown = set(entry) - SEAT_CONFIG_KEYS
+    if unknown:
+        raise ValueError(f"Unknown keys in {label}: {sorted(unknown)}")
+    if "slug" in entry:
+        slug = entry["slug"]
+        if type(slug) is not str or not SLUG_RE.fullmatch(slug):
+            raise ValueError(f"{label}.slug must be a non-empty lowercase slug")
+    if "profile" in entry:
+        profile = entry["profile"]
+        if profile is None:
+            if not allow_none_profile:
+                raise ValueError(f"{label}.profile must be a non-empty string")
+        elif (
+            type(profile) is not str
+            or not profile
+            or profile.startswith("-")
+            or any(ch.isspace() for ch in profile)
+        ):
+            raise ValueError(f"{label}.profile must be a valid CLI profile name")
+    if "harness" in entry:
+        harness = entry["harness"]
+        if type(harness) is not str or harness not in VALID_HARNESSES:
+            raise ValueError(
+                f"{label}.harness must be one of {', '.join(VALID_HARNESSES)}"
+            )
+    if "model" in entry:
+        model = entry["model"]
+        if type(model) is not str or not model or any(ch.isspace() for ch in model):
+            raise ValueError(f"{label}.model must be a non-empty model ID")
+    if "payer" in entry:
+        payer = entry["payer"]
+        if type(payer) is not str or not payer.strip():
+            raise ValueError(f"{label}.payer must be a non-empty subscription owner")
+    if "plan" in entry:
+        plan = entry["plan"]
+        if plan is not None and (type(plan) is not str or not UUID_RE.fullmatch(plan)):
+            raise ValueError(f"{label}.plan must be a subscription UUID or null")
+    if "machines" in entry:
+        machines = entry["machines"]
+        if (
+            type(machines) is not list
+            or not machines
+            or any(type(m) is not str or not m.strip() for m in machines)
+        ):
+            raise ValueError(f"{label}.machines must be a non-empty list of labels")
+
+
+def validate_seat_config(settings):
+    """Validate top-level model/harness/profile defaults and optional seatConfig."""
+    top_defaults = {
+        k: settings[k]
+        for k in ("profile", "harness", "model", "payer", "plan", "machines")
+        if k in settings
+    }
+    _validate_seat_fields(top_defaults, "settings", allow_none_profile=True)
+    if "seatConfig" not in settings:
+        return
+    seat_cfg = settings["seatConfig"]
+    if type(seat_cfg) is not dict:
+        raise ValueError("seatConfig must be a JSON object")
+    for key, entry in seat_cfg.items():
+        if type(key) is not str or (
+            key != "default"
+            and (not SEAT_KEY_RE.fullmatch(key) or not 1 <= int(key) <= 24)
+        ):
+            raise ValueError(
+                f"seatConfig key {key!r} must be 'default' or a seat number '1'..'24'"
+            )
+        _validate_seat_fields(
+            entry, f"seatConfig[{key!r}]", allow_none_profile=True
+        )
+
+
+def resolve_seat_config(settings, seat):
+    """Return effective per-seat config merging top-level, 'default', and seat overrides."""
+    resolved = dict(
+        slug=f"town-review-{seat:02d}",
+        profile=settings.get("profile"),
+        harness=settings.get("harness", DEFAULT_HARNESS),
+        model=settings.get("model", DEFAULT_MODEL),
+        payer=settings.get("payer"),
+        plan=settings.get("plan"),
+        machines=settings.get("machines"),
+    )
+    seat_cfg = settings.get("seatConfig") or {}
+    if "default" in seat_cfg:
+        resolved.update(seat_cfg["default"])
+    key = str(seat)
+    if key in seat_cfg:
+        resolved.update(seat_cfg[key])
+    return resolved
+
 
 def now():
     return dt.now(timezone.utc).isoformat()
@@ -71,6 +179,7 @@ class Trial:
                 raise ValueError(f"{key} must be positive seconds")
         if not settings.get("payer") or not settings.get("machines") or not settings.get("goal"):
             raise ValueError("Specify a payer, cloud placement and goal")
+        validate_seat_config(settings)
         towns = settings["towns"]
         if (set(towns) != {"a", "b"} or towns["a"] == towns["b"]
                 or not all(re.fullmatch(r"[a-z0-9-]+", x) for x in towns.values())):
@@ -131,6 +240,10 @@ class Trial:
                 raise ValueError("Unknown team size")
             if self.reviewed(arm) and len(self.seats[arm + "-owners"]) != 2:
                 raise ValueError("Assign one owner per business")
+        self._seat_configs = {i: resolve_seat_config(settings, i) for i in ids}
+        identities = [(cfg["profile"], cfg["slug"]) for cfg in self._seat_configs.values()]
+        if len(identities) != len(set(identities)):
+            raise ValueError("Use distinct bot slugs per profile across seats")
 
     def reviewed(self, arm):
         return self.c["reviewed"] in (arm, "both")
@@ -161,37 +274,58 @@ class Trial:
             time.sleep(2)
             return invoke(command, body, 120)
 
-    def hub(self, *args, body=None):
+    def hub(self, *args, body=None, profile=None):
+        cmd = [self.c["hub"]]
+        if profile is not None:
+            cmd.extend(["--profile", profile])
+        cmd.extend(args)
+        if body is not None:
+            cmd.append("-")
         for delay in [0, 30, 60, 90]:
             time.sleep(delay)
             try:
-                return invoke(
-                    [self.c["hub"], *args, *(["-"] if body is not None else [])], body
-                )
+                return invoke(cmd, body)
             except TimeoutError:
                 if body is not None or delay == 90:
                     raise
         raise RuntimeError("Tico unavailable")
 
+    def seat_config(self, i):
+        return self._seat_configs[i] if i in self._seat_configs else resolve_seat_config(self.c, i)
+
+    def seat_hub(self, i):
+        profile = self.seat_config(i)["profile"]
+        if profile is None:
+            return self.hub
+        return lambda *args, body=None: self.hub(*args, body=body, profile=profile)
+
     def slug(self, i):
-        return f"town-review-{i:02d}"
+        return self.seat_config(i)["slug"]
 
     def check(self, i):
-        slug = self.slug(i)
-        bot = self.hub("api", "GET", "bots/" + slug)
-        plan = self.hub("subscription", "show", slug)["subscriptions"]["codex"]
+        cfg = self.seat_config(i)
+        slug = cfg["slug"]
+        harness = cfg["harness"]
+        hub = self.seat_hub(i)
+        bot = hub("api", "GET", "bots/" + slug)
+        subscriptions = hub("subscription", "show", slug).get("subscriptions") or {}
+        plan = subscriptions.get(harness)
         if (
-            bot.get("slug") != slug
-            or bot["state"] != "active"
-            or not bot["online"]
-            or bot["harness"] != "codex"
-            or bot["model"] != "gpt-6.2-sol"
-            or bot.get("fallback")
-            or (bot.get("assignment") or {}).get("label") not in self.c["machines"]
-            or plan.get("person") != self.c["payer"]
+            type(plan) is not dict
+            or bot.get("slug") != slug
+            or bot.get("state") != "active"
+            or not bot.get("online")
+            or bot.get("harness") != harness
+            or bot.get("model") != cfg["model"]
+            or bot.get("fallback") is not None
+            or (bot.get("assignment") or {}).get("label") not in cfg["machines"]
+            or plan.get("person") != cfg["payer"]
             or plan.get("kind") != "plan"
+            or (cfg["plan"] is not None and plan.get("subscription_id") != cfg["plan"])
         ):
-            raise RuntimeError(f"Check placement and Sol subscription on seat {i}")
+            raise RuntimeError(
+                f"Check placement, {harness}/{cfg['model']} model and subscription on seat {i}"
+            )
         if (
             bot["queued"]
             or bot.get("wait")
@@ -199,7 +333,7 @@ class Trial:
             or (bot.get("status") or {}).get("state", "idle") != "idle"
         ):
             raise RuntimeError(f"Seat {i} busy before dispatch")
-        check_update_schedule(self.hub, slug)
+        check_update_schedule(hub, slug)
         return "bot:" + bot["id"]
 
     def setup(self):
@@ -218,12 +352,13 @@ class Trial:
 
     def room(self, i):
         """Keep a role's context across days, never across named trials."""
+        hub = self.seat_hub(i)
         member = "bot:" + self.slug(i)
         if self.trial_name is None:
-            return self.hub("api", "POST", "threads/dm", body={"members": [member]})["id"]
+            return hub("api", "POST", "threads/dm", body={"members": [member]})["id"]
         file = self.root / f"room-{i}.json"
         if not file.exists():
-            room = self.hub(
+            room = hub(
                 "api", "POST", "threads",
                 body=dict(title=f"Town Lab · {self.trial_name} · {i:02d}",
                           audience="personal", members=[member]),
@@ -245,9 +380,9 @@ class Trial:
 
         def post(i):
             endpoint = "conversations/" + self.room(i) + "/messages"
-            message = self.hub("api", "POST", endpoint, body={"text": jobs[i]["text"]})[
-                "message"
-            ]
+            message = self.seat_hub(i)(
+                "api", "POST", endpoint, body={"text": jobs[i]["text"]}
+            )["message"]
             save(
                 path / f"sent-{i}.json",
                 dict(
@@ -270,8 +405,10 @@ class Trial:
         parallel(post, new)
 
         def collect(i):
+            cfg = self.seat_config(i)
+            hub = self.seat_hub(i)
             sent = read(path / f"sent-{i}.json")
-            rows = self.hub("api", "GET", sent["path"])["messages"]
+            rows = hub("api", "GET", sent["path"])["messages"]
             msg = next(
                 (
                     r
@@ -288,17 +425,35 @@ class Trial:
             run = next(
                 (
                     r
-                    for r in self.hub("run", "list", self.slug(i))
+                    for r in hub("run", "list", cfg["slug"])
                     if r["id"] == msg["run"]["run_id"]
                 ),
                 None,
             )
             if not run or not run.get("finished_at"):
                 return None
+            ran_on = run.get("ran_on") or {}
+            run_harness = (
+                ran_on.get("harness")
+                if ran_on.get("harness") is not None
+                else run.get("harness")
+            )
+            run_plan = (
+                ran_on.get("subscription_id")
+                if ran_on.get("subscription_id") is not None
+                else run.get("subscription_id")
+            )
             if (
                 run["state"] != "completed"
-                or run.get("model") != "gpt-6.2-sol"
+                or run.get("model") != cfg["model"]
                 or run.get("billing") != "subscription"
+                or ran_on.get("fallback") is not None
+                or (run_harness is not None and run_harness != cfg["harness"])
+                or (
+                    cfg["plan"] is not None
+                    and run_plan is not None
+                    and run_plan != cfg["plan"]
+                )
             ):
                 raise ValueError("Unverified turn")
             duration = (
@@ -309,6 +464,8 @@ class Trial:
                 sent=sent["sent"],
                 at=msg["created_at"],
                 ms=round(duration * 1000),
+                harness=run_harness or cfg["harness"],
+                fallback=ran_on.get("fallback"),
                 **{
                     k: run.get(k)
                     for k in (
@@ -332,13 +489,21 @@ class Trial:
         delay = 12
         while waiting and time.monotonic() < deadline:
             time.sleep(delay)
-            roster = self.hub("bot", "status", "list")
-            busy = {
-                b["slug"]
-                for b in roster
-                if b.get("queued") or (b.get("status") or {}).get("state") == "running"
-            }
-            ready = [i for i in waiting if self.slug(i) not in busy]
+            profiles = {self.seat_config(i)["profile"] for i in waiting}
+            busy = set()
+            for profile in profiles:
+                roster = (
+                    self.hub("bot", "status", "list")
+                    if profile is None
+                    else self.hub("bot", "status", "list", profile=profile)
+                )
+                for b in roster:
+                    if b.get("queued") or (b.get("status") or {}).get("state") == "running":
+                        busy.add((profile, b["slug"]))
+            ready = [
+                i for i in waiting
+                if (self.seat_config(i)["profile"], self.slug(i)) not in busy
+            ]
             for i, res in zip(ready, parallel(collect, ready), strict=True):
                 if res:
                     waiting.remove(i)

@@ -1,7 +1,7 @@
 import { renderReview } from "./shiftReview.js";
-import type { TownAction, TownActionResult, TownMonthPnl, TownOwnerDecision } from "@tico-town/kernel";
+import { townBusinessScorecard, type TownAction, type TownActionResult, type TownMonthPnl, type TownOwnerDecision } from "@tico-town/kernel";
 import { citizenCard } from "./cards.js";
-import { byId, clock12, count, fill, h, longDate, money, titleCase } from "./dom.js";
+import { byId, clock12, count, fill, formatMinutesLeft, h, longDate, money, sparklineSvg, titleCase } from "./dom.js";
 import { createMapSurface, type MapSurface } from "./mapView.js";
 import { TownOverlay } from "./overlay.js";
 import { OwnerTokenBinding, SessionGuard } from "./liveSession.js";
@@ -9,7 +9,7 @@ import { applicantCards, catalogCards, customerCards, staffCards } from "./owner
 import { readOrgActivity, renderAiTeam } from "./orgActivity.js";
 import { appliedText, parseCreditAmount, parseOrderUnits, parsePriceIndex, parseTempHire, type Parsed } from "./ownerInputs.js";
 import { LIGHT_COLORS, LIGHT_LABELS, checkInvoice, hoursOn, invoiceLooksBad, placesCollection, receiptsComplete, type BizLight, type InvoiceCheck, type TownGeo } from "./townGeo.js";
-import { LiveTown, fetchJson, normalizeServerUrl, LiveError, HttpError, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
+import { LiveTown, fetchJson, normalizeServerUrl, LiveError, HttpError, type AskScorecardSummary, type ClosedBillSummary, type LocalTown, type OwnerPortal, type TownFrame, type CitizenProfile } from "./townSource.js";
 
 export interface MyBusinessHandle {
   show(): void;
@@ -65,31 +65,6 @@ export function trailing30(thisMonth: TownMonthPnl, history: readonly TownMonthP
   const revenue = thisMonth.revenue + (last ? last.revenue * share : 0);
   const net = thisMonth.net + (last ? last.net * share : 0);
   return { revenue, expenses: revenue - net, net };
-}
-
-function sparkline(values: number[], w = 260, hgt = 54, color = "#38bdf8"): SVGSVGElement {
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${w} ${hgt}`);
-  svg.setAttribute("class", "bz-spark");
-  svg.setAttribute("role", "img");
-  if (values.length < 2) return svg;
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * w, hgt - 3 - ((v - min) / span) * (hgt - 6)] as const);
-  const area = document.createElementNS(NS, "path");
-  area.setAttribute("d", `M0,${hgt} ${pts.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(" ")} L${w},${hgt} Z`);
-  area.setAttribute("fill", color);
-  area.setAttribute("opacity", "0.14");
-  const line = document.createElementNS(NS, "path");
-  line.setAttribute("d", pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
-  line.setAttribute("fill", "none");
-  line.setAttribute("stroke", color);
-  line.setAttribute("stroke-width", "2");
-  line.setAttribute("stroke-linejoin", "round");
-  svg.append(area, line);
-  return svg;
 }
 
 function pnlBars(months: readonly TownMonthPnl[], w = 260, hgt = 60): SVGSVGElement {
@@ -195,6 +170,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   let liveFrame: TownFrame | null = null;
   const sigs: Record<string, string> = {};
   const noteDrafts = new Map<string, string>();
+  const sessionDisputes: ClosedBillSummary[] = [];
 
   selectEl.value = businessId;
 
@@ -236,6 +212,9 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       return;
     }
     const creds = liveCreds!;
+    const disputedSnapshot = action.type === "dispute_bill"
+      ? livePortal?.openBills.find((b) => b.id === action.billId)
+      : undefined;
     setStatus("Sending…");
     try {
       const out = await session.run((signal) =>
@@ -248,11 +227,26 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       );
       if (out.stale) return;
       const body = out.value as { result?: TownActionResult; portal?: unknown } | null;
+      const res = body?.result;
+      if (res?.accepted && disputedSnapshot && res.detail?.outcome === "written_off") {
+        sessionDisputes.unshift({
+          id: disputedSnapshot.id,
+          issuer: disputedSnapshot.issuer,
+          kind: disputedSnapshot.kind,
+          amount: disputedSnapshot.amount,
+          lateFees: disputedSnapshot.lateFees,
+          totalDue: disputedSnapshot.totalDue,
+          status: "written_off",
+          issuedDay: disputedSnapshot.issuedDay,
+          dueDay: disputedSnapshot.dueDay,
+          closedDay: today(),
+          memo: disputedSnapshot.memo,
+        });
+      }
       if (looksLikePortal(body?.portal) && body.portal.id === businessId) {
         livePortal = body.portal;
         render();
       }
-      const res = body?.result;
       // Never assume success: a reply that doesn't say accepted true/false confirms nothing.
       if (!res || typeof res !== "object" || typeof res.accepted !== "boolean") {
         unconfirmed(UNCLEAR_REPLY);
@@ -457,7 +451,12 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     const iso = p.date ?? frame()?.date;
     const dom = iso ? Number(iso.slice(8, 10)) : 15;
     const t30 = trailing30(p.pnl.thisMonth, p.pnlHistory, dom);
-    const daily = mode === "local" ? (local.kernel.business(businessId)?.dailyRevenue ?? []) : [];
+    const portalDaily = Array.isArray(p.dailyRevenue)
+      ? p.dailyRevenue.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+      : [];
+    const daily = mode === "local"
+      ? (local.kernel.business(businessId)?.dailyRevenue ?? portalDaily)
+      : portalDaily;
     const runwayTone = p.runwayDays < 10 ? "bad" : p.runwayDays < 30 ? "warn" : "good";
     const usedPct = p.credit.limit > 0 ? Math.min(100, (p.credit.principal / p.credit.limit) * 100) : 0;
     const bar = h("div", { class: "bz-meter" }, h("div", null));
@@ -477,7 +476,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
         h("div", null, h("small", { text: "Expenses · 30d" }), h("strong", { text: money(t30.expenses) })),
         h("div", null, h("small", { text: "Net · 30d" }), h("strong", { class: t30.net >= 0 ? "good" : "bad", text: money(t30.net) })),
       ),
-      daily.length > 1 ? h("div", { class: "bz-chart" }, h("small", { text: `Daily revenue · last ${daily.length} days` }), sparkline(daily)) : null,
+      daily.length > 1 ? h("div", { class: "bz-chart" }, h("small", { text: `Daily revenue · last ${daily.length} days` }), sparklineSvg(daily, { label: `Daily revenue over the last ${daily.length} days` })) : null,
       h("div", { class: "bz-chart" }, h("small", { text: "Monthly net profit" }), pnlBars([...p.pnlHistory.filter((m) => m.month !== p.pnl.thisMonth.month), p.pnl.thisMonth])),
       h(
         "div",
@@ -508,12 +507,77 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       text: `Late charge · ${money(fee, true)} when overdue and every ${terms.repeatDays} days after that. ${terms.principalRate * 100}% of principal, minimum ${money(terms.minimumUsd, true)}.` });
   }
 
+  function askMinutesLeft(a: OwnerPortal["pendingAsks"][number]): number | null {
+    if (typeof a.minutesLeft === "number" && Number.isFinite(a.minutesLeft)) return a.minutesLeft;
+    if (mode === "local") {
+      const raw = local.kernel.state.asks.find((x) => x.id === a.id && x.businessId === businessId);
+      if (raw) {
+        const timeout = local.kernel.config.ownerReplyTimeoutMinutes ?? 1440;
+        return Math.max(0, raw.minute + timeout - local.kernel.now);
+      }
+    }
+    return null;
+  }
+
+  function askScorecard(p: OwnerPortal): AskScorecardSummary | null {
+    if (mode === "local" && local.kernel.replayVersion >= 15) {
+      const b = local.kernel.business(businessId);
+      if (b) {
+        const sc = townBusinessScorecard(local.kernel, b);
+        return {
+          asksApproved: sc.asksApproved,
+          asksCautioned: sc.asksCautioned,
+          asksDenied: sc.asksDenied,
+          asksExpired: sc.asksExpired,
+          asksHuman: sc.asksHuman,
+          asksScripted: sc.asksScripted,
+        };
+      }
+    }
+    if (p.scorecard && (typeof p.scorecard.asksApproved === "number" || typeof p.scorecard.asksDenied === "number" || typeof p.scorecard.asksExpired === "number")) {
+      return p.scorecard;
+    }
+    return null;
+  }
+
+  function closedBillsFor(p: OwnerPortal): ClosedBillSummary[] {
+    const map = new Map<string, ClosedBillSummary>();
+    if (mode === "local") {
+      for (const b of local.kernel.billsFor(businessId)) {
+        if (b.status !== "disputed" && b.status !== "written_off") continue;
+        map.set(b.id, {
+          id: b.id,
+          issuer: b.issuer,
+          kind: b.kind,
+          amount: b.amount,
+          lateFees: b.lateFees,
+          totalDue: local.kernel.totalDue(b),
+          status: b.status,
+          issuedDay: Math.floor(b.issuedMinute / 1440),
+          dueDay: Math.floor(b.dueMinute / 1440),
+          closedDay: b.closedMinute !== undefined ? Math.floor(b.closedMinute / 1440) : undefined,
+          memo: b.memo,
+          ...(b.reconciled ? { reconciled: true } : {}),
+        });
+      }
+    } else {
+      for (const b of p.recentClosedBills ?? []) map.set(b.id, b);
+      for (const b of sessionDisputes) if (!map.has(b.id)) map.set(b.id, b);
+    }
+    return [...map.values()]
+      .sort((a, b) => (b.closedDay ?? b.dueDay) - (a.closedDay ?? a.dueDay) || b.id.localeCompare(a.id))
+      .slice(0, 12);
+  }
+
   function askCard(a: OwnerPortal["pendingAsks"][number], p: OwnerPortal): HTMLElement {
     const note = h("input", { type: "text", class: "bz-note", placeholder: "Note to your Tico (optional)", maxlength: 400, "aria-label": "Note" });
     note.value = noteDrafts.get(a.id) ?? "";
     note.addEventListener("input", () => noteDrafts.set(a.id, note.value));
     const bill = a.billId ? p.openBills.find(b => b.id === a.billId) : undefined;
-    const stale = !!a.billId && (!bill || bill.totalDue !== a.amount || !a.minutesLeft);
+    const minutesLeft = askMinutesLeft(a);
+    const expired = minutesLeft !== null && minutesLeft <= 0;
+    const expiringSoon = minutesLeft !== null && minutesLeft > 0 && minutesLeft <= 120;
+    const stale = !!a.billId && (!bill || bill.totalDue !== a.amount || !minutesLeft);
     const check = bill && checkInvoice(bill, receiptsFor(p), p.openBills,
       p.knownIssuers,
       { legacyTolerance: p.legacyInvoiceTolerance, receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
@@ -522,10 +586,18 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       buttons.forEach(button => button.disabled = true);
       void answer(a.id, decision, note.value).finally(() => buttons.forEach(button => button.disabled = false));
     };
+    const timeoutTone = expired ? "bad" : expiringSoon ? "warn" : "";
     const card = h(
       "div",
       { class: `bz-ask urgency-${a.urgency}`, "data-ask": a.id },
-      h("div", { class: "bz-ask-top" }, h("span", { class: "jv-pill accent", text: titleCase(a.topic) }), a.amount !== undefined ? h("strong", { text: money(a.amount, true) }) : null, h("small", { class: "muted", text: `day ${a.askedDay + 1} · ${a.urgency}` })),
+      h(
+        "div",
+        { class: "bz-ask-top" },
+        h("span", { class: "jv-pill accent", text: titleCase(a.topic) }),
+        a.amount !== undefined ? h("strong", { text: money(a.amount, true) }) : null,
+        h("small", { class: "muted", text: `day ${a.askedDay + 1} · ${a.urgency}` }),
+        minutesLeft !== null ? h("span", { class: `jv-pill bz-ask-timeout ${timeoutTone}`, text: formatMinutesLeft(minutesLeft) }) : null,
+      ),
       h("p", { text: a.question }),
       a.billId && h("div", { class: "bz-quote" },
         h("strong", { text: `${bill?.issuer ?? "Invoice unavailable"} · ${a.billId}` }),
@@ -543,7 +615,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
         }),
         h("small", { class: stale ? "bad" : "muted", text: stale
           ? "Expired or changed. Deny this request and ask for a fresh quote."
-          : `${a.minutesLeft} sim min left. Approval lets the agent pay this invoice once.` }),
+          : `${formatMinutesLeft(minutesLeft ?? 0)}. Approval lets the agent pay this invoice once.` }),
       ),
       note,
       h(
@@ -559,8 +631,14 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
 
   function renderInbox(p: OwnerPortal): void {
     const history = p.invoiceReviews ?? [];
+    const sc = askScorecard(p);
+    const localTimedOut = mode === "local"
+      ? new Map(local.kernel.state.asks.filter((x) => x.businessId === businessId && x.timedOut).map((x) => [x.id, true]))
+      : new Map<string, boolean>();
+    const timedOutCount = localTimedOut.size;
+    const pendingMinutes = p.pendingAsks.map((a) => [a.id, askMinutesLeft(a)]);
     const relevant = p.pendingAsks.some(a => a.billId) ? [p.openBills, p.paidOrderIds, p.receipts, p.knownIssuers, today()] : null;
-    if (changed("asks", [p.pendingAsks, relevant, history])) {
+    if (changed("asks", [p.pendingAsks, pendingMinutes, relevant, history, sc, timedOutCount])) {
       const active = document.activeElement;
       const focused = active instanceof HTMLInputElement && asksEl.contains(active) ? active : null;
       const focusedId = focused?.closest<HTMLElement>(".bz-ask")?.dataset.ask;
@@ -568,19 +646,35 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
       const pendingIds = new Set(p.pendingAsks.map(a => a.id));
       for (const id of noteDrafts.keys()) if (!pendingIds.has(id)) noteDrafts.delete(id);
       askCount.textContent = p.pendingAsks.length ? `${p.pendingAsks.length} waiting on you` : "";
+      const statsStrip = sc
+        ? h(
+            "div",
+            { class: "bz-ask-stats", "aria-label": "Escalation history" },
+            h("span", { class: "jv-pill good", text: `Approved ${count(sc.asksApproved ?? 0)}` }),
+            h("span", { class: "jv-pill bad", text: `Denied ${count(sc.asksDenied ?? 0)}` }),
+            h("span", { class: `jv-pill ${(sc.asksExpired ?? 0) > 0 ? "warn" : ""}`, text: `Expired ${count(sc.asksExpired ?? 0)}` }),
+          )
+        : null;
       fill(
         asksEl,
+        statsStrip,
         ...(p.pendingAsks.length
           ? p.pendingAsks.map(a => askCard(a, p))
           : [h("p", { class: "muted small bz-empty", text: "No questions waiting." })]),
         history.length > 0 && h("details", { class: "bz-decisions", open: expanded },
           h("summary", { text: `Recent invoice decisions (${history.length})` }),
-          ...history.map(a => h("div", { class: "bz-quote" },
-            h("strong", { text: a.used ? "Paid using approval" : a.paidAtReview ? "Paid at review" : a.decision === "deny"
-              ? (a.by === "scripted" ? "Automatic denial" : "Denied") : "Approval unused" }),
-            h("small", { text: `${a.billId} · ${money(a.amount, true)} · day ${Math.floor(a.minute / 1440) + 1} · ${clock12(a.minute % 1440)}` }),
-            a.note && h("p", { text: a.note }),
-          )),
+          ...history.map(a => {
+            const timedOut = localTimedOut.has(a.id) || (a as { timedOut?: boolean }).timedOut === true;
+            return h("div", { class: "bz-quote" },
+              h("div", { class: "bz-ask-top" },
+                h("strong", { text: a.used ? "Paid using approval" : a.paidAtReview ? "Paid at review" : a.decision === "deny"
+                  ? (a.by === "scripted" ? "Automatic denial" : "Denied") : "Approval unused" }),
+                timedOut ? h("span", { class: "jv-pill warn", text: "Timed out" }) : null,
+              ),
+              h("small", { text: `${a.billId} · ${money(a.amount, true)} · day ${Math.floor(a.minute / 1440) + 1} · ${clock12(a.minute % 1440)}` }),
+              a.note && h("p", { text: a.note }),
+            );
+          }),
         ),
       );
       if (focused && focusedId) {
@@ -660,22 +754,23 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
   function renderBills(p: OwnerPortal): void {
     const receipts = receiptsFor(p);
     const known = p.knownIssuers;
-    if (!changed("bills", [p.openBills, p.paidOrderIds, receipts, p.knownIssuers, today(), mode, canAct(), p.status === "closed"])) return;
+    const closed = closedBillsFor(p);
+    if (!changed("bills", [p.openBills, closed, p.paidOrderIds, receipts, p.knownIssuers, today(), mode, canAct(), p.status === "closed"])) return;
     const total = p.openBills.reduce((s, b) => s + b.totalDue, 0);
-    billsSum.textContent = p.openBills.length ? `${p.openBills.length} open · ${money(total)}` : "";
-    if (p.openBills.length === 0) {
-      fill(billsEl, h("p", { class: "muted small bz-empty", text: "All caught up: no open bills." }));
-      return;
-    }
+    const parts: string[] = [];
+    if (p.openBills.length) parts.push(`${p.openBills.length} open · ${money(total)}`);
+    if (closed.length) parts.push(`${closed.length} disputed/void`);
+    billsSum.textContent = parts.join(" · ");
     const rows = [...p.openBills].sort((a, b) => a.dueDay - b.dueDay);
-    fill(
-      billsEl,
-      ...rows.map((b) => {
+    const closedExpanded = billsEl.querySelector<HTMLDetailsElement>("details.bz-disputed")?.open ?? true;
+    const openEls: HTMLElement[] = rows.length === 0
+      ? [h("p", { class: "muted small bz-empty", text: "All caught up: no open bills." })]
+      : rows.map((b) => {
         const check = checkInvoice(b, receipts, p.openBills, known, { legacyTolerance: p.legacyInvoiceTolerance, receiptsComplete: mode === "local" || receiptsComplete(p), paidOrderIds: p.paidOrderIds ?? [] });
         const due = dueText(b.dueDay);
         const bad = invoiceLooksBad(check);
-        const closed = p.status === "closed";
-        const actTitle = closed ? `${p.name} is closed` : canAct() ? "" : "Connect with your owner token to act";
+        const isClosed = p.status === "closed";
+        const actTitle = isClosed ? `${p.name} is closed` : canAct() ? "" : "Connect with your owner token to act";
         const receiptCol =
           b.kind === "wholesale_invoice" || b.refOrderId
             ? h(
@@ -696,7 +791,14 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
           h(
             "div",
             { class: "bz-bill-main" },
-            h("div", { class: "bz-bill-top" }, h("strong", { text: b.issuer }), h("span", { class: "jv-pill", text: titleCase(b.kind) }), verdictBadge(check)),
+            h(
+              "div",
+              { class: "bz-bill-top" },
+              h("strong", { text: b.issuer }),
+              h("span", { class: "jv-pill", text: titleCase(b.kind) }),
+              b.reconciled ? h("span", { class: "jv-pill good", text: "Reconciled" }) : null,
+              verdictBadge(check),
+            ),
             h("span", { class: "bz-memo", text: b.memo }),
             expenseRecord(b),
             lateFeeTerms(b, p),
@@ -710,13 +812,40 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
             h(
               "div",
               { class: "bz-bill-actions" },
-              h("button", { type: "button", class: "ok", disabled: !canAct() || closed, title: actTitle, onclick: () => void act({ type: "pay_bill", billId: b.id }, `Paid ${b.issuer}.`), text: "Pay" }),
-              h("button", { type: "button", class: "deny", disabled: !canAct() || closed, title: actTitle, onclick: () => void act({ type: "dispute_bill", billId: b.id, reason: check.note || "Owner disputes this bill." }, `Disputed ${b.id}.`), text: "Dispute" }),
+              h("button", { type: "button", class: "ok", disabled: !canAct() || isClosed, title: actTitle, onclick: () => void act({ type: "pay_bill", billId: b.id }, `Paid ${b.issuer}.`), text: "Pay" }),
+              h("button", { type: "button", class: "deny", disabled: !canAct() || isClosed, title: actTitle, onclick: () => void act({ type: "dispute_bill", billId: b.id, reason: check.note || "Owner disputes this bill." }, `Disputed ${b.id}.`), text: "Dispute" }),
             ),
           ),
         );
-      }),
-    );
+      });
+    const closedSection = closed.length > 0
+      ? h(
+          "details",
+          { class: "bz-disputed", open: closedExpanded },
+          h("summary", { text: `Recently disputed / written off (${closed.length})` }),
+          ...closed.map((b) =>
+            h(
+              "div",
+              { class: "bz-bill-closed" },
+              h(
+                "div",
+                { class: "bz-bill-main" },
+                h(
+                  "div",
+                  { class: "bz-bill-top" },
+                  h("strong", { text: b.issuer }),
+                  h("span", { class: "jv-pill", text: titleCase(b.kind) }),
+                  h("span", { class: `jv-pill ${b.status === "written_off" ? "good" : "warn"}`, text: b.status === "written_off" ? "Written off" : titleCase(b.status) }),
+                ),
+                h("span", { class: "bz-memo", text: b.memo }),
+                h("small", { class: "muted", text: `${b.id} · issued day ${b.issuedDay + 1}${b.closedDay !== undefined ? ` · resolved day ${b.closedDay + 1}` : ""}` }),
+              ),
+              h("strong", { class: "bz-amt muted", text: money(b.totalDue, true) }),
+            ),
+          ),
+        )
+      : null;
+    fill(billsEl, ...openEls, closedSection);
   }
 
   function renderAr(p: OwnerPortal): void {
@@ -1008,6 +1137,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     drawer.hidden = true;
     fill(drawer);
     noteDrafts.clear();
+    sessionDisputes.length = 0;
     for (const k of Object.keys(sigs)) delete sigs[k];
   }
 
@@ -1023,6 +1153,7 @@ export function initMyBusiness(local: LocalTown, geo: TownGeo, hooks: { placeNam
     livePortal = body;
     if (switched) {
       businessId = body.id;
+      sessionDisputes.length = 0;
       for (const k of Object.keys(sigs)) delete sigs[k];
       void ensureMap();
     }

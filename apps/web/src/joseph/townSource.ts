@@ -5,11 +5,15 @@ import {
   buildTownPublicState,
   loadJosephOregonPack,
   loadTownPackById,
+  type TownBillKind,
+  type TownBillStatus,
   type TownPackId,
   type TownKpis,
   type TownMover,
   type TownOwnerDecision,
   type TownPack,
+  type TownReplayLog,
+  type TownSupplyShock,
   type PrivateOrgActivity,
   type PublicOrgActivity,
 } from "@tico-town/kernel";
@@ -18,9 +22,89 @@ import { HttpError, LiveError, normalizeServerUrl } from "./liveSession.js";
 import { bizLight, type BizLight } from "./townGeo.js";
 import { readOrgActivity } from "./orgActivity.js";
 
+export interface ClosedBillSummary {
+  id: string;
+  issuer: string;
+  kind: TownBillKind | string;
+  amount: number;
+  lateFees: number;
+  totalDue: number;
+  status: TownBillStatus | string;
+  issuedDay: number;
+  dueDay: number;
+  closedDay?: number;
+  memo: string;
+  reconciled?: boolean;
+}
+
+export interface AskScorecardSummary {
+  asksApproved?: number;
+  asksCautioned?: number;
+  asksDenied?: number;
+  asksExpired?: number;
+  asksHuman?: number;
+  asksScripted?: number;
+}
+
 export type PublicState = ReturnType<typeof buildTownPublicState> & { orgActivity?: PublicOrgActivity[]; swarmCostUsd?: number };
 export type CitizenProfile = NonNullable<ReturnType<typeof buildCitizenProfile>>;
-export type OwnerPortal = ReturnType<typeof buildOwnerPortal> & { orgActivity?: PrivateOrgActivity[] };
+export type OwnerPortal = ReturnType<typeof buildOwnerPortal> & {
+  orgActivity?: PrivateOrgActivity[];
+  dailyRevenue?: number[];
+  scorecard?: AskScorecardSummary;
+  recentClosedBills?: ClosedBillSummary[];
+};
+
+export interface TownCitationDetail {
+  id: string;
+  businessId: string;
+  businessName: string;
+  issuedDay: number;
+  dueDay: number;
+  issuer: string;
+  reasons: string[];
+  requiresEquipmentOk: boolean;
+  requiresNoRecalledStock: boolean;
+}
+
+export interface TownAuctionDetail {
+  id: string;
+  title: string;
+  lotKind: "equipment_upgrade" | "bulk_inventory";
+  description: string;
+  openedDay: number;
+  closesDay: number;
+  reservePrice: number;
+  estimatedValue: number;
+  bidCount: number;
+  highestBid: number | null;
+}
+
+export interface TownSupplyLockDetail {
+  businessId: string;
+  businessName: string;
+  wholesaler: string;
+  lockedDiscountPct: number;
+  startDay: number;
+  expiresDay: number;
+  savingsUsd: number;
+}
+
+export interface TownEventsSnapshot {
+  activeSupplyShock: TownSupplyShock | null;
+  openCitations: TownCitationDetail[];
+  openAuctions: TownAuctionDetail[];
+  activeSupplyLocks: TownSupplyLockDetail[];
+}
+
+export interface TownTrendPoint {
+  day: number;
+  minuteOfDay: number;
+  gdp: number;
+  activeBusinesses: number;
+  fraudCaught: number | null;
+  unemployed: number;
+}
 
 export interface FrameBusiness {
   id: string;
@@ -68,6 +152,7 @@ export interface TownFrame {
   openAuctionsCount?: number;
   activeSupplyLocksCount?: number;
   swarmCostUsd?: number;
+  events?: TownEventsSnapshot;
   kpis: TownKpis;
   activeTourists: number;
   residents: number;
@@ -199,8 +284,46 @@ export const SPEEDS: SpeedPreset[] = [
 
 export const DEFAULT_START = { date: "2024-07-27", minute: 10 * 60 };
 export const DEFAULT_SEAT = "stubborn-mule-saloon-and-steakhouse";
+export const DEFAULT_SEED = 1;
+export const SEED_PRESETS = [1, 7, 19, 83] as const;
+export const MAX_TREND_POINTS = 90;
 const MAX_FRAMES = 360;
-const SEED = 1;
+
+export function normalizeSeed(raw: unknown, fallback = DEFAULT_SEED): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const n = Math.trunc(raw);
+    if (n >= 0 && n <= 2_147_483_647) return n;
+  }
+  if (typeof raw === "string" && /^\s*\d+\s*$/.test(raw)) {
+    const n = Number(raw.trim());
+    if (Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647) return n;
+  }
+  return fallback;
+}
+
+export function trendPointFromFrame(f: TownFrame): TownTrendPoint {
+  return {
+    day: f.day,
+    minuteOfDay: f.minuteOfDay,
+    gdp: f.kpis.gdp30,
+    activeBusinesses: f.kpis.aliveBusinesses + f.kpis.suspendedBusinesses,
+    fraudCaught: f.fraudCaught,
+    unemployed: f.kpis.unemployed,
+  };
+}
+
+/** Appends a KPI sample (updating in place when the sim timestamp matches the previous sample). */
+export function recordTrendPoint(history: TownTrendPoint[], frame: TownFrame, maxPoints = MAX_TREND_POINTS): TownTrendPoint[] {
+  const pt = trendPointFromFrame(frame);
+  const last = history.at(-1);
+  if (last && last.day === pt.day && last.minuteOfDay === pt.minuteOfDay) {
+    history[history.length - 1] = pt;
+    return history;
+  }
+  history.push(pt);
+  if (history.length > maxPoints) history.splice(0, history.length - maxPoints);
+  return history;
+}
 
 type Listener = (frame: TownFrame) => void;
 
@@ -210,13 +333,16 @@ type Listener = (frame: TownFrame) => void;
  * compact frames for the replay scrubber and owns the local owner's seat.
  */
 export class LocalTown {
+  readonly packId: TownPackId;
   readonly pack: TownPack;
+  seed: number;
   kernel: JosephTownKernel;
   seat: LocalTicoSeat | null = null;
   speed: SpeedPreset = SPEEDS[0]!;
   playing = false;
   busy = false;
   frames: TownFrame[] = [];
+  trendHistory: TownTrendPoint[] = [];
   latest: TownFrame | null = null;
   private timer: number | null = null;
   private listeners = new Set<Listener>();
@@ -225,14 +351,75 @@ export class LocalTown {
   /** Asks still waiting on the owner at businesses they switched away from (see ParkedSeat). */
   private parked = new Map<string, ParkedSeat>();
 
-  constructor(packId: TownPackId = "joseph-or") {
+  constructor(packId: TownPackId = "joseph-or", seed: number = DEFAULT_SEED) {
+    this.packId = packId;
     this.pack = packId === "joseph-or" ? loadJosephOregonPack() : loadTownPackById(packId);
+    this.seed = normalizeSeed(seed, DEFAULT_SEED);
     this.kernel = this.newKernel();
   }
 
   private newKernel(): JosephTownKernel {
     // Owner asks wait for a human for a whole sim day before standing policy answers.
-    return new JosephTownKernel({ seed: SEED, humanOwner: true, ownerReplyTimeoutMinutes: 1440 }, this.pack);
+    return new JosephTownKernel({ seed: this.seed, humanOwner: true, ownerReplyTimeoutMinutes: 1440 }, this.pack);
+  }
+
+  /** Rebuilds the local kernel with a new seed and fast-forwards to the given date/minute. */
+  async setSeed(nextSeed: number, iso?: string, minute?: number, label?: string): Promise<void> {
+    if (this.busy) return;
+    const normalized = normalizeSeed(nextSeed, -1);
+    if (normalized < 0) throw new Error("Seed must be an integer between 0 and 2,147,483,647.");
+    const targetIso = iso ?? this.latest?.date ?? this.kernel.date;
+    const targetMinute = minute ?? this.latest?.minuteOfDay ?? this.kernel.state.minute;
+    const seatId = this.seat?.businessId ?? null;
+    this.seat?.release();
+    this.seat = null;
+    this.parked.clear();
+    this.seed = normalized;
+    this.kernel = this.newKernel();
+    this.frames = [];
+    this.trendHistory = [];
+    this.latest = null;
+    if (seatId && this.kernel.business(seatId)) this.takeSeat(seatId);
+    await this.goTo(targetIso, targetMinute, label ?? `Restarting ${this.pack.meta.name} (seed ${this.seed})…`);
+  }
+
+  exportReplay(): TownReplayLog {
+    return this.kernel.exportReplay();
+  }
+
+  /**
+   * Parses, verifies all daily/final state hashes via `JosephTownKernel.replay`, and loads the
+   * resulting kernel in place. Leaves the current simulation untouched on any error.
+   */
+  verifyAndLoadReplay(raw: string | unknown): TownFrame {
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Invalid replay JSON: ${(err as Error).message}`);
+      }
+    }
+    if (!isObj(parsed) || parsed.kind !== "tico-town-joseph") {
+      throw new Error("File is not a valid Tico Town replay log.");
+    }
+    const cfg = isObj(parsed.config) ? parsed.config : null;
+    if (cfg && typeof cfg.townId === "string" && cfg.townId !== this.pack.meta.id) {
+      throw new Error(`Replay is for "${cfg.townId}" — switch the town pack to "${cfg.townId}" first.`);
+    }
+    const replayed = JosephTownKernel.replay(parsed as unknown as TownReplayLog, this.pack);
+    const prevSeatId = this.seat?.businessId ?? null;
+    this.pause();
+    this.seat?.release();
+    this.seat = null;
+    this.parked.clear();
+    this.kernel = replayed;
+    this.seed = normalizeSeed(replayed.config.seed, this.seed);
+    this.frames = [];
+    this.trendHistory = [];
+    this.latest = null;
+    if (prevSeatId && this.kernel.business(prevSeatId)) this.takeSeat(prevSeatId);
+    return this.publish();
   }
 
   onFrame(cb: Listener): () => void {
@@ -267,6 +454,7 @@ export class LocalTown {
         this.parked.clear();
         this.kernel = this.newKernel();
         this.frames = [];
+        this.trendHistory = [];
       }
       const start = this.kernel.now;
       const span = Math.max(1, target - start);
@@ -358,8 +546,68 @@ export class LocalTown {
     this.latest = frame;
     this.frames.push(frame);
     if (this.frames.length > MAX_FRAMES) this.frames.splice(0, this.frames.length - MAX_FRAMES);
+    recordTrendPoint(this.trendHistory, frame);
     for (const cb of this.listeners) cb(frame);
     return frame;
+  }
+
+  private buildEventsSnapshot(): TownEventsSnapshot {
+    const k = this.kernel;
+    const s = k.state;
+    const openCitations: TownCitationDetail[] = [];
+    const activeSupplyLocks: TownSupplyLockDetail[] = [];
+    for (const b of s.businesses) {
+      if (k.replayVersion >= 9) {
+        for (const c of b.activeCitations ?? []) {
+          if (c.status !== "open") continue;
+          openCitations.push({
+            id: c.id,
+            businessId: b.id,
+            businessName: b.name,
+            issuedDay: c.issuedDay,
+            dueDay: c.dueDay,
+            issuer: c.issuer,
+            reasons: [...c.reasons],
+            requiresEquipmentOk: c.requiresEquipmentOk,
+            requiresNoRecalledStock: c.requiresNoRecalledStock,
+          });
+        }
+      }
+      if (k.replayVersion >= 12 && b.activeSupplyContract) {
+        const sc = b.activeSupplyContract;
+        activeSupplyLocks.push({
+          businessId: b.id,
+          businessName: b.name,
+          wholesaler: sc.wholesaler,
+          lockedDiscountPct: sc.lockedDiscountPct,
+          startDay: sc.startDay,
+          expiresDay: sc.expiresDay,
+          savingsUsd: sc.savingsUsd,
+        });
+      }
+    }
+    const openAuctions: TownAuctionDetail[] = k.replayVersion >= 11
+      ? (s.auctions ?? [])
+          .filter((a) => a.status === "open")
+          .map((a) => ({
+            id: a.id,
+            title: a.title,
+            lotKind: a.lotKind,
+            description: a.description,
+            openedDay: a.openedDay,
+            closesDay: a.closesDay,
+            reservePrice: a.reservePrice,
+            estimatedValue: a.estimatedValue,
+            bidCount: a.bids.length,
+            highestBid: a.bids.length ? Math.max(...a.bids.map((bid) => bid.amount)) : null,
+          }))
+      : [];
+    return {
+      activeSupplyShock: k.replayVersion >= 6 ? k.activeSupplyShock(s.day) : null,
+      openCitations,
+      openAuctions,
+      activeSupplyLocks,
+    };
   }
 
   private buildFrame(): TownFrame {
@@ -388,6 +636,7 @@ export class LocalTown {
     });
     const frame = frameFromPublicState(pub, "local", extras);
     frame.fraudCaught = fraudCaught;
+    frame.events = this.buildEventsSnapshot();
     return frame;
   }
 

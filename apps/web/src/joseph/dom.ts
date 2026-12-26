@@ -115,3 +115,55 @@ export function titleCase(s: string): string {
 export function deg(v: number | null | undefined): string {
   return v === null || v === undefined || !Number.isFinite(v) ? "—" : `${Math.round(v)}°F`;
 }
+
+/** Formats remaining sim minutes as a compact countdown string. */
+export function formatMinutesLeft(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  if (m === 0) return "Expired";
+  if (m >= 120) {
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem > 0 ? `${h}h ${rem}m left` : `${h}h left`;
+  }
+  return `${m} sim min left`;
+}
+
+/** Lightweight pure-SVG sparkline with optional zero baseline. */
+export function sparklineSvg(
+  values: readonly number[],
+  opts: { width?: number; height?: number; color?: string; className?: string; label?: string; zeroBaseline?: boolean } = {},
+): SVGSVGElement {
+  const w = opts.width ?? 260;
+  const hgt = opts.height ?? 54;
+  const color = opts.color ?? "#38bdf8";
+  const zeroBaseline = opts.zeroBaseline ?? true;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${hgt}`);
+  svg.setAttribute("class", opts.className ?? "bz-spark");
+  svg.setAttribute("role", "img");
+  if (opts.label) svg.setAttribute("aria-label", opts.label);
+  const finite = values.filter((v) => Number.isFinite(v));
+  if (finite.length < 2) return svg;
+  const rawMax = Math.max(...finite);
+  const rawMin = Math.min(...finite);
+  const max = zeroBaseline ? Math.max(rawMax, 1) : rawMax;
+  const min = zeroBaseline ? Math.min(rawMin, 0) : rawMin;
+  const span = max - min || 1;
+  const pts = finite.map((v, i) => [
+    (i / (finite.length - 1)) * w,
+    rawMax === rawMin && !zeroBaseline ? hgt / 2 : hgt - 3 - ((v - min) / span) * (hgt - 6),
+  ] as const);
+  const area = document.createElementNS(NS, "path");
+  area.setAttribute("d", `M0,${hgt} ${pts.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(" ")} L${w},${hgt} Z`);
+  area.setAttribute("fill", color);
+  area.setAttribute("opacity", "0.14");
+  const line = document.createElementNS(NS, "path");
+  line.setAttribute("d", pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" "));
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", color);
+  line.setAttribute("stroke-width", "2");
+  line.setAttribute("stroke-linejoin", "round");
+  svg.append(area, line);
+  return svg;
+}
