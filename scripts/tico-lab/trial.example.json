@@ -48,6 +48,8 @@
   "restock": "both",
   "records": "both",
   "serviceRecords": "a",
+  "ownerServiceRecords": "both",
+  "disputeReminder": "neither",
   "handoff": "neither",
   "pricing": "neither",
   "reviewDue": "neither"

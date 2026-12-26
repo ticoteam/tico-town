@@ -30,4 +30,9 @@ jobs:
           node --check examples/main-street/street.js
           python3 studies/winter/score.py studies/winter/turns.json "$RUNNER_TEMP/winter.json"
           python3 studies/winter/check.py "$RUNNER_TEMP/winter.json"
+      - name: Verify the randomized trial v2
+        run: |
+          python3 -m unittest discover -s studies/randomized
+          python3 studies/randomized/score.py studies/randomized/turns.json "$RUNNER_TEMP/randomized.json"
+          python3 studies/randomized/check.py "$RUNNER_TEMP/randomized.json"
       - run: pnpm test

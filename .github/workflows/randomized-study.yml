@@ -1,0 +1,23 @@
+name: Randomized study replay
+on:
+  push:
+    branches: [research/randomized-trial, main]
+    paths: ['studies/randomized/**', '.github/workflows/randomized-study.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s studies/randomized
+      - run: python3 studies/randomized/score.py studies/randomized/turns.json randomized-study.json
+      - run: python3 studies/randomized/check.py randomized-study.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: randomized-study
+          path: randomized-study.json

@@ -91,7 +91,7 @@ def peer_notes(entries, business, day, n, role):
     return notes
 
 
-def work(i, n, s, goal, days, *, demand=True, pricing=True):
+def work(i, n, s, goal, days, *, demand=True, pricing=True, dispute_reminder=False):
     if (
         n not in (2, 6, 12)
         or not 1 <= i <= n
@@ -172,6 +172,11 @@ def work(i, n, s, goal, days, *, demand=True, pricing=True):
             "Do not submit a direct payment on those. Owner replies release the exact bill automatically. "
             "Dispute confirmed fraud or overbilling, even above your limit. Check paidOrderIds for duplicates. "
             "Three overdue bills suspend service. Clear verified overdue and due bills to reopen."
+        )
+    if dispute_reminder and "bills" in view:
+        review["disputeReminder"] = (
+            "File a dispute on every confirmed mismatch or unsupported charge. "
+            "Holding a fake bill leaves it overdue and counts toward suspension."
         )
     if "rooms" in view:
         review["lodging"] = (

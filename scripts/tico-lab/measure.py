@@ -155,6 +155,7 @@ def measure(settings, partial=False):
         records=settings.get("records", "neither"),
         serviceRecords=settings.get("serviceRecords"),
         ownerServiceRecords=settings.get("ownerServiceRecords", settings.get("serviceRecords")),
+        disputeReminder=settings.get("disputeReminder", "neither"),
         reviewDue=settings.get("reviewDue", "neither"),
         demand=settings.get("demand", "neither"), pricing=settings.get("pricing", "neither"),
         cadence=settings["cadence"], days=days, arms=totals, latency=latency(rows), timings=rows,
