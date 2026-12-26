@@ -44,4 +44,9 @@ jobs:
           python3 -m unittest discover -s studies/randomized
           python3 studies/randomized/score.py studies/randomized/turns.json "$RUNNER_TEMP/randomized.json"
           python3 studies/randomized/check.py "$RUNNER_TEMP/randomized.json"
+      - name: Verify the Frontier v3 cross-family studies (F1-F6)
+        run: |
+          python3 -m unittest discover -s studies/frontier
+          python3 studies/frontier/score_all.py "$RUNNER_TEMP/frontier.json"
+          python3 studies/frontier/check.py "$RUNNER_TEMP/frontier.json"
       - run: pnpm test
