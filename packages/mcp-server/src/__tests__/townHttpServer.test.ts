@@ -689,8 +689,8 @@ it("serves GET /api/sim-clock and POST /api/quiescence with scoped auth", async 
   expect(adminClockBusy.quiescence).toEqual({ reported: true, allIdle: false, busyBusinessIds: ["cheyenne-cafe"] });
 
   // End turns for both orgs and mark cafe idle -> allIdle becomes true.
-  await call(base, CAFE_TICO, "end_turn");
-  await call(base, LUMBER_TICO, "end_turn");
+  expect((await call(base, CAFE_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
+  expect((await call(base, LUMBER_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
   const idleRes = await (await post(base, "/api/quiescence", CAFE_TICO, { idle: true })).json();
   expect(idleRes).toMatchObject({ ok: true, businessId: "cheyenne-cafe", idle: true, allIdle: true, busyBusinessIds: [] });
   const adminClockIdle = await (await get(base, "/api/sim-clock", ADMIN)).json();
