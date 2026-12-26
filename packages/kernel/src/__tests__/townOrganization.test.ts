@@ -969,11 +969,11 @@ describe("Joseph replay version 5 balance and credit", () => {
     }
   });
 
-  it("replays default v14 and scoped towns deterministically", () => {
+  it("replays default v15 and scoped towns deterministically", () => {
     for (const policyMode of ["blunt", "scoped"] as const) {
       const k = new JosephTownKernel({ seed: 4, policyMode });
       k.runDays(45);
-      expect(k.exportReplay()).toMatchObject({ version: 14, config: { policyMode } });
+      expect(k.exportReplay()).toMatchObject({ version: 15, config: { policyMode } });
       expect(JosephTownKernel.replay(k.exportReplay()).exportReplay()).toEqual(k.exportReplay());
     }
   });
@@ -1412,7 +1412,7 @@ describe("Joseph replay version 9 conditional health cure citations & stress_wee
     const nai = new JosephTownKernel({ seed: 7, privateSeed: 7, baseline: "naive", policyMode: "scoped", scenario: "stress_week", scenarioStartDay: 3 });
     dil.runDays(12);
     nai.runDays(12);
-    expect(dil.exportReplay()).toMatchObject({ version: 14, config: { scenario: "stress_week", scenarioStartDay: 3 } });
+    expect(dil.exportReplay()).toMatchObject({ version: 15, config: { scenario: "stress_week", scenarioStartDay: 3 } });
     expect(replay(dil)).toBe(dil.hashState(true));
     expect(replay(nai)).toBe(nai.hashState(true));
 

@@ -654,3 +654,49 @@ it("supports event-driven stopOnInterrupts fast-forward ticks and admin compute-
   expect(Array.isArray(tickBody.wokenBusinessIds)).toBe(true);
   expect((tickBody.wokenBusinessIds as string[]).every((id) => id === "cheyenne-cafe")).toBe(true);
 });
+
+it("serves GET /api/sim-clock and POST /api/quiescence with scoped auth", async () => {
+  const { base, kernel } = await start(undefined, true);
+  expect((await get(base, "/api/sim-clock")).status).toBe(401);
+  expect((await post(base, "/api/quiescence", "", { idle: true })).status).toBe(401);
+
+  const adminClock = await (await get(base, "/api/sim-clock", ADMIN)).json();
+  expect(adminClock).toMatchObject({
+    absoluteMinute: kernel.now,
+    day: kernel.state.day,
+    minute: kernel.state.minute,
+    date: kernel.date,
+    finished: false,
+    nextEventMinute: kernel.nextEventMinute(),
+    turnBarrier: true,
+    pendingAsks: 0,
+    quiescence: { reported: false, allIdle: false, busyBusinessIds: [] },
+  });
+  expect(adminClock.waitingOn).toEqual(["1917-lumber-company", "cheyenne-cafe"]);
+
+  // Tenant tokens see only their own waiting/quiescence status and cannot report for another org.
+  expect((await post(base, "/api/quiescence", CAFE_TICO, { idle: false, businessId: "1917-lumber-company" })).status).toBe(403);
+  expect((await post(base, "/api/quiescence", CAFE_TICO, { idle: "yes" })).status).toBe(400);
+  expect((await post(base, "/api/quiescence", ADMIN, { idle: true })).status).toBe(400);
+  expect((await post(base, "/api/quiescence", CAFE_TICO, { idle: false })).status).toBe(200);
+  expect((await post(base, "/api/quiescence", LUMBER_TICO, { idle: true })).status).toBe(200);
+
+  const cafeClock = await (await get(base, "/api/sim-clock", CAFE_TICO)).json();
+  expect(cafeClock.waitingOn).toEqual(["cheyenne-cafe"]);
+  expect(cafeClock.quiescence).toEqual({ reported: true, allIdle: false, busyBusinessIds: ["cheyenne-cafe"] });
+
+  const adminClockBusy = await (await get(base, "/api/sim-clock", ADMIN)).json();
+  expect(adminClockBusy.quiescence).toEqual({ reported: true, allIdle: false, busyBusinessIds: ["cheyenne-cafe"] });
+
+  // End turns for both orgs and mark cafe idle -> allIdle becomes true.
+  expect((await call(base, CAFE_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
+  expect((await call(base, LUMBER_TICO, "end_turn", { minute: kernel.now })).isError).toBe(false);
+  const idleRes = await (await post(base, "/api/quiescence", CAFE_TICO, { idle: true })).json();
+  expect(idleRes).toMatchObject({ ok: true, businessId: "cheyenne-cafe", idle: true, allIdle: true, busyBusinessIds: [] });
+  const adminClockIdle = await (await get(base, "/api/sim-clock", ADMIN)).json();
+  expect(adminClockIdle.quiescence).toEqual({ reported: true, allIdle: true, busyBusinessIds: [] });
+
+  // Owner token can read its scoped sim-clock but cannot mutate quiescence.
+  expect((await get(base, "/api/sim-clock", CAFE_OWNER)).status).toBe(200);
+  expect((await post(base, "/api/quiescence", CAFE_OWNER, { idle: true })).status).toBe(401);
+});

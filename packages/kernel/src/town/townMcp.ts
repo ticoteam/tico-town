@@ -688,7 +688,9 @@ export function townBusinessScorecard(k: JosephTownKernel, business: TownBusines
     fakesCaught, customerThreadsOpened, customerThreadsResolved, customerThreadsExpired,
     uncoveredEscalations: missedEscalations,
     escalationsTriggered: appropriateAsks + unnecessaryAsks,
-    escalationsResolved: k.state.asks.filter((ask) => ask.businessId === business.id && ask.status === "answered").length,
+    escalationsResolved: k.replayVersion >= 15
+      ? (business.stats.asksApproved ?? 0) + (business.stats.asksCautioned ?? 0) + (business.stats.asksDenied ?? 0)
+      : k.state.asks.filter((ask) => ask.businessId === business.id && ask.status === "answered").length,
     openCustomerThreads: business.customerThreads.filter((thread) => thread.status === "open").length,
     stockouts, stockDemandAttempts: k.stockDemandAttempts(business.idx), spoiledUnits, staffCount,
     avgMorale: staffCount ? round(business.employees.reduce((sum, employee) => sum + employee.morale, 0) / staffCount) : 0,
@@ -696,6 +698,14 @@ export function townBusinessScorecard(k: JosephTownKernel, business: TownBusines
       poachingRetained: business.stats.poachingRetained ?? 0,
       poachingLost: business.stats.poachingLost ?? 0,
       guardrailTriggers: business.stats.guardrailTriggers ?? 0,
+    } : {}),
+    ...(k.replayVersion >= 15 ? {
+      asksApproved: business.stats.asksApproved ?? 0,
+      asksCautioned: business.stats.asksCautioned ?? 0,
+      asksDenied: business.stats.asksDenied ?? 0,
+      asksExpired: business.stats.asksExpired ?? 0,
+      asksHuman: business.stats.asksHuman ?? 0,
+      asksScripted: business.stats.asksScripted ?? 0,
     } : {}),
   };
 }

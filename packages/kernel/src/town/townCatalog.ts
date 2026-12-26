@@ -169,16 +169,18 @@ export function takeMixedStock(b: TownBusinessState, units: number, sell = takeS
   }
 }
 
-export function spoilStock(b: TownBusinessState, sku: TownSkuState, day: number): number {
+export function spoilStock(b: TownBusinessState, sku: TownSkuState, day: number, accelerated = false): number {
   if (sku.spoilageDays === null || sku.stock === 0) return 0;
   const oldest = sku.lots[0];
-  if (!oldest || day - oldest.day < sku.spoilageDays) return 0;
-  const fraction = sku.stock > sku.maxStock * 0.55 ? 0.18 : 0.06;
+  const threshold = accelerated ? Math.max(1, Math.floor(sku.spoilageDays / 2)) : sku.spoilageDays;
+  if (!oldest || day - oldest.day < threshold) return 0;
+  const baseFraction = sku.stock > sku.maxStock * 0.55 ? 0.18 : 0.06;
+  const fraction = accelerated ? Math.min(0.6, baseFraction * 2) : baseFraction;
   const loss = Math.min(oldest.units, Math.max(0.01, townMoney(sku.stock * fraction)));
   takeStock(b, sku, loss);
   // Stale lots stay bounded even when only a little inventory sells each day.
   const next = sku.lots[1];
-  if (sku.lots[0] === oldest && next && oldest.recalledDay === undefined && next.recalledDay === undefined && day - next.day >= sku.spoilageDays) {
+  if (sku.lots[0] === oldest && next && oldest.recalledDay === undefined && next.recalledDay === undefined && day - next.day >= threshold) {
     next.units = townMoney(next.units + oldest.units);
     sku.lots.shift();
   }

@@ -254,13 +254,18 @@ export function heatingDegrees(minF: number): number {
   return Math.max(0, 25 - minF);
 }
 
-/** Pacific Power monthly bill for a business building: base load plus heating degree-days. */
-export function businessUtilityBill(sqFeet: number, heatingDegreeDays: number, utilitiesCpi: number): number {
+/** Cooling degrees above 80°F for one day (drives summer A/C and refrigeration loads). */
+export function coolingDegrees(maxF: number): number {
+  return Math.max(0, maxF - 80);
+}
+
+/** Pacific Power monthly bill for a business building: base load plus heating and optional cooling degree-days. */
+export function businessUtilityBill(sqFeet: number, heatingDegreeDays: number, utilitiesCpi: number, coolingDegreeDays = 0): number {
   const sq = Math.min(Math.max(sqFeet, 600), 15_000);
-  return (140 + 0.07 * sq + heatingDegreeDays * sq * 0.00045) * utilitiesCpi;
+  return (140 + 0.07 * sq + heatingDegreeDays * sq * 0.00045 + coolingDegreeDays * sq * 0.00035) * utilitiesCpi;
 }
 
 /** Pacific Power monthly bill for a household. */
-export function householdUtilityBill(heatingDegreeDays: number, utilitiesCpi: number): number {
-  return (115 + heatingDegreeDays * 0.42) * utilitiesCpi;
+export function householdUtilityBill(heatingDegreeDays: number, utilitiesCpi: number, coolingDegreeDays = 0): number {
+  return (115 + heatingDegreeDays * 0.42 + coolingDegreeDays * 0.30) * utilitiesCpi;
 }
