@@ -92,6 +92,27 @@ button:focus-visible {
 .jv-tag.holiday { background: rgba(99, 102, 241, 0.2); color: #c7d2fe; }
 .jv-tag.wx { color: #e2e8f0; }
 .jv-tag.warn { background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.4); }
+.jv-tag-btn { cursor: pointer; font-family: inherit; line-height: 1.25; transition: border-color 0.15s, background 0.15s; }
+.jv-tag-btn:hover, .jv-tag-btn.active { border-color: #67e8f9; box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.35); }
+.jv-events-drawer {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--glass-line);
+  max-height: 280px; display: flex; flex-direction: column; gap: 8px;
+}
+.jv-events-drawer[hidden] { display: none; }
+.jv-ev-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.jv-ev-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.jv-ev-tabs button {
+  padding: 3px 8px; font-size: 11.5px; border-radius: 7px; background: rgba(15, 23, 42, 0.7); border: 1px solid var(--glass-line); color: var(--muted);
+}
+.jv-ev-tabs button.sel { background: var(--panel-2); color: var(--text); border-color: rgba(56, 189, 248, 0.55); font-weight: 600; }
+.jv-ev-list { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.jv-ev-item {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 9px;
+  background: rgba(15, 23, 42, 0.72); border: 1px solid var(--glass-line); font-size: 12px;
+}
+.jv-ev-item.warn { border-left: 3px solid var(--warn); }
+.jv-ev-item p { margin: 0; line-height: 1.35; }
+.jv-ev-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 
 .jv-mapctl {
   position: absolute; top: 14px; right: 14px; z-index: 5;
@@ -100,7 +121,7 @@ button:focus-visible {
 .jv-mapctl button { background: var(--glass); border-color: var(--glass-line); backdrop-filter: blur(8px); min-width: 108px; }
 .jv-renderer { font-size: 10.5px; color: #64748b; background: rgba(7, 11, 19, 0.7); padding: 2px 7px; border-radius: 6px; }
 
-.jv-legend { position: absolute; left: 14px; bottom: 112px; z-index: 5; }
+.jv-legend { position: absolute; left: 14px; bottom: 158px; z-index: 5; }
 .jv-legend details {
   background: var(--glass); border: 1px solid var(--glass-line); border-radius: 12px;
   padding: 8px 12px; backdrop-filter: blur(8px); font-size: 12px; color: #cbd5e1;
@@ -115,7 +136,19 @@ button:focus-visible {
 
 /* A live spectator cannot operate the clock. Keep the connection controls available. */
 .jv-timeline.watching .jv-tl-row:first-child,
+.jv-timeline.watching .jv-local-ctl,
+.jv-timeline.watching .jv-replay-error,
 .jv-timeline.watching :is(.jv-scrub-label, #god-scrub, .jv-scrub-val, .jv-sep) { display: none; }
+.jv-ctl-pair { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.jv-ctl-pair select { padding: 4px 7px; font-size: 12px; }
+.jv-seed-custom { width: 92px; padding: 4px 7px; font-size: 12px; font-family: var(--mono); }
+.jv-local-ctl button { padding: 5px 10px; font-size: 12px; }
+.jv-replay-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-radius: 8px; font-size: 12px;
+  background: rgba(244, 63, 94, 0.16); border: 1px solid rgba(244, 63, 94, 0.45); color: #fda4af;
+}
+.jv-replay-error[hidden] { display: none; }
 .jv-inspect-agent { padding: 3px 0; border: 0; background: none; text-align: left; font-weight: 700; color: var(--text); }
 .jv-inspect-agent:hover, .jv-inspect-agent:focus-visible { color: #67e8f9; text-decoration: underline; }
 
@@ -171,6 +204,17 @@ button:focus-visible {
 .jv-kpi span { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jv-kpi.good strong { color: var(--good); }
 .jv-kpi.warn strong { color: var(--warn); }
+
+.jv-trends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.jv-trend {
+  display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line); min-width: 0;
+}
+.jv-trend-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.jv-trend-head small { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.35px; white-space: nowrap; }
+.jv-trend-head strong { font: 700 12px var(--mono); white-space: nowrap; }
+.jv-trend-spark { width: 100%; height: 28px; display: block; }
+.jv-trend-empty { font-size: 10.5px; line-height: 28px; }
 
 .jv-inspector:empty { display: none; }
 .jv-ai-feed { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
@@ -377,6 +421,8 @@ button:focus-visible {
 .bz-ask-top strong { font-variant-numeric: tabular-nums; }
 .bz-ask-actions { display: flex; gap: 6px; }
 .bz-ask-actions button { flex: 1; }
+.bz-ask-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.bz-ask-timeout { margin-left: auto; }
 .bz-note { width: 100%; }
 @keyframes bz-pop { from { transform: translateY(4px); opacity: 0; } to { transform: none; opacity: 1; } }
 button.ok { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; }
@@ -421,6 +467,13 @@ button.deny:hover:not(:disabled) { background: rgba(244, 63, 94, 0.14); }
 .bz-bill-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .bz-amt { font: 700 15px var(--mono); }
 .bz-bill-actions { display: flex; gap: 6px; }
+.bz-disputed { margin-top: 8px; }
+.bz-disputed summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 4px 0 8px; }
+.bz-bill-closed {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  padding: 8px 11px; border-radius: 9px; background: rgba(15, 23, 42, 0.55); border: 1px dashed var(--line);
+  margin-bottom: 6px; opacity: 0.9;
+}
 
 .bz-ar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 10px; background: var(--panel-2); margin-bottom: 6px; font-size: 13px; }
 .bz-ar-row > div { display: flex; flex-direction: column; min-width: 0; }

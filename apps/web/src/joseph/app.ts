@@ -2,11 +2,11 @@
  * Joseph, OR dual-mode app: the God View (city control room) and My Business (owner portal) share
  * one in-browser kernel, so an owner's decisions show up on the town map and vice versa.
  */
-import { isTownPackId } from "@tico-town/kernel";
+import { isTownPackId, type TownPackId } from "@tico-town/kernel";
 import { initGodView } from "./godView.js";
 import { initMyBusiness } from "./myBusiness.js";
 import { buildTownGeo } from "./townGeo.js";
-import { DEFAULT_SEAT, DEFAULT_START, LocalTown } from "./townSource.js";
+import { DEFAULT_SEAT, DEFAULT_SEED, DEFAULT_START, LocalTown, normalizeSeed } from "./townSource.js";
 
 export interface JosephApp {
   setMode(mode: "god" | "business" | null): void;
@@ -31,7 +31,8 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
   const q = url.searchParams;
   const requestedTown = q.get("town");
   const packId = requestedTown && isTownPackId(requestedTown) ? requestedTown : "joseph-or";
-  const local = new LocalTown(packId);
+  const seed = normalizeSeed(q.get("seed"), DEFAULT_SEED);
+  const local = new LocalTown(packId, seed);
   const townName = local.pack.meta.name;
   document.title = `Tico Town · ${townName}`;
   document.getElementById("tab-god")!.textContent = `${townName.replace(", Oregon", ", OR")} — God View`;
@@ -61,6 +62,18 @@ export function initJoseph(url = new URL(window.location.href)): JosephApp {
         biz.openLive(origin, id);
       } else biz.open(id);
       openCb();
+    },
+    onSwitchTown: (nextPackId: TownPackId, nextSeed: number) => {
+      const next = new URL(window.location.href);
+      next.searchParams.set("town", nextPackId);
+      next.searchParams.set("seed", String(nextSeed));
+      next.searchParams.delete("live");
+      window.location.assign(next.toString());
+    },
+    onSeedChange: (nextSeed: number) => {
+      const next = new URL(window.location.href);
+      next.searchParams.set("seed", String(nextSeed));
+      window.history.replaceState(null, "", next.toString());
     },
   });
   const biz = initMyBusiness(local, geo, { placeName, defaultServer: () => god.liveBase() ?? sameOrigin });
