@@ -241,6 +241,16 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
   let barrierCheck: (() => void) | undefined;
   const waitingOn = () =>
     kernel.finished ? [] : mcpBusinessIds.filter((id) => endedTurn.get(id) !== kernel.now && kernel.business(id)!.controller === "mcp" && kernel.business(id)!.status !== "closed");
+  /** Optional orchestrator-reported quiescence per business id (`idle: true` means ready to advance). */
+  const quiescence = new Map<string, { idle: boolean; updatedAt: number; absoluteMinute: number }>();
+  const busyBusinessIds = (scopeId?: string) => {
+    const busy: string[] = [];
+    for (const [id, entry] of quiescence) {
+      if (scopeId && id !== scopeId) continue;
+      if (!entry.idle) busy.push(id);
+    }
+    return busy.sort();
+  };
   const onEndTurn = (id: string, minute: number) => {
     endedTurn.set(id, minute);
     barrierCheck?.();
@@ -663,6 +673,71 @@ export function createTownHttpServer(options: TownHttpServerOptions): Server {
         return handleMcp(req, res);
       case "/api/tick":
         return handleTick(req, res);
+      case "/api/sim-clock": {
+        req.resume();
+        if (req.method !== "GET") return notAllowed(res, "GET");
+        const token = bearer(req);
+        const admin = isAdmin(token);
+        const bizId = admin ? undefined : (ticoFor(token) ?? ownerFor(token));
+        if (!admin && !bizId) return unauthorized(res);
+        const waiting = admin ? waitingOn() : waitingOn().filter((id) => id === bizId);
+        const pendingAsks = kernel.state.asks.filter((a) => a.status === "pending" && (admin || a.businessId === bizId)).length;
+        const busy = busyBusinessIds(admin ? undefined : bizId);
+        const reported = admin ? quiescence.size > 0 : (bizId ? quiescence.has(bizId) : false);
+        return send(res, 200, {
+          absoluteMinute: kernel.now,
+          day: kernel.state.day,
+          minute: kernel.state.minute,
+          date: kernel.date,
+          finished: kernel.finished,
+          nextEventMinute: kernel.nextEventMinute(),
+          turnBarrier,
+          waitingOn: waiting,
+          pendingAsks,
+          quiescence: {
+            reported,
+            allIdle: busy.length === 0 && waiting.length === 0,
+            busyBusinessIds: busy,
+          },
+        });
+      }
+      case "/api/quiescence": {
+        if (req.method !== "POST") return notAllowed(res, "POST");
+        const token = bearer(req);
+        const admin = isAdmin(token);
+        const callerBizId = admin ? undefined : ticoFor(token);
+        if (!admin && !callerBizId) {
+          req.resume();
+          return unauthorized(res);
+        }
+        const body = await readJson(req, res);
+        if (!body) return;
+        const { idle, businessId } = body;
+        if (typeof idle !== "boolean") return send(res, 400, { error: "Send { idle: boolean, businessId?: string }." });
+        let targetId: string;
+        if (admin) {
+          if (typeof businessId !== "string" || !kernel.business(businessId)) {
+            return send(res, 400, { error: "Admin must specify a valid businessId." });
+          }
+          targetId = businessId;
+        } else {
+          if (businessId !== undefined && businessId !== callerBizId) {
+            return send(res, 403, { error: "Cannot report quiescence for another business." });
+          }
+          targetId = callerBizId!;
+        }
+        quiescence.set(targetId, { idle, updatedAt: Date.now(), absoluteMinute: kernel.now });
+        const busy = busyBusinessIds(admin ? undefined : callerBizId);
+        const waiting = admin ? waitingOn() : waitingOn().filter((id) => id === callerBizId);
+        return send(res, 200, {
+          ok: true,
+          businessId: targetId,
+          idle,
+          absoluteMinute: kernel.now,
+          allIdle: busy.length === 0 && waiting.length === 0,
+          busyBusinessIds: busy,
+        });
+      }
       case "/api/org-activity":
         return handleOrgActivity(req, res);
       case "/api/admin/stats":

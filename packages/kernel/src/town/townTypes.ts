@@ -4,6 +4,10 @@ import type { TownHrRequest, TownStaffAction } from "./townHr.js";
 import type { TownContractKind } from "./townEconomy.js";
 import type { TownBusinessCategory } from "./types.js";
 
+export const TOWN_REPLAY_VERSION = 15 as const;
+export const SUPPORTED_REPLAY_VERSIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+export type TownReplayVersion = (typeof SUPPORTED_REPLAY_VERSIONS)[number];
+
 /** How a business is run: a real Tico over MCP, or a deterministic scripted baseline. */
 export type TownController = "mcp" | "scripted";
 export type TownPolicyMode = "blunt" | "scoped";
@@ -159,6 +163,12 @@ export interface TownBusinessStats {
   leasesNegotiated?: number;
   leaseAnnualSavingsUsd?: number;
   computeBilledUsd?: number;
+  asksApproved?: number;
+  asksCautioned?: number;
+  asksDenied?: number;
+  asksExpired?: number;
+  asksHuman?: number;
+  asksScripted?: number;
 }
 
 export interface TownMonthPnl {
@@ -542,6 +552,8 @@ export interface TownOwnerAsk {
   note?: string;
   answeredBy?: "human" | "scripted";
   answeredMinute?: number;
+  /** True when the ask expired past `ownerReplyTimeoutMinutes` before a human replied (v15+). */
+  timedOut?: boolean;
   /** Used by a later high-stakes action. */
   used?: boolean;
 }
@@ -689,7 +701,7 @@ export interface TownKernelConfig {
 
 export interface TownReplayLog {
   kind: "tico-town-joseph";
-  version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
+  version: TownReplayVersion;
   packGeneratedAt: string;
   config: TownKernelConfig;
   timeline: TownTimelineEntry[];
