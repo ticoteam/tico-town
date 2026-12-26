@@ -1,5 +1,27 @@
-#street {margin:0 0 36px}
+#street {margin:0 0 36px;min-width:0}
+.street-top-bar {justify-content:space-between;align-items:center;margin:0 0 14px}
+.seg-group {display:inline-flex;border:1px solid var(--line2);border-radius:7px;background:var(--surface);padding:3px;gap:2px;flex-wrap:wrap;max-width:100%}
+.seg-group button {min-height:34px;padding:5px 11px;border:0;border-radius:4px;background:transparent;color:var(--soft);font:600 13px/1.2 "Research Inter",sans-serif;cursor:pointer}
+.seg-group button:hover {background:var(--card);color:var(--ink)}
+.seg-group button[aria-pressed="true"] {background:var(--accent);color:var(--accent-ink)}
+#human-mode[aria-pressed="true"] {background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.shop-cards {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 18px}
+.shop-card {display:grid;gap:8px;text-align:left;padding:14px 16px;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit;min-width:0}
+.shop-card:hover {background:var(--surface)}
+.shop-card[aria-pressed="true"] {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:var(--accent-wash)}
+.shop-card-head {display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.shop-card-head strong {font-size:16px;font-weight:650}
+.shop-badge {font-size:11px;font-weight:650;padding:2px 7px;border-radius:99px;background:var(--surface2);color:var(--muted)}
+.shop-badge.open {background:var(--accent-wash);color:var(--accent)}
+.shop-badge.closed {background:var(--bad-bg);color:var(--bad)}
+.shop-card-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:12px;font-variant-numeric:tabular-nums}
+.shop-team-col {display:grid;gap:2px;padding:7px 9px;border-radius:6px;background:var(--surface);min-width:0}
+.shop-card[aria-pressed="true"] .shop-team-col {background:var(--card)}
+.shop-team-name {font-weight:650;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shop-team-col.team-b .shop-team-name {color:var(--basic,#a94b2e)}
+.shop-team-meta {color:var(--muted);line-height:1.35}
 .street-grid {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(340px,1fr);gap:28px}
+.street-grid > * {min-width:0}
 .street-scene {position:relative;overflow:hidden;border-radius:12px;background:#d9dfc7;isolation:isolate}
 .street-scene svg {width:100%;display:block}
 .street-date,.pin,.motion {position:absolute;border-radius:6px;border:1px solid #244f3e36;color:#153e30;background:#fffae9;padding:7px 10px;font:600 13px/1.4 "Research Inter",sans-serif;box-shadow:0 2px 8px #17372e25}
@@ -25,23 +47,60 @@
 @keyframes flurry {to{background-position:-62px 192px,-55px 172px}}
 #street .timeline {align-items:center;flex-wrap:nowrap}
 #time {flex:1;min-width:35px;accent-color:var(--accent)}
-#street .actions label,#street .teams label {flex:1 1 120px}
+#street .actions label,#street .teams label,#street .street-params label,#street .human-actions label {flex:1 1 120px}
+.human-panel {margin:14px 0;padding:12px 14px;border:1px solid var(--accent);border-radius:8px;background:var(--accent-wash)}
+.human-head {display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px}
+.vs-score {font-size:12px;font-weight:650;color:var(--accent);font-variant-numeric:tabular-nums}
+.human-actions {margin:10px 0 6px}
+.fork-box {margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.fork-box .lab-note {margin:0}
+.fork-diff {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;font-variant-numeric:tabular-nums}
+.fork-stat {display:grid;gap:2px;min-width:0}
+.fork-stat span {color:var(--muted)}
+.fork-stat strong {font-size:13px;color:var(--ink)}
+.fork-stat small {font-size:11px;font-weight:600;color:var(--muted)}
+.fork-stat small.up {color:var(--accent)}
+.fork-stat small.down {color:var(--bad)}
 .books {padding:22px;border:1px solid var(--line2);border-radius:12px;background:var(--card);min-width:0;align-self:start}
 .books .r-tag {margin-bottom:6px}
 .books .lab-table {margin:10px 0}
-#ledger td,#ledger th {padding:6px 4px;font-size:14px}
-#ledger tr:last-child {font-weight:650;color:var(--accent)}
-#chart {display:flex;gap:10px;align-items:center;justify-content:center;background:var(--surface);padding:14px 6px;border-radius:6px}
+#ledger td,#ledger th {padding:6px 4px;font-size:13px}
+#ledger tr.total-row {font-weight:650;color:var(--accent)}
+#ledger tr.warn-row td {color:var(--bad)}
+#chart {display:flex;gap:10px;align-items:center;justify-content:center;background:var(--surface);padding:14px 6px;border-radius:6px;flex-wrap:wrap}
 #chart.vertical {flex-direction:column;gap:0}
 #chart.vertical span+span:before {content:"↓";display:block;text-align:center}
 #chart span {font-size:13px;font-weight:600;color:var(--accent)}
-#conversation {padding:0;margin:10px 0 0;list-style:none;color:var(--soft);font-size:14px}
-#conversation li {padding:8px 0;border-bottom:1px solid var(--line)}
+#conversation {padding:0;margin:10px 0 0;list-style:none;color:var(--soft);font-size:13px}
+#conversation li {padding:7px 0;border-bottom:1px solid var(--line)}
 #conversation li:last-child {border:0}
-@media(max-width:860px){.street-grid{grid-template-columns:1fr;gap:14px}.books{padding:16px}.pin,.street-date{font-size:12px;padding:6px 8px}}
-@media(max-width:420px){.pin{font-size:11px}.street-grid .lab-tool{gap:8px}.motion{padding:5px 7px}.books{padding:13px}#ledger td{font-size:13px}}
+.trend-card {margin:24px 0 18px;padding:20px;border:1px solid var(--line2);border-radius:12px;background:var(--card);min-width:0}
+.trend-head {display:flex;justify-content:space-between;align-items:end;gap:14px;flex-wrap:wrap;margin-bottom:10px}
+.trend-head .r-tag {margin-bottom:4px}
+.trend-head h2 {font-size:24px;margin:0}
+.trend-legend {display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--soft);margin-bottom:10px}
+.trend-legend span {display:inline-flex;align-items:center;gap:6px}
+.trend-legend i {display:inline-block;width:16px;height:3px;border-radius:2px;background:var(--accent)}
+.trend-legend .leg-b i {background:var(--basic,#a94b2e)}
+.trend-legend .leg-fork i {background:transparent;border-top:2px dashed var(--accent);height:0}
+.trend-svg-wrap {width:100%;overflow:hidden}
+.trend-svg-wrap svg {display:block;width:100%;height:auto}
+.trend-grid-line {stroke:var(--line);stroke-width:1}
+.trend-axis-label {fill:var(--muted);font:500 11px/1 "Research Inter",sans-serif}
+.trend-day-marker {stroke:var(--line2);stroke-width:1;stroke-dasharray:3 3}
+.trend-line-a {fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.trend-line-b {fill:none;stroke:var(--basic,#a94b2e);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.trend-line-fork {fill:none;stroke:var(--accent);stroke-width:1.6;stroke-dasharray:5 4;opacity:.7}
+.trend-dot-a {fill:var(--accent);stroke:var(--card);stroke-width:1.5}
+.trend-dot-b {fill:var(--basic,#a94b2e);stroke:var(--card);stroke-width:1.5}
+.trend-hit {fill:transparent;cursor:pointer}
+.trend-hit:hover {fill:var(--accent-wash);opacity:.45}
+.street-bottom-bar {margin-top:14px}
+@media(max-width:860px){.street-grid{grid-template-columns:1fr;gap:14px}.books{padding:16px}.pin,.street-date{font-size:12px;padding:6px 8px}.shop-cards{grid-template-columns:1fr}.trend-card{padding:14px}}
+@media(max-width:520px){.fork-diff{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.pin{font-size:11px}.street-grid .lab-tool{gap:8px}.motion{padding:5px 7px}.books{padding:12px}#ledger td,#ledger th{font-size:12px;padding:5px 3px}.seg-group button{padding:5px 8px;font-size:12px}.shop-card{padding:11px 12px}.shop-card-grid{gap:6px;font-size:11px}.street-top-bar{gap:8px}.trend-card{padding:12px}.trend-head h2{font-size:20px}}
 #street .actions {flex-direction:row;align-items:end}
-#street .actions label {flex-basis:145px}
-#street .actions select {padding-inline:7px}
-#street .actions label,#street .teams label {grid-template-columns:minmax(0,1fr)}
+#street .actions label {flex-basis:135px}
+#street .actions select,#street .street-params select,#street .human-actions select {padding-inline:7px}
+#street .actions label,#street .teams label,#street .street-params label,#street .human-actions label {grid-template-columns:minmax(0,1fr)}
 #street .pin:before {content:"";position:absolute;inset:100% -5% -315%}
