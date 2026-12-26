@@ -94,11 +94,23 @@ class Trial:
         ):
             raise ValueError("Due-date checks need an owner on that side")
         self.services = settings.get("serviceRecords", "both")
+        # Require explicit ownerServiceRecords whenever serviceRecords is configured or
+        # owner review is enabled, so worker-only vs owner-only visibility is never silently coupled.
+        if (
+            "ownerServiceRecords" not in settings
+            and ("serviceRecords" in settings or settings["reviewed"] != "neither")
+        ):
+            raise ValueError(
+                "Specify ownerServiceRecords explicitly when setting serviceRecords or enabling owner review"
+            )
         self.owner_services = settings.get("ownerServiceRecords", self.services)
         if self.owner_services not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which owners can inspect service records")
         if self.services not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which teams can inspect utilities, licensing and inspection records")
+        self.dispute_reminder = settings.get("disputeReminder", "neither")
+        if self.dispute_reminder not in ("a", "b", "both", "neither"):
+            raise ValueError("Choose which teams receive a dispute reminder")
         self.pricing = settings.get("pricing", "neither")
         if self.pricing not in ("a", "b", "both", "neither"):
             raise ValueError("Choose which teams have pricing authority")
@@ -371,6 +383,7 @@ class Trial:
                     index, len(seats), states[a], self.c["goal"], 1,
                     demand=self.demand in (a, "both"),
                     pricing=self.pricing in (a, "both"),
+                    dispute_reminder=self.dispute_reminder in (a, "both"),
                 )
         operators = self.messages(d / "operators", jobs)
         stats = {}
