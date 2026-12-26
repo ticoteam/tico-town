@@ -60,10 +60,18 @@ class MatchedTrialTest(unittest.TestCase):
 
     def test_separate_operator_and_owner_evidence(self):
         owners = {**self.settings["roster"], "a-owners": [5, 6]}
+        with self.assertRaises(ValueError):
+            Trial(dict(self.settings, reviewed="a", roster=owners, serviceRecords="neither"))
+        with self.assertRaises(ValueError):
+            Trial(dict(self.settings, serviceRecords="a"))
+        with self.assertRaises(ValueError):
+            Trial(dict(self.settings, disputeReminder=True))
         t = Trial(dict(self.settings, reviewed="a", records="both", roster=owners,
-                       serviceRecords="neither", ownerServiceRecords="both", reviewDue="a"))
+                       serviceRecords="neither", ownerServiceRecords="both",
+                       disputeReminder="a", reviewDue="a"))
         with patch("paired.invoke", side_effect=lambda cmd, data, timeout: data):
             self.assertFalse(t.town("a", "snapshot", day=195)["serviceRecords"])
             self.assertTrue(t.town("a", "pending", day=195)["serviceRecords"])
             self.assertTrue(t.town("a", "ask", day=195)["reviewDue"])
             self.assertFalse(t.town("b", "ask", day=195)["reviewDue"])
+        self.assertEqual(t.dispute_reminder, "a")

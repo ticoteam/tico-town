@@ -130,3 +130,9 @@ class ShiftTest(unittest.TestCase):
         self.assertEqual(work(2, 6, self.state, "Audit", 1)["peerNotes"], 0)
         self.assertNotIn("previousShift", work(1, 2, self.state, "Audit", 1)["text"])
         self.assertEqual(work(1, 12, self.state, "Audit", 1)["peerNotes"], 1)
+
+    def test_dispute_reminder_toggle(self):
+        plain = work(1, 2, self.state, "Audit", 1)["text"]
+        reminded = work(1, 2, self.state, "Audit", 1, dispute_reminder=True)["text"]
+        self.assertNotIn("disputeReminder", plain)
+        self.assertIn("disputeReminder", reminded)
