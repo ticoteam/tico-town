@@ -56,7 +56,7 @@ def assemble(directory):
         measured = read(directory / "data" / f"{name}-measured.json")
         load = read(directory / "data" / f"{name}-load.json")
         if (not measured["verified"] or load["billing"] != "subscription"
-                or load["model"] != "gpt-6.2-sol" or measured["days"] != len(load["days"])):
+                or not load.get("model") or measured["days"] != len(load["days"])):
             raise ValueError("Expected a verified subscription trial with all receipts")
         for arm in ("a", "b", "scripted"):
             sim = measured[arm]

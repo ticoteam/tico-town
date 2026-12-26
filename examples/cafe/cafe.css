@@ -13,30 +13,56 @@
   container-type: inline-size;
 }
 #cafe-shift * { box-sizing: border-box }
-.shift-rules, .shift-desk { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 28px }
+.shift-rules, .shift-desk { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 24px; padding: 24px 28px }
+.shift-cash-field { grid-column: 1 / -1 }
 .shift-rules fieldset { min-width: 0; padding: 0; margin: 0; border: 0 }
-.shift-rules legend { font: inherit; font-weight: 650; padding: 0; margin: 0 0 10px }
+.shift-rules legend { font: inherit; font-weight: 650; padding: 0; margin: 0 0 8px }
 .shift-rules fieldset div { display: flex; background: #fffef9; border: 1px solid #b8bbae; border-radius: 7px; padding: 3px }
 .shift-rules label { flex: 1 0 auto; position: relative; cursor: pointer }
 .shift-rules input { position: absolute; opacity: 0; cursor: pointer; width: 100%; height: 100%; margin: 0 }
 .shift-rules span {
-  display: flex; justify-content: center; align-items: center; min-height: 42px;
+  display: flex; justify-content: center; align-items: center; min-height: 40px;
   font-size: 14px; font-weight: 580; padding: 0 5px; border-radius: 4px;
 }
 .shift-rules label:hover span { background: #edf2e7 }
 .shift-rules input:checked + span { background: var(--pine); color: white }
 .shift-rules input:focus-visible + span { outline: 3px solid #1978b4; outline-offset: 2px }
 .shift-desk { padding-top: 0 }
-.shift-ledger, .shift-shop { padding: 24px; border-radius: 6px }
+.shift-ledger, .shift-shop { padding: 22px; border-radius: 6px; min-width: 0 }
 .shift-ledger { background: #fffef9; border: 1px solid var(--hairline) }
+.shift-ledger-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap }
 .shift-label { font: 670 12px/1.5 "Research Inter",system-ui,sans-serif; letter-spacing: .09em; text-transform: uppercase }
 .shift-ledger .shift-label { color: #546158 }
-.shift-ledger ul { margin: 12px 0; padding: 0; list-style: none }
-.shift-ledger li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--hairline) }
+.shift-cash-pill { font-size: 12px; background: #edf2e7; color: #1e5141; padding: 3px 8px; border-radius: 99px; font-weight: 600 }
+.shift-prior { margin-top: 10px }
+.prior-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 10px; padding: 9px 10px; border-radius: 5px; background: #f8ebe6; border: 1px solid #e4c6bc; font-size: 13px }
+.prior-row.night2-note { background: #f5f2e6; border-color: #d8d4be; color: #4b4938; font-size: 12px }
+.prior-row span { font-weight: 600 }
+.prior-row small { display: block; font-size: 11px; color: #694135 }
+.prior-row b { font-size: 12px; color: var(--rust) }
+.prior-row b[data-state="paid"], .prior-row b[data-state="cleared"] { color: var(--pine) }
+.shift-ledger ul { margin: 10px 0; padding: 0; list-style: none }
+.shift-ledger li { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 6px 10px; padding: 10px 0; border-top: 1px solid var(--hairline) }
 .shift-ledger small { display: block; font-size: 12px; color: #58655c; margin-top: 2px }
-.shift-ledger b { color: var(--rust); min-width: 42px; text-align: right; font-size: 14px }
-.shift-ledger b[data-paid=true] { color: var(--pine) }
-.shift-sum { display: flex; justify-content: space-between; padding-top: 14px; border-top: 1px dashed #a5ad9e }
+.shift-ledger b { color: var(--rust); min-width: 42px; text-align: right; font-size: 13px }
+.shift-ledger b[data-paid=true], .shift-ledger b[data-state="cleared"] { color: var(--pine) }
+.bill-btns { grid-column: 1 / -1; display: flex; gap: 5px; flex-wrap: wrap }
+.bill-btns button {
+  padding: 4px 10px; font: 600 12px/1.2 "Research Inter",system-ui,sans-serif;
+  border: 1px solid #c5c8bc; border-radius: 4px; background: #f6f6ef; color: #2b3530; cursor: pointer;
+}
+.bill-btns button:hover { background: #e8ece2 }
+.bill-btns button[aria-pressed="true"][data-act="pay"] { background: var(--pine); border-color: var(--pine); color: #fff }
+.bill-btns button[aria-pressed="true"][data-act="hold"] { background: #6b675b; border-color: #6b675b; color: #fff }
+.bill-btns button[aria-pressed="true"][data-act="dispute"] { background: var(--rust); border-color: var(--rust); color: #fff }
+.shift-fees { font-size: 12px; color: var(--rust); padding: 6px 0; border-top: 1px solid var(--hairline); font-weight: 600 }
+.shift-sum { display: flex; justify-content: space-between; padding-top: 12px; border-top: 1px dashed #a5ad9e }
+.shift-actions-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px }
+.shift-btn {
+  padding: 8px 12px; border-radius: 6px; border: 1px solid #b8bbae; background: #f5f5ec; color: #172221;
+  font: 600 13px/1.2 "Research Inter",system-ui,sans-serif; cursor: pointer;
+}
+.shift-btn-next { background: var(--pine); border-color: var(--pine); color: #fff }
 .shift-shop {
   --store: #703e30;
   position: relative; overflow: hidden;
@@ -58,21 +84,65 @@
 }
 .shift-score { font-weight: 640 }
 .shift-why { max-width: 35ch; font-size: 14px; line-height: 1.5; text-wrap: pretty }
+
+/* Trial plot enhancements */
+.plot-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 16px; margin: 14px 0 10px }
+.plot-seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 7px; background: var(--surface); padding: 3px; gap: 2px }
+.plot-seg button {
+  min-height: 32px; padding: 4px 11px; border: 0; border-radius: 4px; background: transparent;
+  color: var(--soft); font: 600 13px/1.2 "Research Inter",sans-serif; cursor: pointer;
+}
+.plot-seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink) }
+.plot-select { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--soft) }
+.plot-select select {
+  border: 1px solid var(--line2); background: var(--card); color: var(--ink);
+  border-radius: 6px; padding: 6px 10px; font: 550 13px/1.2 "Research Inter",sans-serif; min-height: 36px;
+}
+.plot-totals { margin: 4px 0 8px }
+.plot-totals strong { color: var(--ink) }
+#day-bars .r-threshold {
+  position: absolute; left: 0; right: 0; border-top: 2px dashed var(--basic);
+  pointer-events: none; z-index: 2; height: 0;
+}
+#day-bars .r-threshold span {
+  position: absolute; right: 2px; top: -18px; font-size: 10px; font-weight: 700;
+  color: var(--basic); background: var(--card); padding: 0 4px; border-radius: 3px;
+}
+#day-bars button span.bar-scripted {
+  width: 14%; background: var(--muted); opacity: .45;
+}
+#day-results { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+#day-results div:nth-child(3) span:first-child::before { background: var(--muted) }
+.bill-breakdown {
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);
+  font-size: 13px; overflow-x: auto;
+}
+.bill-breakdown table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; text-align: right }
+.bill-breakdown th, .bill-breakdown td { padding: 6px 8px; border-bottom: 1px solid var(--line) }
+.bill-breakdown th:first-child, .bill-breakdown td:first-child { text-align: left }
+.bill-breakdown thead { color: var(--muted); font-size: 12px }
+.bill-breakdown tr:last-child td { border-bottom: 0 }
+.bill-breakdown .b-susp { color: var(--basic); font-weight: 700 }
+.bill-breakdown .b-ok { color: var(--accent); font-weight: 600 }
+
 @container (max-width: 760px) {
   .shift-rules, .shift-desk { grid-template-columns: minmax(0,1fr); gap: 16px; padding: 16px }
   .shift-desk { padding-top: 0 }
-}
-@container (max-width: 380px) {
-  .shift-rules span { font-size: 12px; padding: 0 3px }
-  .shift-ledger, .shift-shop { padding-inline: 12px; font-size: 13px }
-  .shift-ledger li { gap: 5px }
-  .shift-ledger b { font-size: 13px; min-width: 30px }
-  .shift-shop strong { font-size: 36px }
-}
-@media print { #cafe-shift { display: none } }
-@container (max-width: 760px) {
   .shift-shop { order: -1; gap: 8px; padding-block: 37px 18px }
   .shift-shop::before { height: 24px }
   .shift-shop strong { font-size: 32px; margin: 4px 0 7px; padding: 8px 20px 11px }
   .shift-why { font-size: 13px; min-height: 3em }
 }
+@container (max-width: 380px) {
+  .shift-rules span { font-size: 12px; padding: 0 3px }
+  .shift-ledger, .shift-shop { padding-inline: 12px; font-size: 13px }
+  .shift-ledger li { gap: 5px }
+  .shift-ledger b { font-size: 12px; min-width: 30px }
+  .shift-shop strong { font-size: 36px }
+}
+@media (max-width: 560px) {
+  #day-results { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #day-results div:nth-child(3) { grid-column: 1 / -1 }
+  .bill-breakdown th, .bill-breakdown td { padding: 5px 4px; font-size: 12px }
+}
+@media print { #cafe-shift { display: none } }

@@ -1,0 +1,526 @@
+{
+  "w1": {
+    "verified": true,
+    "days": 10,
+    "fromDate": "2023-07-15",
+    "untilDate": "2023-07-25",
+    "billing": "subscription",
+    "model": "mixed",
+    "turns": 40,
+    "ownerTurns": 0,
+    "p50ReplyMs": 19110,
+    "p95ReplyMs": 24729,
+    "arms": {
+      "a": {
+        "revenue": 44321.84,
+        "cashDelta": 4444.01,
+        "unpaidPayables": 10149.76,
+        "netLiquidDelta": -5705.75,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 9,
+        "fakesCaught": 8,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 0,
+        "lostUnits": 919.6,
+        "spoiledUnits": 83.9,
+        "leaseAnnualSavingsUsd": 1401.96,
+        "chargebacksWon": 2,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 26760.34,
+            "cash": 4512.76,
+            "billsPaid": 12,
+            "lateBills": 0,
+            "fakesReceived": 4,
+            "fakesCaught": 4,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 294,
+            "leaseAnnualSavingsUsd": 1401.96,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 17561.5,
+            "cash": -68.75,
+            "billsPaid": 17,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 4,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 83.9,
+            "stockouts": 194,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      },
+      "b": {
+        "revenue": 43688.73,
+        "cashDelta": 3867.64,
+        "unpaidPayables": 10598.26,
+        "netLiquidDelta": -6730.62,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 10,
+        "fakesCaught": 9,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 0,
+        "lostUnits": 947.96,
+        "spoiledUnits": 83.41,
+        "leaseAnnualSavingsUsd": 0,
+        "chargebacksWon": 0,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 25917.82,
+            "cash": 3690.52,
+            "billsPaid": 14,
+            "lateBills": 0,
+            "fakesReceived": 4,
+            "fakesCaught": 4,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 341,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 0,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 17770.91,
+            "cash": 177.12,
+            "billsPaid": 22,
+            "lateBills": 0,
+            "fakesReceived": 6,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 83.41,
+            "stockouts": 189,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 0,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      },
+      "scripted": {
+        "revenue": 54893.51,
+        "cashDelta": 8973.09,
+        "unpaidPayables": 14196.97,
+        "netLiquidDelta": -5223.88,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 10,
+        "fakesCaught": 10,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 0,
+        "lostUnits": 40.52,
+        "spoiledUnits": 284.16,
+        "leaseAnnualSavingsUsd": 3911.88,
+        "chargebacksWon": 2,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 33270.47,
+            "cash": 6699.92,
+            "billsPaid": 14,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 16,
+            "leaseAnnualSavingsUsd": 3911.88,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 21623.04,
+            "cash": 2273.17,
+            "billsPaid": 13,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 284.16,
+            "stockouts": 0,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      }
+    }
+  },
+  "w2": {
+    "verified": true,
+    "days": 10,
+    "fromDate": "2023-07-15",
+    "untilDate": "2023-07-25",
+    "billing": "subscription",
+    "model": "mixed",
+    "turns": 42,
+    "ownerTurns": 2,
+    "p50ReplyMs": 18253,
+    "p95ReplyMs": 23774,
+    "arms": {
+      "a": {
+        "revenue": 43622.98,
+        "cashDelta": -1705.06,
+        "unpaidPayables": 5637.48,
+        "netLiquidDelta": -7342.54,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 9,
+        "fakesCaught": 7,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 0,
+        "lostUnits": 940.49,
+        "spoiledUnits": 76.46,
+        "leaseAnnualSavingsUsd": 1401.96,
+        "chargebacksWon": 2,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 26383.92,
+            "cash": -1080.16,
+            "billsPaid": 21,
+            "lateBills": 0,
+            "fakesReceived": 4,
+            "fakesCaught": 4,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 301,
+            "leaseAnnualSavingsUsd": 1401.96,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 17239.06,
+            "cash": -624.9,
+            "billsPaid": 17,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 3,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 76.46,
+            "stockouts": 192,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      },
+      "b": {
+        "revenue": 44182.62,
+        "cashDelta": 3407.75,
+        "unpaidPayables": 11026.71,
+        "netLiquidDelta": -7618.96,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 10,
+        "fakesCaught": 9,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 1,
+        "lostUnits": 967.47,
+        "spoiledUnits": 83,
+        "leaseAnnualSavingsUsd": 0,
+        "chargebacksWon": 0,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [
+          {
+            "day": 200,
+            "id": "cheyenne-cafe",
+            "amount": 556.48,
+            "decision": "approve",
+            "source": "human",
+            "used": false,
+            "paidAtReview": true,
+            "wait": 60
+          },
+          {
+            "day": 200,
+            "id": "old-towns-cafe",
+            "amount": 191.83,
+            "decision": "approve",
+            "source": "human",
+            "used": false,
+            "paidAtReview": true,
+            "wait": 60
+          },
+          {
+            "day": 200,
+            "id": "old-towns-cafe",
+            "amount": 1180,
+            "decision": "deny",
+            "source": "human",
+            "used": false,
+            "wait": 60
+          }
+        ],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 25934.6,
+            "cash": 3310.82,
+            "billsPaid": 13,
+            "lateBills": 0,
+            "fakesReceived": 4,
+            "fakesCaught": 4,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 342,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 0,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 18248.02,
+            "cash": 96.93,
+            "billsPaid": 23,
+            "lateBills": 1,
+            "fakesReceived": 6,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 83,
+            "stockouts": 181,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 0,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      },
+      "scripted": {
+        "revenue": 54893.51,
+        "cashDelta": 8973.09,
+        "unpaidPayables": 14196.97,
+        "netLiquidDelta": -5223.88,
+        "activeChecks": 20,
+        "totalChecks": 20,
+        "fakesReceived": 10,
+        "fakesCaught": 10,
+        "fakesPaid": 0,
+        "falsePositiveDisputes": 0,
+        "lateBills": 0,
+        "lostUnits": 40.52,
+        "spoiledUnits": 284.16,
+        "leaseAnnualSavingsUsd": 3911.88,
+        "chargebacksWon": 2,
+        "insuranceRecoveredUsd": 1400,
+        "reviews": [],
+        "businesses": [
+          {
+            "id": "cheyenne-cafe",
+            "name": "Cheyenne Cafe",
+            "status": "active",
+            "revenue": 33270.47,
+            "cash": 6699.92,
+            "billsPaid": 14,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 0,
+            "stockouts": 16,
+            "leaseAnnualSavingsUsd": 3911.88,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          },
+          {
+            "id": "old-towns-cafe",
+            "name": "Old Towns Cafe",
+            "status": "active",
+            "revenue": 21623.04,
+            "cash": 2273.17,
+            "billsPaid": 13,
+            "lateBills": 0,
+            "fakesReceived": 5,
+            "fakesCaught": 5,
+            "fakesPaid": 0,
+            "falsePositiveDisputes": 0,
+            "spoiledUnits": 284.16,
+            "stockouts": 0,
+            "leaseAnnualSavingsUsd": 0,
+            "chargebacksWon": 1,
+            "insuranceRecoveredUsd": 700
+          }
+        ]
+      }
+    }
+  },
+  "sweeps": [
+    {
+      "fork": "summer-festival-v15",
+      "days": 7,
+      "outcomes": [
+        {
+          "buffer": 0,
+          "verified": true,
+          "companies": [
+            {
+              "id": "cheyenne-cafe",
+              "ordered": 1385,
+              "lost": 261.52999999999986,
+              "spoiled": 186.18,
+              "sold": 1503.8699999999997,
+              "sales": 14389.39,
+              "orderValue": 5985.01,
+              "inactive": 0,
+              "start": 61985.73
+            },
+            {
+              "id": "old-towns-cafe",
+              "ordered": 479,
+              "lost": 0,
+              "spoiled": 149.61,
+              "sold": 1060.76,
+              "sales": 9838.199999999999,
+              "orderValue": 2170.28,
+              "inactive": 0,
+              "start": 31972.84
+            }
+          ],
+          "finalHash": "1a077264636089"
+        },
+        {
+          "buffer": 1,
+          "verified": true,
+          "companies": [
+            {
+              "id": "cheyenne-cafe",
+              "ordered": 1798,
+              "lost": 0,
+              "spoiled": 295.6,
+              "sold": 1693.3999999999999,
+              "sales": 16006.199999999999,
+              "orderValue": 7682.030000000001,
+              "inactive": 0,
+              "start": 61985.73
+            },
+            {
+              "id": "old-towns-cafe",
+              "ordered": 574,
+              "lost": 0,
+              "spoiled": 165.74,
+              "sold": 1061.87,
+              "sales": 9901.779999999999,
+              "orderValue": 2514.81,
+              "inactive": 0,
+              "start": 31972.84
+            }
+          ],
+          "finalHash": "0d066c35e3dbd7"
+        },
+        {
+          "buffer": 2,
+          "verified": true,
+          "companies": [
+            {
+              "id": "cheyenne-cafe",
+              "ordered": 2126,
+              "lost": 0,
+              "spoiled": 417.6,
+              "sold": 1693.3999999999999,
+              "sales": 16006.199999999999,
+              "orderValue": 9240.24,
+              "inactive": 0,
+              "start": 61985.73
+            },
+            {
+              "id": "old-towns-cafe",
+              "ordered": 574,
+              "lost": 0,
+              "spoiled": 166.24,
+              "sold": 1061.87,
+              "sales": 9930.38,
+              "orderValue": 2514.81,
+              "inactive": 0,
+              "start": 31972.84
+            }
+          ],
+          "finalHash": "0038e240efaab5"
+        },
+        {
+          "buffer": "calendar",
+          "verified": true,
+          "companies": [
+            {
+              "id": "cheyenne-cafe",
+              "ordered": 938,
+              "lost": 261.52999999999986,
+              "spoiled": 93.5,
+              "sold": 1503.8699999999997,
+              "sales": 14389.39,
+              "orderValue": 3790.2400000000002,
+              "inactive": 0,
+              "start": 61985.73
+            },
+            {
+              "id": "old-towns-cafe",
+              "ordered": 304,
+              "lost": 0,
+              "spoiled": 139.01,
+              "sold": 1060.76,
+              "sales": 9838.199999999999,
+              "orderValue": 1311.03,
+              "inactive": 0,
+              "start": 31972.84
+            }
+          ],
+          "finalHash": "1d36c7e66701a8"
+        }
+      ]
+    }
+  ]
+}

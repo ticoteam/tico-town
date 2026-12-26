@@ -21,13 +21,22 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Upload built kernel and MCP server dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: tico-town-dist
+          retention-days: 7
+          path: |
+            packages/kernel/dist
+            packages/mcp-server/dist
       - run: pnpm typecheck
       - run: python3 -m unittest discover -s scripts/tico-lab
       - name: Check a scripted county run and replay
         run: node scripts/tico-lab/compare.mjs --scenario startup 7 diligent > "$RUNNER_TEMP/town.json"
-      - name: Verify the published winter pilot and parse Main Street
+      - name: Verify the published winter pilot and parse offline examples
         run: |
           node --check examples/main-street/street.js
+          node --check examples/cafe/cafe.js
           python3 studies/winter/score.py studies/winter/turns.json "$RUNNER_TEMP/winter.json"
           python3 studies/winter/check.py "$RUNNER_TEMP/winter.json"
       - name: Verify the randomized trial v2
@@ -35,4 +44,9 @@ jobs:
           python3 -m unittest discover -s studies/randomized
           python3 studies/randomized/score.py studies/randomized/turns.json "$RUNNER_TEMP/randomized.json"
           python3 studies/randomized/check.py "$RUNNER_TEMP/randomized.json"
+      - name: Verify the Frontier v3 cross-family studies (F1-F6)
+        run: |
+          python3 -m unittest discover -s studies/frontier
+          python3 studies/frontier/score_all.py "$RUNNER_TEMP/frontier.json"
+          python3 studies/frontier/check.py "$RUNNER_TEMP/frontier.json"
       - run: pnpm test

@@ -1,0 +1,7 @@
+dimension,group,turns,claims,claimsOver5s,p95ClaimMs,p95RunMs,medianReplyMs,p95ReplyMs,maxReplyMs
+concurrency,One,21,21,0,265,21651,16966,21892,24306
+concurrency,2–4,61,61,0,771,24024,18846,24729,50058
+session,new,10,10,0,629,20132,11747,20337,20337
+session,resumed,72,72,0,771,24061,18729,24729,50058
+portfolio,Generalist,80,80,0,766,24024,18515,24306,50058
+portfolio,Owner,2,2,0,425,11232,10064,11652,11652

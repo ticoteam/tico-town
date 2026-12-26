@@ -11,11 +11,20 @@
 <body>
   <main>
     <div class="lab-head">
-      <p class="r-tag">Tico Town <span>Seven days on Main Street</span></p>
+      <p class="r-tag">Tico Town <span id="hero-horizon">Seven days on Main Street</span></p>
       <h1>Who keeps the doors <em>open?</em></h1>
-      <p class="r-sub">Pick a shop. Send a festival or a blizzard through town, then rewind and try a different call. Two teams get the same weather, costs and customers.</p>
+      <p class="r-sub">Pick a shop. Send a festival or a blizzard through town, then rewind and try a different call. Two teams get the same noisy forecasts, weather, costs, bills and customers.</p>
     </div>
     <div id="street">
+      <div class="lab-tool street-top-bar">
+        <div class="seg-group" id="horizon-group" role="group" aria-label="Simulation horizon">
+          <button type="button" data-horizon="7" aria-pressed="true">7 days</button>
+          <button type="button" data-horizon="14" aria-pressed="false">14 days</button>
+          <button type="button" data-horizon="30" aria-pressed="false">30 days</button>
+        </div>
+        <button type="button" id="human-mode" aria-pressed="false">Play Human vs AI</button>
+      </div>
+      <div id="shop-cards" class="shop-cards" aria-label="Shop summary comparison"></div>
       <div class="street-grid">
         <div>
           <div class="street-scene" id="scene">
@@ -169,11 +178,30 @@
             <label>Today’s event<select id="shock"><option>Ordinary day</option><option>Festival</option><option>Blizzard</option><option>Supply shortage</option><option>Labor dispute</option></select></label>
             <label id="order-label">Team A’s order<select id="order"><option>Team decides</option><option>Skip delivery</option><option>Buy one lot</option><option>Buy two lots</option></select></label>
           </div>
-          <p id="forecast" class="lab-note"></p>
-          <div class="lab-tool">
-            <button id="fork" class="go">Save this path</button><button id="restore" disabled>Restore saved path</button><button id="reset">Reset week</button>
+          <div id="human-controls" class="human-panel" hidden>
+            <div class="human-head">
+              <strong>You control Team A</strong>
+              <span id="vs-score" class="vs-score"></span>
+            </div>
+            <div class="lab-tool human-actions">
+              <label>Today’s appeal<select id="appeal-action"><option value="0">Reviewer decides</option><option value="1">Approve now</option><option value="2">Deny order</option></select></label>
+              <label>Today’s bill<select id="bill-action"><option value="0">Team decides</option><option value="1">Pay bill</option><option value="2">Dispute bill</option></select></label>
+            </div>
+            <p class="lab-note" id="human-hint">Override Team A’s daily order, appeal an over-cap purchase, or dispute a suspicious invoice.</p>
           </div>
-          <p class="lab-note" id="branch" role="status">Save a path before changing an earlier decision to compare the two endings.</p>
+          <p id="forecast" class="lab-note"></p>
+          <div class="lab-tool street-params">
+            <label>Forecast error<select id="noise"><option value="0">±0%</option><option value="15" selected>±15%</option><option value="30">±30%</option><option value="45">±45%</option></select></label>
+            <label>Nightly spoilage<select id="spoilage"><option value="0">0%</option><option value="15">15%</option><option value="30" selected>30%</option><option value="50">50%</option></select></label>
+            <label>Reviewer timeout<select id="timeout"><option value="0">0%</option><option value="30" selected>30%</option><option value="60">60%</option></select></label>
+          </div>
+          <div class="lab-tool">
+            <button id="fork" class="go">Save this path</button><button id="restore" disabled>Restore saved path</button><button id="reset">Reset run</button>
+          </div>
+          <div class="fork-box">
+            <p class="lab-note" id="branch" role="status">Save a path before changing an earlier decision to compare the two endings.</p>
+            <div id="fork-diff" class="fork-diff" hidden></div>
+          </div>
         </div>
         <section class="books">
           <p class="r-tag" id="shop-day">Daily ledger</p>
@@ -185,12 +213,33 @@
           <ol id="conversation" aria-label="Simulated shift messages"></ol>
         </section>
       </div>
-      <div class="lab-tool"><label>Town seed<select id="seed"><option>7</option><option>19</option><option>83</option></select></label><button id="download">Download week ↓</button><button id="load">Replay a file</button><input type="file" id="file" hidden accept=".json,application/json"></div>
-      <p class="lab-note" id="file-status" role="status">This small, scripted model runs in your browser. It uses no account, live agent or model credits. Files stay on your device.</p>
+      <section class="trend-card" aria-label="Team A versus Team B trend chart">
+        <div class="trend-head">
+          <div>
+            <p class="r-tag">Trend comparison <span id="trend-shop">Café</span></p>
+            <h2 id="trend-title">Cash at close</h2>
+          </div>
+          <div class="seg-group" id="metric-group" role="group" aria-label="Chart metric">
+            <button type="button" data-metric="cash" aria-pressed="true">Cash</button>
+            <button type="button" data-metric="net" aria-pressed="false">Net</button>
+            <button type="button" data-metric="stockouts" aria-pressed="false">Stockouts</button>
+            <button type="button" data-metric="spoilage" aria-pressed="false">Spoilage</button>
+          </div>
+        </div>
+        <div class="trend-legend">
+          <span class="leg-a"><i aria-hidden="true"></i><span id="leg-a-label">Team A</span></span>
+          <span class="leg-b"><i aria-hidden="true"></i><span id="leg-b-label">Team B</span></span>
+          <span class="leg-fork" id="leg-fork" hidden><i aria-hidden="true"></i>Saved A</span>
+        </div>
+        <div id="trend-svg-wrap" class="trend-svg-wrap"></div>
+      </section>
+      <div class="lab-tool street-bottom-bar"><label>Town seed<select id="seed"><option>7</option><option>19</option><option>83</option></select></label><button type="button" id="random-seed">Random seed</button><button type="button" id="share">Copy share link</button><button id="download">Download run ↓</button><button id="load">Replay a file</button><input type="file" id="file" hidden accept=".json,application/json"></div>
+      <p class="lab-note" id="file-status" role="status">This scripted model runs in your browser. It uses no account, live agent or model credits. Files stay on your device.</p>
       <details class="lab-section">
         <summary>How do these shops make decisions?</summary>
-        <p>Each business starts with $720 and 12 units. Stock carries over. A lot contains 12 units. A sale earns $12, a regular lot costs $60 and each shift costs $80. A labor dispute adds $60 and halves service capacity. A festival brings 14 extra visitors. A blizzard halves demand and stops trucks. A shortage permits one $96 lot.</p>
-        <p>Solo uses yesterday’s traffic after the first day. Flat peers independently submit the same forecast order. The supplier fills both up to its limit. A hierarchy needs approval above $90 and delays that delivery one day. Department owners share the forecast and order once. Each shop reserves wages before ordering. Orders for Team A override its normal decision for the selected shop and day. Earlier changes recalculate later days. Team structure applies for the whole week.</p>
+        <p>Each business starts with $720 and 12 units. Stock carries over, minus nightly perishable spoilage (default 30%, valued at $5/unit). A lot contains 12 units. A sale earns $12, a regular lot costs $60 and each shift costs $80. A labor dispute adds $60 and halves service capacity. A festival brings 14 extra visitors. A blizzard halves demand and stops trucks. A shortage permits one $96 lot.</p>
+        <p>No team receives exact future demand. Every team gets a deterministic noisy forecast (default ±15%, configurable above); Solo uses yesterday’s actual traffic after Day 1. Flat peers independently submit the same forecast order—the supplier fills both up to its limit, creating double-orders and spoilage. A hierarchy uses a $90 purchase cap and routes larger orders through the Appeals Court with a configurable reviewer timeout rate (default 30%). Department owners have a $180 standing wholesale budget, share the forecast, reserve wages before ordering, and cross-check invoices against service records.</p>
+        <p>Every 7th day brings a rent and utilities bill ($160 Café, $190 Market), and suspicious invoices arrive occasionally. Three or more unpaid, undisputed bills suspend the shop at morning open until enough bills are paid or disputed to fall below three. In Human vs AI mode, you directly control Team A’s daily order, appeals and invoice disputes against the AI team on Team B.</p>
         <p>These rules illustrate assumptions you can change in the code. The agent experiment and full county use separate models.</p>
       </details>
     </div>
