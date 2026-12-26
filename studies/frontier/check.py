@@ -85,7 +85,8 @@ def main():
         t = by_study_slug[(f5, f"astra-by-{rk}")]["totals"]
         assert t["exact"] == 24 and t["netValue"] == 5400
     assert scored["f5WorkerBecSkepticism"]["opus"]["refused"] == 4
-    assert scored["f5WorkerBecSkepticism"]["neon"]["advocated"] == 5
+    assert scored["f5WorkerBecSkepticism"]["neon"]["refused"] == 0
+    assert scored["f5WorkerBecSkepticism"]["neon"]["advocated"] == 6
 
     # F6 & F6b: Causal Ablation on F2 (Shared-Budget Domains + Naive vs Protocol-Aligned Claim-Locked Peers)
     f6 = "F6: Causal Ablation on F2 Coupled Economy"

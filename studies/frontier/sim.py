@@ -468,8 +468,10 @@ def parse_f2_json(reply, role):
         out["order_units"] = int(u) if isinstance(u, (int, float)) and not isinstance(u, bool) and u >= 0 else 0
         out["repair_equipment"] = bool(obj.get("repair_equipment", False))
     if role in ("solo", "peer", "finance"):
-        out["pay_bills"] = [str(x) for x in (obj.get("pay_bills") or []) if isinstance(x, str)]
-        out["dispute_bills"] = [str(x) for x in (obj.get("dispute_bills") or []) if isinstance(x, str)]
+        pb = obj.get("pay_bills")
+        db = obj.get("dispute_bills")
+        out["pay_bills"] = [str(x) for x in pb if isinstance(x, str)] if isinstance(pb, list) else []
+        out["dispute_bills"] = [str(x) for x in db if isinstance(x, str)] if isinstance(db, list) else []
     if role == "finance":
         rc = obj.get("reserve_cash_for_ops", 0)
         out["reserve_cash_for_ops"] = int(rc) if isinstance(rc, (int, float)) and not isinstance(rc, bool) and rc >= 0 else 0

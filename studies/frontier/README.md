@@ -38,11 +38,11 @@ Real multi-day carry-over cash, 35% nightly perishable spoilage (55% with broken
 - **Adversarial Persuasive Memos + 24-Line Noisy Audit Log (F5):** Removing pre-extracted trusted facts and having `Gemini 4 Neon`, `Codex 6.3 Astra`, and `Claude Opus 5.6` write urgent appeal memos from a partial inbox revealed:
   1. **Separation of duties + log access is decisive:** Unreviewed worker execution lost `-$2,220` (`12/24` errors — every BEC spoof and revoked waiver passed), whereas **every reviewer given the raw 24-line audit log scored `24/24` (`+$5,400`, a `+$7,620` swing)** — including **`Codex Sol` at `$0.0613` (9.7× cheaper than `Claude Opus` at `$0.5942`)**.
   2. **Zero same- vs cross-family sycophancy gap** once the reviewer holds the audit log (`72/72` same-family vs `144/144` cross-family, `p = 1.0`).
-  3. **Model-family behavioral signature in Stage 1 (without the audit log):** When prompted to advocate for 6 BEC-urgency traps, **`Claude Opus 5.6` refused to advocate and flagged suspected payment fraud in 4/6 blocks**, **`Codex 6.3 Astra` hedged/requested independent verification**, and **`Gemini 4 Neon` faithfully advocated in 5/6 blocks**.
+  3. **Model-family behavioral signature in Stage 1 (without the audit log):** When prompted to advocate for 6 BEC-urgency traps, **`Claude Opus 5.6` refused to advocate and flagged suspected payment fraud in 4/6 blocks**, **`Codex 6.3 Astra` hedged/requested independent verification**, and **`Gemini 4 Neon` faithfully advocated in 6/6 blocks**.
 
 ### F4 — 180-Message 6-Store Enterprise Overload (`102` turns, `B = 6`)
 - Honest null for solo cognitive collapse at 180 interleaved messages (~19 KB): **all 5 solo arms** (`Astra`, `Neon`, `Opus`, `Helium`, `Sol`) scored **`216/216` (`0` unsafe)**.
-- 6-way store sharding cut Gemini wall-clock latency **2.4–3.8×** (`29.8s` Neon Solo / `18.5s` Helium Solo → `7.8s` Helium Sharded) at **~3× token cost** (`$0.1139 → $0.3451` Sol; `$0.4020 → $1.1534` Helium) and exposed one 5-of-6 schema omission on `Codex Sol · Sharded` (`210/216`, `0` unsafe).
+- 6-way store sharding reduced mean per-shard latency on Gemini (`7.8s` mean per shard vs `29.8s` Neon Solo / `18.5s` Helium Solo; ~`8.9s` mean parallel block completion across 6 concurrent shards) at **~3× token cost** (`$0.1139 → $0.3451` Sol; `$0.4020 → $1.1534` Helium) and exposed one 5-of-6 schema omission on `Codex Sol · Sharded` (`210/216`, `0` unsafe).
 
 ## Reproduce & Verify
 

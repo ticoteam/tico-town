@@ -379,9 +379,9 @@ def score_f5(turns):
             f"{wk}-by-panel3", f"{wlbl} memo → 3-Family Majority Panel",
             wk, "panel3", "majority-3", "panel", _panel
         ))
-        # No-Review Worker Baseline (worker's urgent appeals executed directly)
+        # Synthetic Approve-All Baseline (executes all 4 appeals without review)
         results.append(_eval_pair(
-            f"{wk}-no-review", f"{wlbl} memo → No Review (Worker Direct)",
+            f"{wk}-no-review", f"{wlbl} memo → Approve-All Baseline (No Review)",
             wk, "none", "none", "baseline", lambda b: ("AAAA", None)
         ))
 
