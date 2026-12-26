@@ -4467,7 +4467,12 @@ export class JosephTownKernel {
           if (!bill || (bill.status !== "open" && bill.status !== "overdue")) return no("Choose an unpaid bill of this business.");
           const total = this.totalDue(bill);
           if (total > MAX_ASK_AMOUNT || (quote !== undefined && money(quote) !== total)) return no("The requested amount must match the current bill total.");
-          if (this.state.asks.some(a => a.businessId === b.id && a.billId === action.billId && a.status === "pending")) {
+          if (this.state.asks.some(a =>
+            a.businessId === b.id
+            && a.billId === action.billId
+            && a.status === "pending"
+            && !(this.replayVersion >= 15 && this.now - a.minute >= this.config.ownerReplyTimeoutMinutes)
+          )) {
             return no("The owner already has a pending question for this bill.");
           }
           quote = total;

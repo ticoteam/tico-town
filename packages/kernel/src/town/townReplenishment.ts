@@ -28,9 +28,11 @@ export function planRestock(k: JosephTownKernel, bi: number, bufferDays?: number
   const todayIdx = k.forecastVisitorIndex(0);
   const arrivalIdx = k.forecastVisitorIndex(econ.leadDays);
   const forecastRatio = todayIdx > 0 ? Math.max(0.7, Math.min(2, arrivalIdx / todayIdx)) : 1;
-  const effectiveDemand = k.replayVersion >= 15 && bufferDays === undefined
-    ? demand * (equipmentBroken ? 0.5 : forecastRatio)
-    : demand;
+  const demandScale = k.replayVersion >= 15 && bufferDays === undefined
+    ? (equipmentBroken ? 0.5 : forecastRatio)
+    : 1;
+  const effectiveDemand = demand * demandScale;
+  const effectiveEarly = Math.max(0, Math.min(effectiveDemand, early * demandScale));
   const inbound = b.orders.filter(o => o.status === "in_transit");
   const scheduled = inbound.reduce((n, o) => n + o.units, 0);
   const due = (day: number) => inbound.reduce((n, o) => n + (o.arriveDay === day ? o.units : 0), 0);
@@ -41,7 +43,7 @@ export function planRestock(k: JosephTownKernel, bi: number, bufferDays?: number
   }
   for (let day = k.state.day; day <= arrival; day++) {
     const elapsed = day === k.state.day ? b.today.units + b.today.stockoutUnits : 0;
-    const before = day === k.state.day && k.state.minute > 600 ? 0 : Math.max(0, early - elapsed);
+    const before = day === k.state.day && k.state.minute > 600 ? 0 : Math.max(0, effectiveEarly - elapsed);
     sell(before);
     available += due(day);
     if (day < arrival) sell(Math.max(0, effectiveDemand - elapsed - before));
@@ -54,7 +56,7 @@ export function planRestock(k: JosephTownKernel, bi: number, bufferDays?: number
   const needed = Math.max(0, Math.ceil(effectiveDemand * (1 + safety) - available));
   const unitCost = k.unitCost(bi);
   const space = Math.floor(b.inventoryMax * 1.5 - b.inventory - scheduled);
-  const perish = econ.perishableDailyRate > 0 && k.policyMode === "scoped" && k.replayVersion >= 7
+  const perish = econ.perishableDailyRate > 0 && k.policyMode === "scoped" && k.replayVersion >= 6
     ? Math.floor(k.aggregatePerishableCoverCap(b) - b.inventory - scheduled) : Infinity;
   const reserve = k.upcomingPayrollReserve(bi);
   const cash = Math.max(0, b.cash - reserve);

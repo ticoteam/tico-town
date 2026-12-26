@@ -174,5 +174,8 @@ describe("Joseph replay version 15 kernel fixes and lab hooks", () => {
     expect(k.nextEventMinute()).toBe(1440 + 60);
     k.stepMinutes(1440); // day 2, 00:00 (on cadence day 2)
     expect(k.nextEventMinute()).toBe(2 * 1440 + 30);
+    k.state.day = k.totalDays;
+    expect(k.finished).toBe(true);
+    expect(k.nextEventMinute()).toBe(k.now);
   });
 });
