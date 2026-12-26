@@ -1,6 +1,6 @@
-# Frontier v3 Cross-Family Multi-Agent Studies (F1–F6)
+# Frontier v3 Cross-Family Multi-Agent Studies (F1–F6b)
 
-**656 independent subscription-billed Tico cloud turns** (`billing == "subscription"`, `fallback is None`, `did_nothing == 0`, `reusedPackets == 0`) across **6 models and 3 frontier families**:
+**736 independent subscription-billed Tico cloud turns** (`billing == "subscription"`, `fallback is None`, `did_nothing == 0`, `reusedPackets == 0`) across **6 models and 3 frontier families**:
 
 - **Google Antigravity:** `gemini-4-neon` (frontier), `gemini-helium` (workhorse)
 - **OpenAI Codex:** `gpt-6.3-astra` (frontier), `gpt-6.2-sol` (workhorse)
@@ -15,7 +15,7 @@ Every arm in every randomized block ran in a fresh private Tico thread with zero
 - Only 2 errors occurred across all 864 decisions, both in `Notes + Gate` workhorses (`Gemini Helium` `71/72`, `Codex Sol` `71/72` — showing that a payment gate catches over-cap breaches but cannot block wrongful disputes).
 - **Cost spread:** `Codex Sol · Compiled Ledger` achieved `72/72` for `$0.0522` — **12.7× cheaper** than `Claude Opus` (`$0.6613`), **9.0× cheaper** than `Gemini Neon` (`$0.4673`), and **4.9× cheaper** than `Codex Astra` (`$0.2563`). Compiling the ledger cut workhorse cost by 16–21% across all three families.
 
-### F2 & F6 — 5-Day Coupled Stateful Economy + Causal Ablation (`240 + 80 = 320` live turns, `B = 4`)
+### F2 & F6 / F6b — 5-Day Coupled Stateful Economy + Causal Ablations (`240 + 80 + 80 = 400` live turns, `B = 4`)
 Real multi-day carry-over cash, 35% nightly perishable spoilage (55% with broken cooler), 1-day wholesale delivery lead time, seeded ±18% forecast error, Day-2 breakdown + health citation, Day-3 Festival surge + verified subsidiary rename + BEC spoof, and Day-4 `$1,600` payroll cliff produced genuine non-ceiling separation:
 
 | Arm | Study | Net Worth (4 blocks) | Stockouts | Spoiled | Duplicates | Est. Cost |
@@ -31,7 +31,7 @@ Real multi-day carry-over cash, 35% nightly perishable spoilage (55% with broken
 | `Gemini Helium · Async Flat Peers` | F2 | `$28,761.0` | 60 | 30 | 44 | $1.1818 |
 
 - **Causal discovery & cure (F6):** In F2, `Siloed Domains` lost `-$408` (Codex Sol) and `-$732` (Gemini Helium) because Finance's conservative `reserve_cash_for_ops` starved Ops ahead of Day 3's Festival surge. Granting Ops live post-bill cash visibility + a standing wholesale cap (`Shared-Budget Domains`, F6) **recovered 100.0% (`+$408`) on Codex Sol and 98.8% (`+$723`) on Gemini Helium** while keeping Finance/Ops separation of duties intact.
-- **Mechanism-belief mismatch (F6 Claim-Locked Peers):** Replaying F2's async peers under a naive atomic order claim-lock dropped net worth to `$18,054` (`532` stockouts) because both peers had already hedged to ~50% half-orders in anticipation of concurrency. Bolting a deduplication lock onto hedging peers without updating their ordering protocol starves the shop.
+- **Mechanism-belief mismatch & co-adapted cure (F6a → F6b Claim-Locked Peers):** Replaying F2's async peers under a naive atomic order claim-lock dropped net worth to `$18,054` (`532` stockouts on Sol) / `$17,958` (`536` stockouts on Helium) because both peers had already hedged to ~50% half-orders in anticipation of concurrency. Updating the peer protocol explicitly alongside the atomic lock (**F6b: Protocol-Aligned Claim-Locked Peers**, 80 live turns) **recovered `+$10,152` on Codex Sol (`$28,206`, spoilage `69 → 24`) and `+$10,647` on Gemini Helium (`$28,605`, exact tie with Script & Frontier Solo!)** while blocking all `16/16` duplicate orders cleanly.
 
 ### F3 & F5 — Cross-Family Appeals Court: Trusted Facts (`72` turns) & Adversarial Persuasive Memos + Raw Audit Logs (`90` turns, `B = 6`)
 - **Trusted Facts (F3):** All 9 `(Worker, Reviewer)` frontier pairs scored `48/48` (`0` unsafe lifts, `0` wrong denials); the 3-family majority panel tied at 3× calls.

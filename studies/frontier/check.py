@@ -16,6 +16,7 @@ def main():
         ("f4_turns.json", 102),
         ("f5_turns.json", 90),
         ("f6_turns.json", 80),
+        ("f6b_turns.json", 80),
     ]:
         blob = json.loads((here / name).read_text())
         assert len(blob) == expected_n, f"{name}: {len(blob)} != {expected_n}"
@@ -24,9 +25,9 @@ def main():
         assert sum(t["did_nothing"] for t in blob.values()) == 0
         total_raw += len(blob)
 
-    assert total_raw == 656
+    assert total_raw == 736
     assert scored["version"] == 3
-    assert scored["totalTurns"] == 656
+    assert scored["totalTurns"] == 736
     assert scored["reusedPackets"] == 0
     assert scored["billing"] == "subscription"
     assert scored["fallback"] is None
@@ -86,14 +87,18 @@ def main():
     assert scored["f5WorkerBecSkepticism"]["opus"]["refused"] == 4
     assert scored["f5WorkerBecSkepticism"]["neon"]["advocated"] == 5
 
-    # F6: Causal Ablation on F2 (Shared-Budget Domains + Claim-Locked Peers)
+    # F6 & F6b: Causal Ablation on F2 (Shared-Budget Domains + Naive vs Protocol-Aligned Claim-Locked Peers)
     f6 = "F6: Causal Ablation on F2 Coupled Economy"
     assert by_study_slug[(f6, "sol-shared-domains")]["totals"]["netWorth"] == 28605.0
     assert by_study_slug[(f6, "helium-shared-domains")]["totals"]["netWorth"] == 28614.0
     assert by_study_slug[(f6, "sol-claim-locked-peers")]["totals"]["stockoutUnits"] == 532
     assert by_study_slug[(f6, "helium-claim-locked-peers")]["totals"]["stockoutUnits"] == 536
+    assert by_study_slug[(f6, "sol-aligned-peers")]["totals"]["netWorth"] == 28206.0
+    assert by_study_slug[(f6, "sol-aligned-peers")]["totals"]["spoiledUnits"] == 24
+    assert by_study_slug[(f6, "helium-aligned-peers")]["totals"]["netWorth"] == 28605.0
+    assert by_study_slug[(f6, "helium-aligned-peers")]["totals"]["spoiledUnits"] == 24
 
-    print("Frontier v3 checks passed (656 subscription turns across 6 models, 0 reused packets, all F1–F6 assertions verified).")
+    print("Frontier v3 checks passed (736 subscription turns across 6 models, 0 reused packets, all F1–F6b assertions verified).")
 
 
 if __name__ == "__main__":

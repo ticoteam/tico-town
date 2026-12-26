@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 from f4_overload import score_f4
 from f5_adversarial_court import gen_f5_block, parse_worker_memos, score_f5
 from f6_causal_ablation import score_f6
+from run_f6b import score_f6b
 from score import TRIAL_SEED, compare_series, measure
 
 
@@ -58,9 +59,16 @@ def score_all(study_dir=HERE):
     t_4 = json.loads((d / "f4_turns.json").read_text())
     t_5 = json.loads((d / "f5_turns.json").read_text())
     t_6 = json.loads((d / "f6_turns.json").read_text())
+    t_6b = json.loads((d / "f6b_turns.json").read_text())
 
     all_turns = {}
-    for src_name, blob in [("turns.json", t_123), ("f4_turns.json", t_4), ("f5_turns.json", t_5), ("f6_turns.json", t_6)]:
+    for src_name, blob in [
+        ("turns.json", t_123),
+        ("f4_turns.json", t_4),
+        ("f5_turns.json", t_5),
+        ("f6_turns.json", t_6),
+        ("f6b_turns.json", t_6b),
+    ]:
         for k, v in blob.items():
             if k in all_turns:
                 raise ValueError(f"Duplicate turn ID {k} in {src_name}")
@@ -74,10 +82,11 @@ def score_all(study_dir=HERE):
     s4 = score_f4(t_4)
     s5 = score_f5(t_5)
     s6 = score_f6(t_6, t_123)
+    s6b = score_f6b(t_6b)
 
-    # Paired comparisons for F6 Shared-Budget Domains vs F2 Siloed Domains (same 4 matched blocks!)
+    # Paired comparisons for F6 Shared-Budget Domains & F6b Protocol-Aligned Peers (same 4 matched blocks!)
     f2_by_slug = {r["slug"]: r for r in s123["results"] if r["study"].startswith("F2")}
-    f6_by_slug = {r["slug"]: r for r in s6["results"]}
+    f6_by_slug = {r["slug"]: r for r in s6["results"] + s6b["results"]}
     f6_comparisons = [
         compare_series(
             f6_by_slug["sol-shared-domains"]["arm"],
@@ -92,6 +101,22 @@ def score_all(study_dir=HERE):
             [b["netWorth"] for b in f6_by_slug["helium-shared-domains"]["blocks"]],
             f2_by_slug["helium-domains"]["arm"],
             [b["counts"]["netWorth"] for b in f2_by_slug["helium-domains"]["blocks"]],
+            "F6: Causal Ablation on F2 Coupled Economy",
+            "netWorth",
+        ),
+        compare_series(
+            f6_by_slug["sol-aligned-peers"]["arm"],
+            [b["netWorth"] for b in f6_by_slug["sol-aligned-peers"]["blocks"]],
+            f6_by_slug["sol-claim-locked-peers"]["arm"],
+            [b["netWorth"] for b in f6_by_slug["sol-claim-locked-peers"]["blocks"]],
+            "F6: Causal Ablation on F2 Coupled Economy",
+            "netWorth",
+        ),
+        compare_series(
+            f6_by_slug["helium-aligned-peers"]["arm"],
+            [b["netWorth"] for b in f6_by_slug["helium-aligned-peers"]["blocks"]],
+            f6_by_slug["helium-claim-locked-peers"]["arm"],
+            [b["netWorth"] for b in f6_by_slug["helium-claim-locked-peers"]["blocks"]],
             "F6: Causal Ablation on F2 Coupled Economy",
             "netWorth",
         ),
@@ -117,9 +142,9 @@ def score_all(study_dir=HERE):
         fallback=None,
         didNothing=sum(v["did_nothing"] for v in by_model.values()),
         totalEstCostUsd=total_cost,
-        turnCounts=dict(f1_f2_f3=len(t_123), f4=len(t_4), f5=len(t_5), f6=len(t_6)),
+        turnCounts=dict(f1_f2_f3=len(t_123), f4=len(t_4), f5=len(t_5), f6=len(t_6), f6b=len(t_6b)),
         byModel=by_model,
-        results=s123["results"] + s4["results"] + s5["results"] + s6["results"],
+        results=s123["results"] + s4["results"] + s5["results"] + s6["results"] + s6b["results"],
         comparisons=s123["comparisons"] + s4["comparisons"] + f6_comparisons,
         f5SameVsCross=s5["sameVsCross"],
         f5WorkerMemoUsage=s5["workerMemoUsage"],
