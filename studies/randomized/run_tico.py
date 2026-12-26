@@ -70,19 +70,34 @@ def preflight(hub, seat_slugs, expected_plan, expected_machine, expected_person)
     return bot_ids
 
 
-def run_one_packet(hub, key, seat, slug, bot_id, spec, prompt_text, timeout_s=180):
-    room = hub(
-        "api",
-        "POST",
-        "threads",
-        body={
-            "audience": "personal",
-            "title": f"Tico Town Trial v2 · {key}",
-            "members": [f"bot:{slug}"],
-        },
-    )
-    cid = room["id"]
-    sent = hub("api", "POST", f"conversations/{cid}/messages", body={"text": prompt_text})["message"]
+def run_one_packet(
+    hub, key, seat, slug, bot_id, spec, prompt_text, inflight, inflight_path, lock, timeout_s=180
+):
+    with lock:
+        saved = inflight.get(key)
+    if saved and saved.get("slug") == slug and saved.get("bot_id") == bot_id:
+        cid = saved["cid"]
+        sent = dict(seq=saved["seq"], created_at=saved["created_at"])
+    else:
+        room = hub(
+            "api",
+            "POST",
+            "threads",
+            body={
+                "audience": "personal",
+                "title": f"Tico Town Trial v2 · {key}",
+                "members": [f"bot:{slug}"],
+            },
+        )
+        cid = room["id"]
+        sent = hub("api", "POST", f"conversations/{cid}/messages", body={"text": prompt_text})["message"]
+        with lock:
+            inflight[key] = dict(
+                cid=cid, seq=sent["seq"], created_at=sent["created_at"], slug=slug, bot_id=bot_id
+            )
+            tmp = inflight_path.with_suffix(".inflight.tmp")
+            tmp.write_text(json.dumps(inflight, sort_keys=True, indent=2) + "\n")
+            tmp.replace(inflight_path)
     t0 = time.monotonic()
     deadline = t0 + timeout_s
     reply = None
@@ -149,7 +164,7 @@ def run_one_packet(hub, key, seat, slug, bot_id, spec, prompt_text, timeout_s=18
     )
 
 
-def run_wave(hub, seat_slugs, bot_ids, pkt_dict, wave, out_path, turns, lock):
+def run_wave(hub, seat_slugs, bot_ids, pkt_dict, wave, out_path, turns, inflight, inflight_path, lock):
     order = execution_order(pkt_dict, wave)
     pending = [k for k in order if k not in turns]
     if not pending:
@@ -180,12 +195,19 @@ def run_wave(hub, seat_slugs, bot_ids, pkt_dict, wave, out_path, turns, lock):
             k = q.get()
             _seat, _wave, spec, prompt_text = pkt_dict[k]
             try:
-                rec = run_one_packet(hub, k, seat, slug, bid, spec, prompt_text)
+                rec = run_one_packet(
+                    hub, k, seat, slug, bid, spec, prompt_text, inflight, inflight_path, lock
+                )
                 with lock:
                     turns[k] = rec
                     tmp = out_path.with_suffix(".tmp")
                     tmp.write_text(json.dumps(turns, sort_keys=True, indent=2) + "\n")
                     tmp.replace(out_path)
+                    if k in inflight:
+                        del inflight[k]
+                        itmp = inflight_path.with_suffix(".inflight.tmp")
+                        itmp.write_text(json.dumps(inflight, sort_keys=True, indent=2) + "\n")
+                        itmp.replace(inflight_path)
                     done_n = len(turns)
                     invalid_n = sum(v == "?" for v in rec["answers"].values())
                 print(
@@ -223,16 +245,20 @@ def main():
     print("Preflight passed for all 4 seats:", seat_slugs, flush=True)
 
     turns = json.loads(args.out.read_text()) if args.out.exists() else {}
+    inflight_path = args.out.with_suffix(".inflight.json")
+    inflight = json.loads(inflight_path.read_text()) if inflight_path.exists() else {}
     lock = threading.Lock()
 
     # Wave 0 (independent packets)
     w0 = packets()
-    run_wave(hub, seat_slugs, bot_ids, w0, 0, args.out, turns, lock)
+    run_wave(hub, seat_slugs, bot_ids, w0, 0, args.out, turns, inflight, inflight_path, lock)
 
     # Wave 1 (dependent packets built from Wave 0 parsed answers)
     prev = {k: v["answers"] for k, v in turns.items()}
     w1 = packets(prev)
-    run_wave(hub, seat_slugs, bot_ids, w1, 1, args.out, turns, lock)
+    run_wave(hub, seat_slugs, bot_ids, w1, 1, args.out, turns, inflight, inflight_path, lock)
+    if inflight_path.exists() and not inflight:
+        inflight_path.unlink()
 
     print(f"ALL DONE: {len(turns)} verified subscription turns saved to {args.out}", flush=True)
 

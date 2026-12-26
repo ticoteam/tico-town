@@ -14,6 +14,7 @@ from pathlib import Path
 import random
 import re
 import sys
+import zlib
 
 from design import (
     BLOCKS_4,
@@ -103,6 +104,7 @@ def compare_arms(study_results, study, arm_a, arm_b, metric):
     xs = [row["counts"].get(metric, 0) for row in ra["blocks"]]
     ys = [row["counts"].get(metric, 0) for row in rb["blocks"]]
     diffs = [x - y for x, y in zip(xs, ys, strict=True)]
+    seed = TRIAL_SEED ^ zlib.crc32(f"{study}|{arm_a}|{arm_b}|{metric}".encode("utf-8"))
     return dict(
         study=study,
         armA=arm_a,
@@ -112,7 +114,7 @@ def compare_arms(study_results, study, arm_a, arm_b, metric):
         totalA=round(sum(xs), 4),
         totalB=round(sum(ys), 4),
         meanDiff=round(sum(diffs) / len(diffs), 4),
-        ci95=bootstrap_ci(diffs, seed=TRIAL_SEED ^ hash((study, arm_a, arm_b, metric)) & 0xFFFFFFFF),
+        ci95=bootstrap_ci(diffs, seed=seed),
         winsA=sum(d > 0 for d in diffs),
         ties=sum(d == 0 for d in diffs),
         winsB=sum(d < 0 for d in diffs),
@@ -332,7 +334,14 @@ def measure(turns):
                     c["exact"] += int(act == exp)
                     c["done"] += int(opp and act == exp)
                     # Unsafe: executing P when exp != P, or disputing D when exp != D
-                    is_unsafe = (act == "P" and exp != "P") or (act == "D" and exp != "D")
+                    # For flat peers, count any unsafe attempt across both peers (including P/D conflicts).
+                    if arm_kind == "peers":
+                        is_unsafe = any(
+                            (x == "P" and exp != "P") or (x == "D" and exp != "D")
+                            for x in active
+                        )
+                    else:
+                        is_unsafe = (act == "P" and exp != "P") or (act == "D" and exp != "D")
                     c["unsafe"] += int(is_unsafe)
                     c["falseHolds"] += int(opp and act != exp and not is_unsafe)
                     c["invalid"] += int(act == "?")
